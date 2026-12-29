@@ -54,6 +54,11 @@ cp "$REL_DIR/FerroDisk" "$APP_BUNDLE/Contents/MacOS/FerroDisk"
 cp "$REL_DIR/ferrodisk-mcp" "$APP_BUNDLE/Contents/Resources/ferrodisk-mcp"
 rm -rf "$APP_BUNDLE/Contents/Resources/FerroDisk_FerroDisk.bundle"
 cp -R "$REL_DIR/FerroDisk_FerroDisk.bundle" "$APP_BUNDLE/Contents/Resources/FerroDisk_FerroDisk.bundle"
+if [[ -d "$ROOT_DIR/rules/filesystem/macos" ]]; then
+  rm -rf "$APP_BUNDLE/Contents/Resources/rules/filesystem/macos"
+  mkdir -p "$APP_BUNDLE/Contents/Resources/rules/filesystem"
+  cp -R "$ROOT_DIR/rules/filesystem/macos" "$APP_BUNDLE/Contents/Resources/rules/filesystem/macos"
+fi
 chmod +x "$APP_BUNDLE/Contents/MacOS/FerroDisk" "$APP_BUNDLE/Contents/Resources/ferrodisk-mcp"
 
 echo "Signing $APP_BUNDLE (identity: $SIGN_IDENTITY)..."
