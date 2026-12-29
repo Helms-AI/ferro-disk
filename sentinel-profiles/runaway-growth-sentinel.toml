@@ -1,0 +1,58 @@
+schema_version = 1
+id = "runaway-growth-sentinel"
+name = "Runaway Growth Sentinel"
+description = "Watches root.ferroidx for sudden velocity spikes (> 5 GiB/hr or > 50k inodes/hr) with jump-to-AI-Detective alerts."
+category = "headroom"
+enabled = true
+priority = 10
+mode = "observe_only"
+origin = "bundled"
+
+[[triggers]]
+kind = "index_delta"
+min_growth_mb = 5120
+min_inode_delta = 50000
+window_hours = 1
+
+[guards]
+min_age_hours = 0
+require_git_clean_merged = false
+require_no_open_handles = false
+require_on_ac_power = false
+exclude_globs = []
+
+[action]
+kind = "notify_only"
+adapter = ""
+
+[budget]
+max_bytes_per_run = 0
+max_files_per_run = 0
+cooldown_minutes = 60
+
+[[config_ui]]
+key_path = "triggers[0].min_growth_mb"
+label = "Byte Spike Threshold"
+control = "byte_size_input"
+min_value = 512
+max_value = 131072
+step = 512
+help_text = "Alert when any indexed directory grows faster than this rate."
+
+[[config_ui]]
+key_path = "triggers[0].min_inode_delta"
+label = "Inode Spike Threshold"
+control = "stepper"
+min_value = 10000
+max_value = 500000
+step = 10000
+help_text = "Alert when rapid clone or file creation exceeds this inode delta."
+
+[[config_ui]]
+key_path = "triggers[0].window_hours"
+label = "Velocity Window (Hours)"
+control = "stepper"
+min_value = 1
+max_value = 24
+step = 1
+help_text = "Time window used to measure growth velocity."

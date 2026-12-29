@@ -1,0 +1,53 @@
+schema_version = 1
+id = "downloads-installer-sweep"
+name = "Downloads Installer Sweep"
+description = "Finds ~/Downloads .dmg and .pkg installers older than 14 days for apps already installed in /Applications."
+category = "installers"
+enabled = true
+priority = 35
+mode = "observe_only"
+origin = "bundled"
+
+[[triggers]]
+kind = "path_watch"
+path_glob = "~/Downloads/*.{dmg,pkg}"
+min_growth_mb = 128
+window_hours = 24
+
+[guards]
+min_age_hours = 336
+require_git_clean_merged = false
+require_no_open_handles = true
+require_on_ac_power = false
+exclude_globs = []
+
+[action]
+kind = "trash_paths"
+adapter = ""
+
+[budget]
+max_bytes_per_run = 10737418240
+max_files_per_run = 500
+cooldown_minutes = 1440
+
+[[config_ui]]
+key_path = "mode"
+label = "Operating Mode"
+control = "segmented"
+options = ["observe_only", "auto_trash", "guarded_reclaim"]
+help_text = "Mounted disk images are always skipped by the live-process gate."
+
+[[config_ui]]
+key_path = "guards.min_age_hours"
+label = "Minimum Installer Age (Hours)"
+control = "stepper"
+min_value = 24
+max_value = 2160
+step = 24
+help_text = "Defaults to 336 hours (14 days)."
+
+[[config_ui]]
+key_path = "guards.exclude_globs"
+label = "Excluded Installers"
+control = "chip_list"
+help_text = "Keep specific installers in Downloads permanently."

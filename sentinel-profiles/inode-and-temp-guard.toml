@@ -1,0 +1,59 @@
+schema_version = 1
+id = "inode-and-temp-guard"
+name = "Inode & Temp Pressure Guard"
+description = "Detects /private/var/folders T/ nlink saturation and Chrome code_sign_clone APFS inode storms."
+category = "temp_inodes"
+enabled = true
+priority = 15
+mode = "observe_only"
+origin = "bundled"
+
+[[triggers]]
+kind = "index_delta"
+path_glob = "/private/var/folders/**"
+min_inode_delta = 25000
+window_hours = 24
+
+[[triggers]]
+kind = "path_watch"
+path_glob = "~/Library/Caches/Google/Chrome/**"
+min_inode_delta = 25000
+window_hours = 24
+
+[guards]
+min_age_hours = 24
+require_git_clean_merged = false
+require_no_open_handles = true
+require_on_ac_power = false
+exclude_globs = []
+
+[action]
+kind = "notify_only"
+adapter = ""
+
+[budget]
+max_bytes_per_run = 10737418240
+max_files_per_run = 100000
+cooldown_minutes = 180
+
+[[config_ui]]
+key_path = "mode"
+label = "Operating Mode"
+control = "segmented"
+options = ["observe_only", "auto_trash", "guarded_reclaim"]
+help_text = "Tracks inode growth storms as well as byte spikes."
+
+[[config_ui]]
+key_path = "triggers[0].min_inode_delta"
+label = "Inode Spike Threshold"
+control = "stepper"
+min_value = 5000
+max_value = 500000
+step = 5000
+help_text = "Alert when a temp or cache subtree adds this many inodes."
+
+[[config_ui]]
+key_path = "guards.require_no_open_handles"
+label = "Require No Open File Handles"
+control = "toggle"
+help_text = "Skip directories currently held open by running processes."

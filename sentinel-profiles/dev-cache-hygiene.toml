@@ -1,0 +1,76 @@
+schema_version = 1
+id = "dev-cache-hygiene"
+name = "Developer Cache Hygiene"
+description = "Monitors Clang ModuleCache, Xcode DerivedData, npm, uv, Homebrew, Go, and Gradle rebuildable caches."
+category = "caches"
+enabled = true
+priority = 20
+mode = "observe_only"
+origin = "bundled"
+
+[[triggers]]
+kind = "index_delta"
+path_glob = "~/Library/Developer/Xcode/DerivedData/**"
+min_growth_mb = 2048
+window_hours = 24
+
+[[triggers]]
+kind = "path_watch"
+path_glob = "~/Library/Caches/{Homebrew,pip,uv,go-build,com.apple.dt.Xcode}"
+min_growth_mb = 1024
+window_hours = 24
+
+[[triggers]]
+kind = "path_watch"
+path_glob = "~/.{npm,gradle/caches,cache/uv}/**"
+min_growth_mb = 1024
+window_hours = 24
+
+[guards]
+min_age_hours = 72
+require_git_clean_merged = false
+require_no_open_handles = true
+require_on_ac_power = false
+exclude_globs = []
+
+[action]
+kind = "trash_paths"
+adapter = ""
+
+[budget]
+max_bytes_per_run = 21474836480
+max_files_per_run = 50000
+cooldown_minutes = 360
+
+[[config_ui]]
+key_path = "mode"
+label = "Operating Mode"
+control = "segmented"
+options = ["observe_only", "auto_trash", "guarded_reclaim"]
+help_text = "Observe & Alert never deletes files until you opt in."
+
+[[config_ui]]
+key_path = "triggers[0].min_growth_mb"
+label = "Alert Growth Threshold"
+control = "byte_size_input"
+min_value = 256
+max_value = 262144
+step = 512
+help_text = "Trigger when developer caches grow by at least this amount."
+
+[[config_ui]]
+key_path = "guards.min_age_hours"
+label = "Minimum File Age (Hours)"
+control = "stepper"
+min_value = 0
+max_value = 720
+step = 24
+help_text = "Skip recently touched build caches."
+
+[[config_ui]]
+key_path = "budget.max_bytes_per_run"
+label = "Per-Run Reclaim Budget"
+control = "byte_size_input"
+min_value = 1073741824
+max_value = 107374182400
+help_text = "Hard byte cap per automated run."

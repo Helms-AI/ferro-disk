@@ -18,6 +18,12 @@ final class FerroDiskMcpServerTests: XCTestCase {
         "ferro_execute_cleanup",
         "ferro_maintenance_action",
         "ferro_memory_manage",
+        "ferro_sentinel_status",
+        "ferro_sentinel_profiles",
+        "ferro_sentinel_simulate",
+        "ferro_sentinel_generate_profile",
+        "ferro_sentinel_proposals",
+        "ferro_sentinel_service",
     ]
 
     private static let expectedPrompts: Set<String> = [
@@ -53,12 +59,21 @@ final class FerroDiskMcpServerTests: XCTestCase {
         try handle.write(contentsOf: data)
     }
 
-    private func runSession(binary: URL, messages: [[String: Any]]) throws -> [Int: [String: Any]] {
+    private func runSession(
+        binary: URL,
+        messages: [[String: Any]],
+        extraEnv: [String: String] = [:]
+    ) throws -> [Int: [String: Any]] {
         let proc = Process()
         let inPipe = Pipe()
         let outPipe = Pipe()
         let errPipe = Pipe()
         proc.executableURL = binary
+        if !extraEnv.isEmpty {
+            var env = ProcessInfo.processInfo.environment
+            for (k, v) in extraEnv { env[k] = v }
+            proc.environment = env
+        }
         proc.standardInput = inPipe
         proc.standardOutput = outPipe
         proc.standardError = errPipe
@@ -120,7 +135,7 @@ final class FerroDiskMcpServerTests: XCTestCase {
         XCTAssertNotNil(byId[2]?["result"])
 
         let tools = (byId[3]?["result"] as? [String: Any])?["tools"] as? [[String: Any]] ?? []
-        XCTAssertEqual(tools.count, 15)
+        XCTAssertEqual(tools.count, 21)
         XCTAssertEqual(Set(tools.compactMap { $0["name"] as? String }), Self.expectedTools)
         let execTool = tools.first { ($0["name"] as? String) == "ferro_execute_cleanup" }
         XCTAssertEqual((execTool?["annotations"] as? [String: Any])?["destructiveHint"] as? Bool, true)
@@ -222,5 +237,200 @@ final class FerroDiskMcpServerTests: XCTestCase {
         try inH.close()
         proc.waitUntilExit()
         XCTAssertEqual(proc.terminationStatus, 0)
+    }
+
+    func testSentinelMcpSixToolsEndToEndWithApprovalAndConfirmGates() throws {
+        let binary = try locateMcpBinary()
+        let fakeHome = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ferro_mcp_sentinel_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeHome, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: fakeHome) }
+
+        let testFile = URL(fileURLWithPath: #filePath)
+        let repoRoot = testFile
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let bundledDir = repoRoot.appendingPathComponent("sentinel-profiles", isDirectory: true)
+
+        // Seed a cache folder to verify dry-run simulation
+        let demoCache = fakeHome.appendingPathComponent("Library/Caches/demo-mcp-cache", isDirectory: true)
+        try FileManager.default.createDirectory(at: demoCache, withIntermediateDirectories: true)
+        let cacheBlob = demoCache.appendingPathComponent("artifact.bin")
+        try Data(repeating: 0x42, count: 8192).write(to: cacheBlob)
+        let oldDate = Date().addingTimeInterval(-96 * 3600)
+        try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: demoCache.path)
+        try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: cacheBlob.path)
+
+        // Seed a pending proposal in sentinel-proposals.json
+        let appSupport = fakeHome.appendingPathComponent("Library/Application Support/FerroDisk", isDirectory: true)
+        try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
+        let proposalsURL = appSupport.appendingPathComponent("sentinel-proposals.json")
+        let seededProposalJson = """
+        [
+          {
+            "createdAt": "2026-12-29T10:00:00Z",
+            "draftProfile": {
+              "action": { "kind": "notify_only" },
+              "budget": { "cooldown_minutes": 360, "max_bytes_per_run": 21474836480, "max_files_per_run": 50000 },
+              "category": "caches",
+              "config_ui": [
+                { "control": "segmented", "key_path": "mode", "label": "Operating Mode", "options": ["observe_only", "auto_trash", "guarded_reclaim"] }
+              ],
+              "enabled": false,
+              "guards": { "exclude_globs": [], "min_age_hours": 24, "require_git_clean_merged": false, "require_no_open_handles": false, "require_on_ac_power": false },
+              "id": "learned-mcp-cache",
+              "mode": "observe_only",
+              "name": "Watch MCP Cache",
+              "origin": "learned_approved",
+              "priority": 60,
+              "schema_version": 1,
+              "triggers": [
+                { "kind": "path_watch", "path_glob": "~/Library/Caches/demo-mcp-*" }
+              ]
+            },
+            "evidence": {
+              "kind": "recurring_growth_hotspot",
+              "observedCount": 3,
+              "sourcePaths": ["\(demoCache.path)"],
+              "summary": "demo-mcp-cache grew 3 times",
+              "timestamps": ["2026-12-29T10:00:00Z"],
+              "totalBytes": 8192,
+              "totalInodes": 2
+            },
+            "id": "prop_mcp_001",
+            "patternSignature": "sig_mcp_001",
+            "previewBlockedCount": 0,
+            "previewBytes": 8192,
+            "previewMatchCount": 1,
+            "state": "pending_approval",
+            "updatedAt": "2026-12-29T10:00:00Z"
+          }
+        ]
+        """
+        try seededProposalJson.write(to: proposalsURL, atomically: true, encoding: .utf8)
+
+        let env = [
+            "FERRODISK_SENTINEL_HOME": fakeHome.path,
+            "FERRODISK_SENTINEL_PROFILES_DIR": bundledDir.path,
+        ]
+
+        let validToml = """
+        schema_version = 1
+        id = "mcp-custom-cache"
+        name = "MCP Custom Snapshot"
+        category = "snapshots"
+        enabled = true
+        priority = 30
+        mode = "observe_only"
+        origin = "user"
+
+        [[triggers]]
+        kind = "path_watch"
+        path_glob = "~/Library/Caches/demo-mcp-*"
+
+        [guards]
+        min_age_hours = 12
+        require_git_clean_merged = false
+        require_no_open_handles = false
+        require_on_ac_power = false
+        exclude_globs = []
+
+        [action]
+        kind = "notify_only"
+        adapter = ""
+
+        [budget]
+        max_bytes_per_run = 1073741824
+        max_files_per_run = 5000
+        cooldown_minutes = 60
+        """
+
+        let badShellToml = validToml + "\nshell = \"rm -rf ~\"\n"
+
+        let byId = try runSession(
+            binary: binary,
+            messages: [
+                ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "ferro_sentinel_status", "arguments": [String: Any]()]],
+                ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "ferro_sentinel_profiles", "arguments": ["action": "create", "toml": badShellToml]]],
+                ["jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": ["name": "ferro_sentinel_profiles", "arguments": ["action": "create", "toml": validToml]]],
+                ["jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": ["name": "ferro_sentinel_simulate", "arguments": ["profile_id": "mcp-custom-cache"]]],
+                ["jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": ["name": "ferro_sentinel_generate_profile", "arguments": ["prompt": "Watch my ByteDesk snapshot folders and alert if they grow past 10 GB in a day, never touch secrets"]]],
+                ["jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": ["name": "ferro_sentinel_proposals", "arguments": ["action": "approve", "proposal_id": "prop_mcp_001", "confirm": false]]],
+                ["jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": ["name": "ferro_sentinel_service", "arguments": ["action": "enable", "confirm": false]]],
+                ["jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": ["name": "ferro_sentinel_service", "arguments": ["action": "status"]]],
+            ],
+            extraEnv: env
+        )
+
+        func parsePayload(_ map: [Int: [String: Any]], _ id: Int) throws -> (isError: Bool, json: [String: Any]) {
+            let res = try XCTUnwrap(map[id]?["result"] as? [String: Any])
+            let isErr = (res["isError"] as? Bool) ?? false
+            let text = (((res["content"] as? [[String: Any]])?.first?["text"]) as? String) ?? "{}"
+            let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+            return (isErr, obj)
+        }
+
+        // 1. Status defaults OFF + observe_only + bundled profiles loaded
+        let st = try parsePayload(byId, 1)
+        XCTAssertFalse(st.isError)
+        XCTAssertEqual(st.json["is_enabled"] as? Bool, false)
+        XCTAssertEqual(st.json["global_mode"] as? String, "observe_only")
+        XCTAssertGreaterThanOrEqual((st.json["profile_count"] as? Int) ?? 0, 10)
+        XCTAssertEqual(st.json["pending_proposal_count"] as? Int, 1)
+
+        // 2. Shell injection in TOML is rejected fail-closed
+        let badCreate = try parsePayload(byId, 2)
+        XCTAssertTrue(badCreate.isError)
+
+        // 3. Valid profile create succeeds
+        let goodCreate = try parsePayload(byId, 3)
+        XCTAssertFalse(goodCreate.isError)
+        XCTAssertEqual(goodCreate.json["profile_id"] as? String, "mcp-custom-cache")
+
+        // 4. Dry-run simulation matches demo cache and leaves disk untouched
+        let sim = try parsePayload(byId, 4)
+        XCTAssertFalse(sim.isError)
+        XCTAssertEqual(sim.json["dry_run"] as? Bool, true)
+        XCTAssertEqual(sim.json["matched_count"] as? Int, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cacheBlob.path))
+
+        // 5. Generate profile returns draft ONLY (never writes to profiles dir)
+        let gen = try parsePayload(byId, 5)
+        XCTAssertFalse(gen.isError)
+        XCTAssertEqual(gen.json["draft_only"] as? Bool, true)
+        XCTAssertFalse(((gen.json["toml"] as? String) ?? "").isEmpty)
+        let userProfilesDir = fakeHome.appendingPathComponent(".config/ferrodisk/sentinel/profiles", isDirectory: true)
+        let generatedFiles = (try? FileManager.default.contentsOfDirectory(atPath: userProfilesDir.path)) ?? []
+        XCTAssertFalse(generatedFiles.contains { $0.contains("bytedesk") })
+
+        // 6. Proposal approve WITHOUT confirm=true is rejected and writes NO TOML
+        let unconfirmedApprove = try parsePayload(byId, 6)
+        XCTAssertTrue(unconfirmedApprove.isError)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: userProfilesDir.appendingPathComponent("learned-mcp-cache.toml").path))
+
+        // 7. Proposal approve WITH confirm=true writes learned-mcp-cache.toml in observe_only mode
+        let approveReplies = try runSession(
+            binary: binary,
+            messages: [
+                ["jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": ["name": "ferro_sentinel_proposals", "arguments": ["action": "approve", "proposal_id": "prop_mcp_001", "confirm": true]]],
+            ],
+            extraEnv: env
+        )
+        let confirmedApprove = try parsePayload(approveReplies, 7)
+        XCTAssertFalse(confirmedApprove.isError)
+        XCTAssertEqual(confirmedApprove.json["mode"] as? String, "observe_only")
+        XCTAssertEqual(confirmedApprove.json["origin"] as? String, "learned_approved")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: userProfilesDir.appendingPathComponent("learned-mcp-cache.toml").path))
+
+        // 8. Service enable WITHOUT confirm=true is rejected
+        let unconfirmedSvc = try parsePayload(byId, 8)
+        XCTAssertTrue(unconfirmedSvc.isError)
+
+        // 9. Service status succeeds read-only
+        let svcStatus = try parsePayload(byId, 9)
+        XCTAssertFalse(svcStatus.isError)
+        XCTAssertNotNil(svcStatus.json["service_status"])
     }
 }

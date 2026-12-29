@@ -1,0 +1,57 @@
+schema_version = 1
+id = "docker-and-simulators"
+name = "Docker & Xcode Simulators"
+description = "Tracks Docker.raw build cache, duplicate iOS SimRuntimes, and unused Shutdown simulator devices using allowlisted adapters."
+category = "caches"
+enabled = true
+priority = 30
+mode = "observe_only"
+origin = "bundled"
+
+[[triggers]]
+kind = "path_watch"
+path_glob = "~/Library/Containers/com.docker.docker/Data/vms/**"
+min_growth_mb = 4096
+window_hours = 24
+
+[[triggers]]
+kind = "path_watch"
+path_glob = "~/Library/Developer/CoreSimulator/**"
+min_growth_mb = 2048
+window_hours = 24
+
+[guards]
+min_age_hours = 72
+require_git_clean_merged = false
+require_no_open_handles = true
+require_on_ac_power = true
+exclude_globs = []
+
+[action]
+kind = "tool_adapter"
+adapter = "docker_builder_prune"
+
+[budget]
+max_bytes_per_run = 32212254720
+max_files_per_run = 50000
+cooldown_minutes = 720
+
+[[config_ui]]
+key_path = "mode"
+label = "Operating Mode"
+control = "segmented"
+options = ["observe_only", "auto_trash", "guarded_reclaim"]
+help_text = "Uses allowlisted Docker and simctl adapters with zero arbitrary shell strings."
+
+[[config_ui]]
+key_path = "action.adapter"
+label = "Maintenance Tool Adapter"
+control = "enum_picker"
+options = ["docker_builder_prune", "simctl_runtime_prune", "simctl_erase_unused"]
+help_text = "Allowlisted native maintenance command to run when opted in."
+
+[[config_ui]]
+key_path = "guards.require_on_ac_power"
+label = "Require AC Power"
+control = "toggle"
+help_text = "Pause heavy container/simulator maintenance while on battery."

@@ -403,7 +403,7 @@ final class FerroAppModel {
     var devFootprintReport: DevFootprintReport? = nil
     var isScanningDevFootprints: Bool = false
     var isMcpDetectiveAvailable: Bool = FerroAppModel.resolveMcpServerBinaryPath() != nil
-    let mcpDetectiveToolCount: Int = 15
+    let mcpDetectiveToolCount: Int = 21
     let mcpPlaybookCount: Int = 5
     var mcpSyncReport: HarnessMcpSyncReport? = nil
     var isSyncingMcpHarnesses: Bool = false

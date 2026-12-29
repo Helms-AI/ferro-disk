@@ -1,0 +1,54 @@
+schema_version = 1
+id = "low-disk-emergency-brake"
+name = "Low-Disk Emergency Brake"
+description = "Alerts below 15% free space, escalates at 10% for enabled safe profiles, and raises urgent rescue below 5%."
+category = "headroom"
+enabled = true
+priority = 5
+mode = "observe_only"
+origin = "bundled"
+
+[[triggers]]
+kind = "headroom"
+headroom_below_percent = 15.0
+
+[guards]
+min_age_hours = 24
+require_git_clean_merged = false
+require_no_open_handles = true
+require_on_ac_power = false
+exclude_globs = []
+
+[action]
+kind = "notify_only"
+adapter = ""
+
+[budget]
+max_bytes_per_run = 21474836480
+max_files_per_run = 50000
+cooldown_minutes = 60
+
+[[config_ui]]
+key_path = "mode"
+label = "Operating Mode"
+control = "segmented"
+options = ["observe_only", "auto_trash", "guarded_reclaim"]
+help_text = "Always capped by the global Sentinel mode ceiling."
+
+[[config_ui]]
+key_path = "triggers[0].headroom_below_percent"
+label = "Low-Disk Warning Threshold (%)"
+control = "stepper"
+min_value = 5
+max_value = 35
+step = 1
+help_text = "Trigger headroom alerts when free disk drops below this percentage."
+
+[[config_ui]]
+key_path = "budget.cooldown_minutes"
+label = "Alert Cooldown (Minutes)"
+control = "stepper"
+min_value = 15
+max_value = 1440
+step = 15
+help_text = "Minimum delay between repeated low-disk alerts."
