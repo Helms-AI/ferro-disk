@@ -9,6 +9,7 @@ let package = Package(
     products: [
         .executable(name: "FerroDisk", targets: ["FerroDisk"]),
         .executable(name: "ferrodisk-mcp", targets: ["FerroDiskMcp"]),
+        .executable(name: "ferrodisk-sentinel", targets: ["FerroDiskSentinelDaemon"]),
         .library(name: "FerroDiskScanner", targets: ["FerroDiskScanner"]),
         .library(name: "FerroDiskAcp", targets: ["FerroDiskAcp"]),
         .library(name: "FerroDiskSentinel", targets: ["FerroDiskSentinel"]),
@@ -23,6 +24,10 @@ let package = Package(
         .target(
             name: "FerroDiskSentinel",
             dependencies: ["FerroDiskScanner", "FerroDiskAcp"]
+        ),
+        .executableTarget(
+            name: "FerroDiskSentinelDaemon",
+            dependencies: ["FerroDiskSentinel", "FerroDiskScanner", "FerroDiskAcp"]
         ),
         .executableTarget(
             name: "FerroDiskMcp",

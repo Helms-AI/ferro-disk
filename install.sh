@@ -35,23 +35,27 @@ for arg in "$@"; do
 done
 
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
-  echo "Building FerroDisk and ferrodisk-mcp (Release)..."
+  echo "Building FerroDisk, ferrodisk-mcp, and ferrodisk-sentinel (Release)..."
   (cd "$PKG_DIR" && swift build -c release -Xswiftc -warnings-as-errors)
 fi
 
 REL_DIR="$PKG_DIR/.build/release"
-if [[ ! -x "$REL_DIR/FerroDisk" || ! -x "$REL_DIR/ferrodisk-mcp" ]]; then
+if [[ ! -x "$REL_DIR/FerroDisk" || ! -x "$REL_DIR/ferrodisk-mcp" || ! -x "$REL_DIR/ferrodisk-sentinel" ]]; then
   echo "Missing release binaries in $REL_DIR" >&2
   exit 1
 fi
 
 echo "Packaging $APP_BUNDLE..."
-mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
+mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources" "$APP_BUNDLE/Contents/Library/LaunchAgents"
 if [[ -f "$ROOT_DIR/Info.plist" ]]; then
   cp "$ROOT_DIR/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 fi
 cp "$REL_DIR/FerroDisk" "$APP_BUNDLE/Contents/MacOS/FerroDisk"
 cp "$REL_DIR/ferrodisk-mcp" "$APP_BUNDLE/Contents/Resources/ferrodisk-mcp"
+cp "$REL_DIR/ferrodisk-sentinel" "$APP_BUNDLE/Contents/Resources/ferrodisk-sentinel"
+if [[ -f "$ROOT_DIR/LaunchAgents/ai.helms.ferrodisk.sentinel.plist" ]]; then
+  cp "$ROOT_DIR/LaunchAgents/ai.helms.ferrodisk.sentinel.plist" "$APP_BUNDLE/Contents/Library/LaunchAgents/ai.helms.ferrodisk.sentinel.plist"
+fi
 rm -rf "$APP_BUNDLE/Contents/Resources/FerroDisk_FerroDisk.bundle"
 cp -R "$REL_DIR/FerroDisk_FerroDisk.bundle" "$APP_BUNDLE/Contents/Resources/FerroDisk_FerroDisk.bundle"
 if [[ -d "$ROOT_DIR/rules/filesystem/macos" ]]; then
@@ -59,11 +63,16 @@ if [[ -d "$ROOT_DIR/rules/filesystem/macos" ]]; then
   mkdir -p "$APP_BUNDLE/Contents/Resources/rules/filesystem"
   cp -R "$ROOT_DIR/rules/filesystem/macos" "$APP_BUNDLE/Contents/Resources/rules/filesystem/macos"
 fi
-chmod +x "$APP_BUNDLE/Contents/MacOS/FerroDisk" "$APP_BUNDLE/Contents/Resources/ferrodisk-mcp"
+if [[ -d "$ROOT_DIR/sentinel-profiles" ]]; then
+  rm -rf "$APP_BUNDLE/Contents/Resources/sentinel-profiles"
+  cp -R "$ROOT_DIR/sentinel-profiles" "$APP_BUNDLE/Contents/Resources/sentinel-profiles"
+fi
+chmod +x "$APP_BUNDLE/Contents/MacOS/FerroDisk" "$APP_BUNDLE/Contents/Resources/ferrodisk-mcp" "$APP_BUNDLE/Contents/Resources/ferrodisk-sentinel"
 
 echo "Signing $APP_BUNDLE (identity: $SIGN_IDENTITY)..."
 if [[ "$SIGN_IDENTITY" != "-" ]]; then
   codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_BUNDLE/Contents/Resources/ferrodisk-mcp"
+  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_BUNDLE/Contents/Resources/ferrodisk-sentinel"
   codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_BUNDLE/Contents/MacOS/FerroDisk"
   codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
 else
