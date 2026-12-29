@@ -1251,16 +1251,6 @@ struct FileRadarScreen: View {
         VStack(spacing: 14) {
             SurfacePanel(padding: 12) {
                 VStack(spacing: 8) {
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(theme.meterTrack)
-                            Capsule()
-                                .fill(LinearGradient(colors: [theme.accent.opacity(0.35), theme.accent], startPoint: .leading, endPoint: .trailing))
-                                .frame(width: geo.size.width * (model.largeScanProgress.isRunning ? 0.65 : 1.0))
-                        }
-                    }
-                    .frame(height: 4)
-
                     HStack(spacing: 10) {
                         Circle()
                             .fill(model.largeScanProgress.isRunning ? theme.accent : (model.largeScanWasStopped ? theme.textMuted : theme.success))
@@ -1640,20 +1630,7 @@ struct DuplicatesStudioScreen: View {
         VStack(spacing: 14) {
             // Full-width top toolbar bar above 2-pane split (prevents wrapping inside narrow left rail)
             SurfacePanel(padding: 12) {
-                VStack(spacing: 8) {
-                    if model.isScanningDuplicates {
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(theme.canvas)
-                                Capsule()
-                                    .fill(LinearGradient(colors: [theme.accent.opacity(0.35), theme.accent], startPoint: .leading, endPoint: .trailing))
-                                    .frame(width: geo.size.width * 0.58)
-                            }
-                        }
-                        .frame(height: 4)
-                    }
-
-                    HStack(spacing: 10) {
+                HStack(spacing: 10) {
                         Circle()
                             .fill(model.isScanningDuplicates ? theme.accent : (model.totalDuplicateClusterCount == 0 ? theme.textMuted : theme.success))
                             .frame(width: 7, height: 7)
@@ -1723,7 +1700,6 @@ struct DuplicatesStudioScreen: View {
                                 model.startDuplicateScan()
                             }
                         }
-                    }
                 }
             }
 

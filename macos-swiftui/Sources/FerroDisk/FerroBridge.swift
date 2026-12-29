@@ -40,7 +40,7 @@ struct FerroRenderEnvelopeDTO: Decodable, Sendable {
 
 // MARK: - Core View Models
 
-struct VolumeStats: Sendable {
+struct VolumeStats: Codable, Sendable {
     let name: String
     let totalBytes: Int64
     let freeBytes: Int64
@@ -61,7 +61,7 @@ struct LiveProcessRow: Identifiable, Equatable, Sendable {
     let path: String
 }
 
-struct StartupAgentCard: Identifiable, Sendable {
+struct StartupAgentCard: Identifiable, Codable, Sendable {
     let id: String
     let name: String
     let detail: String
@@ -98,7 +98,7 @@ struct StartupAgentCard: Identifiable, Sendable {
     }
 }
 
-struct AiToolCallRecord: Identifiable, Sendable, Equatable {
+struct AiToolCallRecord: Identifiable, Codable, Sendable, Equatable {
     let id: String
     var name: String
     var kind: AcpToolCallKind
@@ -135,8 +135,8 @@ final class AiStreamingDraft {
     }
 }
 
-struct AiChatMessage: Identifiable, Sendable {
-    let id = UUID()
+struct AiChatMessage: Identifiable, Codable, Sendable {
+    let id: UUID
     let isUser: Bool
     var text: String
     let actionTitle: String?
@@ -148,6 +148,7 @@ struct AiChatMessage: Identifiable, Sendable {
     var providerLabel: String
 
     init(
+        id: UUID = UUID(),
         isUser: Bool,
         text: String,
         actionTitle: String? = nil,
@@ -158,6 +159,7 @@ struct AiChatMessage: Identifiable, Sendable {
         isStreaming: Bool = false,
         providerLabel: String = "Ferro Core"
     ) {
+        self.id = id
         self.isUser = isUser
         self.text = text
         self.actionTitle = actionTitle
@@ -170,7 +172,7 @@ struct AiChatMessage: Identifiable, Sendable {
     }
 }
 
-struct CleanupTargetItem: Identifiable, Sendable {
+struct CleanupTargetItem: Identifiable, Codable, Sendable {
     let id: String
     let label: String
     let path: String
@@ -372,6 +374,12 @@ final class FerroAppModel {
     let mcpDetectiveToolCount: Int = 5
 
     private let memoryStore = MachineMemoryStore()
+    private let screenCache: ScreenStateCacheStore
+    var screenCachedAt: [String: Date] = [:]
+    var isRefreshingHistory: Bool = false
+    private var refreshPolicy = ScreenRefreshPolicy()
+    private var didPersistTelemetryBaseline: Bool = false
+    private var sunburstRefreshSameRoot: Bool = false
     var machineMemory: MachineMemorySnapshot = .empty
     var growthHotspots: [MemoryGrowthHotspot] = []
     var learnedContextSummary: String = ""
@@ -463,6 +471,46 @@ final class FerroAppModel {
         return ""
     }
 
+    var activeScreenProgress: ScreenProgressState {
+        switch activeScreen {
+        case "storage_cleanup":
+            guard isScanningStrata || isScanningStrataTargets else { return .idle }
+            if !strata.isEmpty && isScanningStrataTargets && strataTargets.count > 0 {
+                let frac = min(0.95, Double(strataTargets.count) / Double(max(1, strata.count)))
+                return ScreenProgressState(isActive: true, fraction: frac)
+            }
+            return ScreenProgressState(isActive: true, fraction: nil)
+        case "storage_sunburst":
+            return isAnalyzingSunburst ? ScreenProgressState(isActive: true, fraction: nil) : .idle
+        case "files_large":
+            return largeScanProgress.isRunning ? ScreenProgressState(isActive: true, fraction: nil) : .idle
+        case "files_duplicates":
+            return isScanningDuplicates ? ScreenProgressState(isActive: true, fraction: nil) : .idle
+        case "system_apps":
+            guard isScanningApps else { return .idle }
+            if !installedApps.isEmpty {
+                let sized = installedApps.filter { $0.totalBytes > 0 }.count
+                let frac = Double(sized) / Double(installedApps.count)
+                if frac >= 0.05 && frac <= 0.98 {
+                    return ScreenProgressState(isActive: true, fraction: frac)
+                }
+            }
+            return ScreenProgressState(isActive: true, fraction: nil)
+        case "system_startup":
+            return isScanningStartup ? ScreenProgressState(isActive: true, fraction: nil) : .idle
+        case "system_health":
+            return isCheckingHealth ? ScreenProgressState(isActive: true, fraction: nil) : .idle
+        case "activity_history":
+            return isRefreshingHistory ? ScreenProgressState(isActive: true, fraction: nil) : .idle
+        case "ai_core":
+            return (isScanningDevFootprints || isProbingAiProviders || isAiThinking)
+                ? ScreenProgressState(isActive: true, fraction: nil)
+                : .idle
+        default:
+            return .idle
+        }
+    }
+
     var totalSelectedReclaimBytes: Int64 {
         strata.reduce(0) { $0 + selectedReclaimBytes(forStratum: $1.id) }
     }
@@ -498,7 +546,8 @@ final class FerroAppModel {
     private var duplicateGeneration: Int = 0
     private var devFootprintGeneration: Int = 0
 
-    init() {
+    init(screenCache: ScreenStateCacheStore = .shared) {
+        self.screenCache = screenCache
         let initialScope = Self.resolveScanScope(defaultScanScope)
         largeScanRoot = "/"
         duplicateScanRoot = initialScope
@@ -783,9 +832,223 @@ final class FerroAppModel {
 
     // MARK: - Live Actions
 
+    private func persistScreen<P: Codable & Sendable>(
+        _ key: ScreenCacheKey<P>,
+        payload: P,
+        scopeKey: String? = nil
+    ) {
+        let now = Date()
+        screenCachedAt[key.screenId] = now
+        let store = screenCache
+        Task.detached(priority: .utility) {
+            _ = await store.save(key, payload: payload, scopeKey: scopeKey, at: now)
+        }
+    }
+
+    private func persistStorageCleanupCache() {
+        guard !strata.isEmpty else { return }
+        let payload = StorageCleanupCachePayload(
+            volume: volume,
+            strata: strata,
+            strataTargets: strataTargets,
+            cleanupRuleCatalog: cleanupRuleCatalog
+        )
+        persistScreen(ScreenCacheRegistry.storageCleanup, payload: payload, scopeKey: volume.name)
+    }
+
+    private func persistDiskSunburstCache() {
+        guard !sunburstSlices.isEmpty else { return }
+        let payload = DiskSunburstCachePayload(rootPath: sunburstRoot, slices: sunburstSlices)
+        persistScreen(ScreenCacheRegistry.diskSunburst, payload: payload, scopeKey: sunburstRoot)
+    }
+
+    private func persistFileRadarCache() {
+        guard !largeFiles.isEmpty else { return }
+        let stableProgress = ScanProgressSnapshot(
+            filesChecked: largeScanProgress.filesChecked,
+            bytesScanned: largeScanProgress.bytesScanned,
+            elapsedSeconds: largeScanProgress.elapsedSeconds,
+            currentPath: "",
+            isRunning: false,
+            matchingCount: largeScanProgress.matchingCount,
+            matchingBytes: largeScanProgress.matchingBytes
+        )
+        let payload = FileRadarCachePayload(
+            rootPath: largeScanRoot,
+            minMB: largeFileMinMB,
+            items: largeFiles,
+            progress: stableProgress
+        )
+        persistScreen(ScreenCacheRegistry.fileRadar, payload: payload, scopeKey: largeScanRoot)
+    }
+
+    private func persistDuplicatesCache() {
+        guard !duplicateClusters.isEmpty || !duplicateScanProgressText.isEmpty else { return }
+        let payload = DuplicatesCachePayload(
+            rootPath: duplicateScanRoot,
+            minKB: duplicateMinKB,
+            clusters: duplicateClusters,
+            progressText: duplicateScanProgressText
+        )
+        persistScreen(ScreenCacheRegistry.duplicates, payload: payload, scopeKey: duplicateScanRoot)
+    }
+
+    private func persistAppVaultCache() {
+        guard !installedApps.isEmpty else { return }
+        let payload = AppVaultCachePayload(apps: installedApps)
+        persistScreen(ScreenCacheRegistry.appVault, payload: payload)
+    }
+
+    private func persistBootTimelineCache() {
+        guard !launchAgents.isEmpty else { return }
+        let payload = BootTimelineCachePayload(agents: launchAgents)
+        persistScreen(ScreenCacheRegistry.bootTimeline, payload: payload)
+    }
+
+    private func persistHealthMatrixCache() {
+        guard !healthTiles.isEmpty else { return }
+        let payload = HealthMatrixCachePayload(
+            score: healthScore,
+            tiles: healthTiles,
+            localSnapshots: localSnapshots,
+            ssdSmartSummary: ssdSmartSummary
+        )
+        persistScreen(ScreenCacheRegistry.healthMatrix, payload: payload)
+    }
+
+    private func persistAiStudioCache() {
+        let nonStreaming = aiMessages
+            .filter { !$0.isStreaming }
+            .suffix(24)
+            .map { $0 }
+        let payload = AiStudioCachePayload(
+            devFootprintReport: devFootprintReport,
+            messages: Array(nonStreaming),
+            transportLabel: aiTransportLabel
+        )
+        persistScreen(ScreenCacheRegistry.aiStudio, payload: payload)
+    }
+
+    private func hydrateAllCachedScreens() async {
+        let store = screenCache
+        async let cleanupTask = store.load(ScreenCacheRegistry.storageCleanup)
+        async let sunburstTask = store.load(ScreenCacheRegistry.diskSunburst)
+        async let radarTask = store.load(ScreenCacheRegistry.fileRadar)
+        async let dupTask = store.load(ScreenCacheRegistry.duplicates)
+        async let appsTask = store.load(ScreenCacheRegistry.appVault)
+        async let bootTask = store.load(ScreenCacheRegistry.bootTimeline)
+        async let healthTask = store.load(ScreenCacheRegistry.healthMatrix)
+        async let aiTask = store.load(ScreenCacheRegistry.aiStudio)
+        async let telemTask = store.load(ScreenCacheRegistry.telemetryBaseline)
+
+        let (cleanup, sunburst, radar, dup, apps, boot, health, ai, telem) = await (
+            cleanupTask, sunburstTask, radarTask, dupTask, appsTask, bootTask, healthTask, aiTask, telemTask
+        )
+        let fm = FileManager.default
+
+        if let entry = cleanup, strata.isEmpty {
+            if volume.freeBytes == 0 && entry.payload.volume.totalBytes > 0 {
+                volume = entry.payload.volume
+            }
+            strata = entry.payload.strata
+            if strataTargets.isEmpty {
+                strataTargets = entry.payload.strataTargets
+            }
+            if cleanupRuleCatalog.isEmpty && !entry.payload.cleanupRuleCatalog.isEmpty {
+                cleanupRuleCatalog = entry.payload.cleanupRuleCatalog
+                cleanupRulesByStratum = Dictionary(grouping: entry.payload.cleanupRuleCatalog, by: \.stratumId)
+            }
+            screenCachedAt[entry.screenId] = entry.cachedAt
+        }
+
+        if let entry = sunburst, sunburstSlices.isEmpty, fm.fileExists(atPath: entry.payload.rootPath) {
+            sunburstRoot = entry.payload.rootPath
+            sunburstSlices = Self.sortFolderSlices(entry.payload.slices)
+            screenCachedAt[entry.screenId] = entry.cachedAt
+        }
+
+        if let entry = radar, largeFiles.isEmpty, fm.fileExists(atPath: entry.payload.rootPath) {
+            largeScanRoot = entry.payload.rootPath
+            largeFileMinMB = entry.payload.minMB
+            largeFiles = entry.payload.items
+            largeScanProgress = ScanProgressSnapshot(
+                filesChecked: entry.payload.progress.filesChecked,
+                bytesScanned: entry.payload.progress.bytesScanned,
+                elapsedSeconds: entry.payload.progress.elapsedSeconds,
+                currentPath: "",
+                isRunning: false,
+                matchingCount: entry.payload.progress.matchingCount,
+                matchingBytes: entry.payload.progress.matchingBytes
+            )
+            screenCachedAt[entry.screenId] = entry.cachedAt
+        }
+
+        if let entry = dup, duplicateClusters.isEmpty, fm.fileExists(atPath: entry.payload.rootPath) {
+            duplicateScanRoot = entry.payload.rootPath
+            duplicateMinKB = entry.payload.minKB
+            duplicateClusters = Self.sortDuplicateClusters(entry.payload.clusters)
+            selectedDuplicateClusterId = duplicateClusters.first?.id
+            duplicateScanProgressText = entry.payload.progressText
+            screenCachedAt[entry.screenId] = entry.cachedAt
+        }
+
+        if let entry = apps, installedApps.isEmpty {
+            installedApps = Self.sortInstalledApps(entry.payload.apps)
+            screenCachedAt[entry.screenId] = entry.cachedAt
+        }
+
+        if let entry = boot, launchAgents.isEmpty {
+            launchAgents = entry.payload.agents
+            screenCachedAt[entry.screenId] = entry.cachedAt
+        }
+
+        if let entry = health, healthTiles.isEmpty {
+            healthScore = entry.payload.score
+            healthTiles = entry.payload.tiles
+            localSnapshots = entry.payload.localSnapshots
+            ssdSmartSummary = entry.payload.ssdSmartSummary
+            screenCachedAt[entry.screenId] = entry.cachedAt
+        }
+
+        if let entry = ai {
+            if devFootprintReport == nil, let cachedReport = entry.payload.devFootprintReport {
+                devFootprintReport = cachedReport
+            }
+            if !entry.payload.transportLabel.isEmpty {
+                aiTransportLabel = entry.payload.transportLabel
+            }
+            if aiMessages.isEmpty && !entry.payload.messages.isEmpty {
+                aiMessages = entry.payload.messages.map { msg in
+                    var clean = msg
+                    clean.isStreaming = false
+                    return clean
+                }
+            }
+            screenCachedAt[entry.screenId] = entry.cachedAt
+        }
+
+        if let entry = telem {
+            if volume.freeBytes == 0 && entry.payload.volume.totalBytes > 0 {
+                volume = entry.payload.volume
+            }
+            if entry.payload.memTotalGB > 0 && memUsedGB == 0 {
+                memTotalGB = entry.payload.memTotalGB
+            }
+            if entry.payload.coreCount > 0 && cpuPercent == 0 {
+                coreLoads = Array(repeating: 0.1, count: entry.payload.coreCount)
+            }
+            screenCachedAt[entry.screenId] = entry.cachedAt
+        }
+    }
+
     private func bootstrapLiveData() {
         let store = memoryStore
         Task { [weak self] in
+            guard let self else { return }
+            await self.hydrateAllCachedScreens()
+            if !self.isScanningStrata {
+                self.runStrataScan()
+            }
             async let volsTask = LiveSystemEngine.shared.listMountedVolumes()
             async let volTask = LiveSystemEngine.shared.readVolumeStats()
             async let histTask = LiveSystemEngine.shared.loadHistory()
@@ -793,42 +1056,56 @@ final class FerroAppModel {
             let (vols, vol, hist, memSnap) = await (volsTask, volTask, histTask, memTask)
             let hotspots = await store.computeGrowthHotspots(minDeltaBytes: 100_000_000)
             let summary = await store.renderDossierSummary()
-            guard let self else { return }
             self.mountedVolumes = Self.filterUserFacingVolumes(vols)
             self.volume = vol
             self.history = Self.deduplicateHistory(hist)
             self.applyMemorySnapshot(memSnap, hotspots: hotspots, summary: summary)
-            self.aiMessages = [
-                AiChatMessage(
-                    isUser: false,
-                    text: "Ferro Core is connected to \(vol.name) (\(self.formatBytes(vol.freeBytes)) free of \(self.formatBytes(vol.totalBytes))). Ask me to audit caches, find large files, or inspect disk activity.",
-                    actionTitle: "Run Deep Scan",
-                    actionTargetScreen: "storage_cleanup"
-                )
-            ]
+            if self.aiMessages.isEmpty {
+                self.aiMessages = [
+                    AiChatMessage(
+                        isUser: false,
+                        text: "Ferro Core is connected to \(vol.name) (\(self.formatBytes(vol.freeBytes)) free of \(self.formatBytes(vol.totalBytes))). Ask me to audit caches, find large files, or inspect disk activity.",
+                        actionTitle: "Run Deep Scan",
+                        actionTargetScreen: "storage_cleanup"
+                    )
+                ]
+            }
         }
-        runStrataScan()
         startTelemetryLoop()
     }
 
     private func lazyLoadForScreen(_ screen: String) {
         switch screen {
         case "storage_cleanup":
-            if strata.isEmpty && !isScanningStrata { runStrataScan() }
+            if !isScanningStrata && (strata.isEmpty || refreshPolicy.shouldAutoRefresh(screenId: screen, cooldownSeconds: 20)) {
+                runStrataScan()
+            }
         case "storage_sunburst":
-            if sunburstSlices.isEmpty && !isAnalyzingSunburst { analyzeSunburst(at: sunburstRoot) }
+            if !isAnalyzingSunburst && (sunburstSlices.isEmpty || refreshPolicy.shouldAutoRefresh(screenId: screen, cooldownSeconds: 30)) {
+                analyzeSunburst(at: sunburstRoot)
+            }
         case "files_large":
-            if largeFiles.isEmpty && !largeScanProgress.isRunning { startLargeFileScan() }
+            if !largeScanProgress.isRunning && (largeFiles.isEmpty || refreshPolicy.shouldAutoRefresh(screenId: screen, cooldownSeconds: 60)) {
+                startLargeFileScan()
+            }
         case "files_duplicates":
-            if duplicateClusters.isEmpty && !isScanningDuplicates { startDuplicateScan() }
+            if !isScanningDuplicates && (duplicateClusters.isEmpty || refreshPolicy.shouldAutoRefresh(screenId: screen, cooldownSeconds: 60)) {
+                startDuplicateScan()
+            }
         case "system_processes":
             refreshTelemetryOnce()
         case "system_apps":
-            if installedApps.isEmpty && !isScanningApps { scanApps() }
+            if !isScanningApps && (installedApps.isEmpty || refreshPolicy.shouldAutoRefresh(screenId: screen, cooldownSeconds: 30)) {
+                scanApps()
+            }
         case "system_startup":
-            if launchAgents.isEmpty && !isScanningStartup { scanStartup() }
+            if !isScanningStartup && (launchAgents.isEmpty || refreshPolicy.shouldAutoRefresh(screenId: screen, cooldownSeconds: 20)) {
+                scanStartup()
+            }
         case "system_health":
-            if healthTiles.isEmpty && !isCheckingHealth { runHealthCheck() }
+            if !isCheckingHealth && (healthTiles.isEmpty || refreshPolicy.shouldAutoRefresh(screenId: screen, cooldownSeconds: 20)) {
+                runHealthCheck()
+            }
         case "activity_history":
             refreshHistory()
         case "ai_core":
@@ -901,6 +1178,7 @@ final class FerroAppModel {
                 isProtected: SafetyGuard.isProtectedPath(target.path)
             )
         }
+        persistStorageCleanupCache()
     }
 
     func runStrataScan() {
@@ -913,6 +1191,7 @@ final class FerroAppModel {
             uniqueKeysWithValues: strataTargets.values.flatMap { $0 }.map { ($0.id, $0.enabled) }
         )
 
+        refreshPolicy.markRefreshed(screenId: "storage_cleanup")
         isScanningStrata = true
         isScanningStrataTargets = true
 
@@ -929,6 +1208,7 @@ final class FerroAppModel {
                 self.cleanupRulesByStratum = Dictionary(grouping: rules, by: \.stratumId)
             }
             self.isScanningStrata = false
+            self.persistStorageCleanupCache()
             self.refreshStrataTargets(
                 for: results,
                 previousEnabled: previousEnabled,
@@ -972,6 +1252,7 @@ final class FerroAppModel {
                 guard model.strataGeneration == generation else { return }
                 model.strataTargets = allTargets
                 model.isScanningStrataTargets = false
+                model.persistStorageCleanupCache()
                 let observations = allTargets.values.flatMap { $0 }.prefix(40).map { (path: $0.path, label: $0.label, bytes: $0.bytes) }
                 model.recordMemoryObservations(Array(observations), discoveredRoots: [])
             }
@@ -1046,8 +1327,13 @@ final class FerroAppModel {
         let concurrency = effectiveScanConcurrency
         let activeExclusions = Self.effectiveExcludedPaths(excludedPaths, forRoot: resolvedPath)
 
+        let isSameRoot = (resolvedPath == sunburstRoot) && !sunburstSlices.isEmpty
+        refreshPolicy.markRefreshed(screenId: "storage_sunburst")
         sunburstRoot = resolvedPath
-        sunburstSlices = []
+        sunburstRefreshSameRoot = isSameRoot
+        if !isSameRoot {
+            sunburstSlices = []
+        }
         sunburstWasStopped = false
         isAnalyzingSunburst = true
 
@@ -1078,8 +1364,10 @@ final class FerroAppModel {
             self.sunburstFlushTask = nil
             self.pendingSunburstSlices.removeAll()
             self.sunburstSlices = Self.sortFolderSlices(filteredSlices)
+            self.sunburstRefreshSameRoot = false
             self.sunburstWasStopped = false
             self.isAnalyzingSunburst = false
+            self.persistDiskSunburstCache()
             let observations = self.sunburstSlices.prefix(20).map { (path: $0.path, label: $0.name, bytes: $0.bytes) }
             self.recordMemoryObservations(Array(observations), discoveredRoots: [])
         }
@@ -1095,8 +1383,10 @@ final class FerroAppModel {
         flushPendingSunburstSlices(generation: currentGen)
         pendingSunburstSlices.removeAll()
         sunburstGeneration &+= 1
+        sunburstRefreshSameRoot = false
         sunburstWasStopped = true
         isAnalyzingSunburst = false
+        persistDiskSunburstCache()
     }
 
     private func enqueueSunburstSlice(_ slice: FolderSlice, generation: Int) {
@@ -1156,14 +1446,18 @@ final class FerroAppModel {
         let gen = largeScanGeneration
 
         let targetRoot = Self.resolveScanScope(root ?? largeScanRoot)
+        let isSameScope = (targetRoot == largeScanRoot) && !largeFiles.isEmpty
+        refreshPolicy.markRefreshed(screenId: "files_large")
         largeScanRoot = targetRoot
         let minBytes: Int64 = (largeFileMinMB == 1024) ? 1_000_000_000 : MangoByteFormat.decimalMegabytes(largeFileMinMB)
         let incHidden = includeHiddenInScans
         let activeExclusions = Self.effectiveExcludedPaths(excludedPaths, forRoot: targetRoot)
         let latestProgressLock = OSAllocatedUnfairLock<ScanProgressSnapshot?>(initialState: nil)
 
-        largeFiles = []
-        selectedLargeFileId = nil
+        if !isSameScope {
+            largeFiles = []
+            selectedLargeFileId = nil
+        }
         largeScanWasStopped = false
         largeScanProgress = ScanProgressSnapshot(
             filesChecked: 0,
@@ -1171,8 +1465,8 @@ final class FerroAppModel {
             elapsedSeconds: 0,
             currentPath: targetRoot,
             isRunning: true,
-            matchingCount: 0,
-            matchingBytes: 0
+            matchingCount: isSameScope ? largeScanProgress.matchingCount : 0,
+            matchingBytes: isSameScope ? largeScanProgress.matchingBytes : 0
         )
 
         let onProgress: @Sendable (ScanProgressSnapshot, [LargeFileItem]) -> Void = { [weak self] snap, top in
@@ -1195,7 +1489,9 @@ final class FerroAppModel {
                     return
                 }
                 model.largeScanProgress = reconciled
-                model.largeFiles = filteredTop
+                if !filteredTop.isEmpty || !isSameScope {
+                    model.largeFiles = filteredTop
+                }
             }
         }
 
@@ -1224,6 +1520,7 @@ final class FerroAppModel {
                 currentPath: "",
                 isRunning: false
             )
+            self.persistFileRadarCache()
         }
     }
 
@@ -1239,6 +1536,7 @@ final class FerroAppModel {
             currentPath: "",
             isRunning: false
         )
+        persistFileRadarCache()
     }
 
     func trashSinglePath(_ path: String, title: String) {
@@ -1272,6 +1570,7 @@ final class FerroAppModel {
                     matchingCount: nextCount,
                     matchingBytes: nextBytes
                 )
+                self.persistFileRadarCache()
             }
             self.showToast("Moved to Trash (\(self.formatBytes(rec.reclaimedBytes)))")
         }
@@ -1283,10 +1582,16 @@ final class FerroAppModel {
         let gen = duplicateGeneration
 
         let targetRoot = Self.resolveScanScope(root ?? duplicateScanRoot)
+        let isSameScope = (targetRoot == duplicateScanRoot)
+        refreshPolicy.markRefreshed(screenId: "files_duplicates")
         duplicateScanRoot = targetRoot
         let minBytes = Int64(max(1, duplicateMinKB)) * 1024
         let incHidden = includeHiddenInScans
 
+        if !isSameScope {
+            duplicateClusters = []
+            selectedDuplicateClusterId = nil
+        }
         duplicateScanWasStopped = false
         isScanningDuplicates = true
         duplicateScanProgressText = "Indexing files…"
@@ -1326,6 +1631,7 @@ final class FerroAppModel {
                 let totalWasted = sortedClusters.reduce(0 as Int64) { $0 + $1.wastedBytes }
                 self.duplicateScanProgressText = "\(sortedClusters.count) clusters · \(self.formatBytes(totalWasted)) reclaimable"
             }
+            self.persistDuplicatesCache()
         }
     }
 
@@ -1377,6 +1683,7 @@ final class FerroAppModel {
 
         appsGeneration &+= 1
         let gen = appsGeneration
+        refreshPolicy.markRefreshed(screenId: "system_apps")
         appsScanWasStopped = false
         isScanningApps = true
 
@@ -1399,6 +1706,7 @@ final class FerroAppModel {
             self.installedApps = Self.sortInstalledApps(finalApps)
             self.appsScanWasStopped = false
             self.isScanningApps = false
+            self.persistAppVaultCache()
         }
     }
 
@@ -1414,6 +1722,7 @@ final class FerroAppModel {
         appsGeneration &+= 1
         appsScanWasStopped = true
         isScanningApps = false
+        persistAppVaultCache()
     }
 
     private func enqueueAppRecord(_ app: InstalledAppRecord, generation: Int) {
@@ -1474,6 +1783,7 @@ final class FerroAppModel {
 
     func scanStartup() {
         startupTask?.cancel()
+        refreshPolicy.markRefreshed(screenId: "system_startup")
         isScanningStartup = true
         startupTask = Task { [weak self] in
             let rawItems = await LiveSystemEngine.shared.scanStartupItems()
@@ -1483,6 +1793,7 @@ final class FerroAppModel {
             guard let self, !Task.isCancelled else { return }
             self.launchAgents = enriched
             self.isScanningStartup = false
+            self.persistBootTimelineCache()
         }
     }
 
@@ -1499,6 +1810,7 @@ final class FerroAppModel {
 
     func runHealthCheck() {
         healthTask?.cancel()
+        refreshPolicy.markRefreshed(screenId: "system_health")
         isCheckingHealth = true
         healthTask = Task { [weak self] in
             async let diagTask = LiveSystemEngine.shared.runHealthDiagnostics()
@@ -1511,6 +1823,7 @@ final class FerroAppModel {
             self.localSnapshots = snaps
             self.ssdSmartSummary = ssd
             self.isCheckingHealth = false
+            self.persistHealthMatrixCache()
         }
     }
 
@@ -1554,10 +1867,12 @@ final class FerroAppModel {
 
     func refreshHistory() {
         historyTask?.cancel()
+        isRefreshingHistory = true
         historyTask = Task { [weak self] in
             let records = await LiveSystemEngine.shared.loadHistory()
             guard let self, !Task.isCancelled else { return }
             self.history = Self.deduplicateHistory(records)
+            self.isRefreshingHistory = false
         }
     }
 
@@ -1723,6 +2038,7 @@ final class FerroAppModel {
                     providerLabel: "Ferro Core"
                 ),
             ]
+            persistAiStudioCache()
         }
     }
 
@@ -2221,12 +2537,14 @@ final class FerroAppModel {
         pendingThinkingBuffer = ""
         isAiThinking = false
         activeAiMessageId = nil
+        persistAiStudioCache()
     }
 
     func scanDevFootprints(extraRoots: [String] = []) {
         devFootprintTask?.cancel()
         devFootprintGeneration &+= 1
         let gen = devFootprintGeneration
+        refreshPolicy.markRefreshed(screenId: "ai_core")
         isScanningDevFootprints = true
 
         let options = DevFootprintScanOptions(
@@ -2251,6 +2569,7 @@ final class FerroAppModel {
                 guard let self, self.devFootprintGeneration == gen else { return }
                 self.devFootprintReport = report
                 self.isScanningDevFootprints = false
+                self.persistAiStudioCache()
                 let observations = report.findings.prefix(30).map { (path: $0.path, label: $0.label, bytes: $0.allocatedBytes) }
                 self.recordMemoryObservations(Array(observations), discoveredRoots: report.rootsScanned)
             }
@@ -2273,7 +2592,7 @@ final class FerroAppModel {
         if launchAgents.isEmpty && !isScanningStartup {
             scanStartup()
         }
-        if devFootprintReport == nil && !isScanningDevFootprints {
+        if !isScanningDevFootprints && (devFootprintReport == nil || refreshPolicy.shouldAutoRefresh(screenId: "ai_core", cooldownSeconds: 45)) {
             scanDevFootprints()
         }
     }
@@ -2640,6 +2959,15 @@ final class FerroAppModel {
         ioHistory.append(smoothedIo)
         if ioHistory.count > 60 { ioHistory.removeFirst() }
         lastTelemetryTick = Date()
+        if !didPersistTelemetryBaseline && fast.memTotalGB > 0 {
+            didPersistTelemetryBaseline = true
+            let baseline = TelemetryBaselineCachePayload(
+                volume: volume,
+                memTotalGB: fast.memTotalGB,
+                coreCount: max(1, fast.coreLoads.count)
+            )
+            persistScreen(ScreenCacheRegistry.telemetryBaseline, payload: baseline)
+        }
     }
 
     private func applyProcessSample(_ incoming: [LiveProcessRow]) {

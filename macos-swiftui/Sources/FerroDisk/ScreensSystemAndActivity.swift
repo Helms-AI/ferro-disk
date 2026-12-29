@@ -1094,7 +1094,7 @@ struct HealthMatrixScreen: View {
     let model: FerroAppModel
 
     private var isHealthLoading: Bool {
-        model.isCheckingHealth || model.healthTiles.isEmpty
+        model.healthTiles.isEmpty
     }
 
     var body: some View {

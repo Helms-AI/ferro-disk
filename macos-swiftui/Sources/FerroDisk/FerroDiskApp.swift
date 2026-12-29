@@ -185,6 +185,7 @@ struct FerroRootShell: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(theme.canvas)
+            .ferroScreenProgressOverlay(model.activeScreenProgress)
             .overlay(alignment: .bottomTrailing) {
                 if let toast = model.statusToast {
                     Text(toast)

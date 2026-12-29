@@ -8,7 +8,7 @@ import os
 
 // MARK: - Domain Models (Sendable, Value-Typed)
 
-struct StrataScanResult: Identifiable, Sendable {
+struct StrataScanResult: Identifiable, Codable, Sendable {
     let id: String
     let icon: String
     let title: String
@@ -19,7 +19,7 @@ struct StrataScanResult: Identifiable, Sendable {
     var sizeLabel: String { ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
 }
 
-struct LargeFileItem: Identifiable, Sendable {
+struct LargeFileItem: Identifiable, Codable, Sendable {
     let id: String
     let name: String
     let path: String
@@ -34,7 +34,7 @@ struct LargeFileItem: Identifiable, Sendable {
     }
 }
 
-struct ScanProgressSnapshot: Sendable {
+struct ScanProgressSnapshot: Codable, Sendable {
     let filesChecked: Int
     let bytesScanned: Int64
     let elapsedSeconds: Double
@@ -62,7 +62,7 @@ struct ScanProgressSnapshot: Sendable {
     }
 }
 
-struct DuplicateCopy: Identifiable, Sendable {
+struct DuplicateCopy: Identifiable, Codable, Sendable {
     let id: String
     let path: String
     let modified: Date
@@ -75,7 +75,7 @@ struct DuplicateCopy: Identifiable, Sendable {
     }
 }
 
-struct DuplicateCluster: Identifiable, Sendable {
+struct DuplicateCluster: Identifiable, Codable, Sendable {
     let id: String // sha256 hex
     let name: String
     let eachBytes: Int64
@@ -85,7 +85,7 @@ struct DuplicateCluster: Identifiable, Sendable {
     var eachLabel: String { MangoByteFormat.format(eachBytes) }
 }
 
-struct FolderSlice: Identifiable, Sendable {
+struct FolderSlice: Identifiable, Codable, Sendable {
     let id: String
     let name: String
     let path: String
@@ -124,7 +124,7 @@ struct SystemTelemetrySnapshot: Sendable {
     let processes: [LiveProcessRow]
 }
 
-struct AppFootprintItem: Identifiable, Sendable {
+struct AppFootprintItem: Identifiable, Codable, Sendable {
     let id: String
     let label: String
     let path: String
@@ -132,7 +132,7 @@ struct AppFootprintItem: Identifiable, Sendable {
     var sizeLabel: String { ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
 }
 
-struct InstalledAppRecord: Identifiable, Sendable {
+struct InstalledAppRecord: Identifiable, Codable, Sendable {
     let id: String
     let name: String
     let path: String
@@ -177,7 +177,7 @@ struct InstalledAppRecord: Identifiable, Sendable {
     }
 }
 
-struct HealthDiagnosticTile: Identifiable, Sendable {
+struct HealthDiagnosticTile: Identifiable, Codable, Sendable {
     let id: String
     let icon: String
     let title: String
@@ -221,7 +221,7 @@ struct MountedVolumeOption: Identifiable, Hashable, Sendable {
     let totalLabel: String
 }
 
-enum CleanupRuleRisk: String, Sendable, Hashable, CaseIterable {
+enum CleanupRuleRisk: String, Codable, Sendable, Hashable, CaseIterable {
     case safe
     case recoverable
     case caution
@@ -235,7 +235,7 @@ enum CleanupRuleRisk: String, Sendable, Hashable, CaseIterable {
     }
 }
 
-struct CleanupRuleDescriptor: Identifiable, Hashable, Sendable {
+struct CleanupRuleDescriptor: Identifiable, Codable, Hashable, Sendable {
     let id: String
     let category: String
     let risk: CleanupRuleRisk

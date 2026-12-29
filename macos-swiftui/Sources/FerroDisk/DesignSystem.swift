@@ -737,6 +737,95 @@ struct StrataMeterRow: View {
     }
 }
 
+struct ScreenProgressState: Sendable, Equatable {
+    let isActive: Bool
+    let fraction: Double?
+
+    static let idle = ScreenProgressState(isActive: false, fraction: nil)
+}
+
+/// Smooth, GPU-composited hairline progress bar docked strictly as a top overlay (0 pt layout shift).
+/// Uses pure CoreAnimation SwiftUI transitions and stops repeating animations completely when idle.
+struct FerroOverlayProgressBar: View {
+    @Environment(\.uiTheme) private var theme
+    let state: ScreenProgressState
+    @State private var sweepPhase: Bool = false
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            if state.isActive {
+                Rectangle()
+                    .fill(theme.accent.opacity(theme.isHighContrast ? 0.30 : 0.14))
+                    .frame(height: 3)
+
+                GeometryReader { geo in
+                    let totalWidth = max(1, geo.size.width)
+                    if let rawFraction = state.fraction {
+                        let clamped = min(1.0, max(0.02, rawFraction))
+                        Capsule(style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [theme.accent.opacity(0.65), theme.accent],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .frame(width: totalWidth * CGFloat(clamped), height: 3)
+                            .animation(.easeOut(duration: 0.24), value: clamped)
+                    } else {
+                        let barWidth = max(72, totalWidth * 0.28)
+                        Capsule(style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        theme.accent.opacity(0.0),
+                                        theme.accent.opacity(0.92),
+                                        theme.accent,
+                                        theme.accent.opacity(0.0),
+                                    ],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .frame(width: barWidth, height: 3)
+                            .offset(x: sweepPhase ? totalWidth : -barWidth)
+                            .animation(
+                                .easeInOut(duration: 1.25).repeatForever(autoreverses: false),
+                                value: sweepPhase
+                            )
+                            .onAppear {
+                                sweepPhase = false
+                                DispatchQueue.main.async {
+                                    if state.isActive {
+                                        sweepPhase = true
+                                    }
+                                }
+                            }
+                            .onDisappear {
+                                sweepPhase = false
+                            }
+                    }
+                }
+                .frame(height: 3)
+                .clipped()
+                .transition(.opacity)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 3)
+        .allowsHitTesting(false)
+        .animation(.easeInOut(duration: 0.22), value: state.isActive)
+    }
+}
+
+extension View {
+    func ferroScreenProgressOverlay(_ state: ScreenProgressState) -> some View {
+        overlay(alignment: .top) {
+            FerroOverlayProgressBar(state: state)
+        }
+    }
+}
+
 func ferroIconImage() -> NSImage? {
     guard let url = Bundle.module.url(forResource: "ferro-icon-512", withExtension: "png") else { return nil }
     return NSImage(contentsOf: url)
