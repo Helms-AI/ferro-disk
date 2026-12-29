@@ -1,3 +1,4 @@
+import FerroDiskAcp
 import FerroDiskScanner
 import Foundation
 
@@ -56,6 +57,12 @@ struct TelemetryBaselineCachePayload: Codable, Sendable {
     let coreCount: Int
 }
 
+struct VoiceCatalogCachePayload: Codable, Sendable {
+    let profiles: [VoiceProfileEntry]
+    let detectiveDirectives: VoiceDirectivesResult?
+    let briefsDirectives: VoiceDirectivesResult?
+}
+
 // MARK: - Declarative Screen Cache Key Registry
 
 enum ScreenCacheRegistry {
@@ -68,4 +75,5 @@ enum ScreenCacheRegistry {
     static let healthMatrix = ScreenCacheKey<HealthMatrixCachePayload>(screenId: "system_health", schemaVersion: 1)
     static let aiStudio = ScreenCacheKey<AiStudioCachePayload>(screenId: "ai_core", schemaVersion: 1)
     static let telemetryBaseline = ScreenCacheKey<TelemetryBaselineCachePayload>(screenId: "system_processes", schemaVersion: 1)
+    static let voiceCatalog = ScreenCacheKey<VoiceCatalogCachePayload>(screenId: "voice_profiles", schemaVersion: 1)
 }

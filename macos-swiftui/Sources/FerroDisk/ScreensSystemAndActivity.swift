@@ -1,4 +1,5 @@
 import AppKit
+import FerroDiskAcp
 import SwiftUI
 
 // MARK: - Screen 06: System -> Processes (Isolated Subviews for Zero Layout Thrash)
@@ -1393,6 +1394,7 @@ private enum PreferencesTab: String, CaseIterable, Identifiable {
     case scanning
     case safety
     case memory
+    case voice
     case appearance
     case about
 
@@ -1404,6 +1406,7 @@ private enum PreferencesTab: String, CaseIterable, Identifiable {
         case .scanning: return "Scanning"
         case .safety: return "Safety"
         case .memory: return "Memory"
+        case .voice: return "Voice"
         case .appearance: return "Appearance"
         case .about: return "About"
         }
@@ -1415,6 +1418,7 @@ private enum PreferencesTab: String, CaseIterable, Identifiable {
         case .scanning: return "magnifyingglass"
         case .safety: return "lock.shield"
         case .memory: return "brain"
+        case .voice: return "waveform"
         case .appearance: return "paintpalette"
         case .about: return "info.circle"
         }
@@ -1581,6 +1585,8 @@ struct PreferencesUtilitySheet: View {
                     safetyTab
                 case .memory:
                     memoryTab
+                case .voice:
+                    voiceTab
                 case .appearance:
                     appearanceTab
                 case .about:
@@ -1591,7 +1597,7 @@ struct PreferencesUtilitySheet: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 16)
         }
-        .frame(width: 700, height: 600)
+        .frame(width: 760, height: 676)
         .background(theme.canvas)
     }
 
@@ -1991,7 +1997,283 @@ struct PreferencesUtilitySheet: View {
         }
     }
 
-    // MARK: Tab 4 — Memory (Self-Learning On-Device Profile)
+    // MARK: Tab 5 — Voice Profiles (Shared System Voice Catalog)
+
+    private func voiceOptions(for binding: VoiceSurfaceBinding) -> [ThemedMenuOption<VoiceSurfaceBinding>] {
+        let defaultLabel: String
+        if let def = model.systemDefaultVoiceProfile {
+            defaultLabel = "Default · \(model.shortVoiceLabel(for: def))"
+        } else {
+            defaultLabel = "System Default"
+        }
+        var options: [ThemedMenuOption<VoiceSurfaceBinding>] = [
+            ThemedMenuOption(value: .inheritSystemDefault, label: defaultLabel),
+        ]
+        for entry in model.voiceProfiles {
+            options.append(
+                ThemedMenuOption(
+                    value: .explicit(providerID: entry.providerId),
+                    label: model.shortVoiceLabel(for: entry),
+                    detail: entry.spec.tone
+                )
+            )
+        }
+        if let missingID = model.unavailableVoiceProviderID(for: binding) {
+            options.append(
+                ThemedMenuOption(
+                    value: .explicit(providerID: missingID),
+                    label: "\(missingID) (Unavailable)"
+                )
+            )
+        }
+        options.append(ThemedMenuOption(value: .disabled, label: "Off (No Directives)"))
+        return options
+    }
+
+    private var hasVoiceOverrides: Bool {
+        model.voicePreferences != FerroVoiceProfilePreferences()
+    }
+
+    private var voiceTab: some View {
+        let selectedSurface = model.inspectedVoiceSurface
+        let effective = model.effectiveVoiceProfile(for: selectedSurface)
+        let preview = model.activeVoicePreview(for: selectedSurface)
+        let isFallbackCatalog = model.systemDefaultVoiceProfile?.usedFallback ?? false
+        let catalogCount = model.voiceProfiles.count
+        let catalogSubtitle: String = {
+            if let active = model.systemDefaultVoiceProfile {
+                let noun = catalogCount == 1 ? "profile" : "profiles"
+                return "Default: \(active.name) · \(catalogCount) \(noun) installed"
+            }
+            return model.isLoadingVoiceProfiles ? "Loading shared voice profiles…" : "No shared voice profiles installed"
+        }()
+
+        return ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 12) {
+                SurfacePanel(padding: 14) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(theme.accent)
+                            .frame(width: 28, height: 28)
+                            .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.accent.opacity(theme.isHighContrast ? 0.22 : 0.12)))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Shared Voice Catalog")
+                                .font(theme.displayFont(13.5, weight: .bold))
+                                .foregroundStyle(theme.textPrimary)
+                            Text(catalogSubtitle)
+                                .font(theme.bodyFont(11.5))
+                                .foregroundStyle(theme.textMuted)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        Spacer()
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(isFallbackCatalog ? theme.warning : (catalogCount > 0 ? theme.success : theme.textMuted))
+                                .frame(width: 7, height: 7)
+                            Text(isFallbackCatalog ? "Fallback" : (catalogCount > 0 ? "Active" : "Empty"))
+                                .font(theme.monoFont(10.5, weight: .medium))
+                                .foregroundStyle(theme.textSecondary)
+                        }
+                        SecondaryActionButton(
+                            title: model.isLoadingVoiceProfiles ? "Refreshing…" : "Refresh",
+                            icon: "arrow.clockwise",
+                            disabled: model.isLoadingVoiceProfiles
+                        ) {
+                            model.refreshVoiceProfiles()
+                        }
+                    }
+                }
+
+                SurfacePanel(padding: 14) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            Text("AI Voice Surfaces")
+                                .font(theme.bodyFont(12.5, weight: .semibold))
+                                .foregroundStyle(theme.textPrimary)
+                            Spacer()
+                            if hasVoiceOverrides {
+                                SecondaryActionButton(title: "Reset to Default", icon: "arrow.counterclockwise") {
+                                    model.resetVoicePreferencesToDefault()
+                                }
+                            }
+                        }
+
+                        ForEach(Array(FerroVoiceSurface.allCases.enumerated()), id: \.element.id) { idx, surface in
+                            let isSelected = selectedSurface == surface
+                            let binding = model.voicePreferences.binding(for: surface)
+                            if idx > 0 {
+                                Divider().overlay(theme.borderSubtle)
+                            }
+                            HStack(spacing: 12) {
+                                Button {
+                                    model.inspectedVoiceSurface = surface
+                                    model.loadVoicePreview(for: surface)
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: surface.symbol)
+                                            .font(.system(size: 13, weight: .medium))
+                                            .foregroundStyle(isSelected ? theme.accent : theme.textSecondary)
+                                            .frame(width: 18)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            HStack(spacing: 6) {
+                                                Text(surface.title)
+                                                    .font(theme.bodyFont(12.5, weight: .semibold))
+                                                    .foregroundStyle(theme.textPrimary)
+                                                Text(surface.defaultChannel.rawValue)
+                                                    .font(theme.monoFont(10))
+                                                    .foregroundStyle(theme.textMuted)
+                                            }
+                                            Text(surface.subtitle)
+                                                .font(theme.bodyFont(11))
+                                                .foregroundStyle(theme.textMuted)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                Spacer(minLength: 8)
+
+                                ThemedMenuPicker(
+                                    selection: binding,
+                                    options: voiceOptions(for: binding),
+                                    fallbackLabel: model.effectiveVoiceProfile(for: surface).map { model.shortVoiceLabel(for: $0) } ?? "Off",
+                                    width: 248
+                                ) { nextBinding in
+                                    model.inspectedVoiceSurface = surface
+                                    model.setVoiceBinding(nextBinding, for: surface)
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .background(
+                                RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
+                                    .fill(isSelected ? theme.elevated.opacity(theme.isDark ? 0.7 : 0.9) : Color.clear)
+                            )
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                // Live Directive & Transform Preview Inspector
+                SurfacePanel(padding: 14) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            Image(systemName: selectedSurface.symbol)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(theme.accent)
+                            Text("\(selectedSurface.title) Preview")
+                                .font(theme.bodyFont(12.5, weight: .semibold))
+                                .foregroundStyle(theme.textPrimary)
+                            Spacer()
+                            Text(selectedSurface.defaultChannel.rawValue)
+                                .font(theme.monoFont(10.5))
+                                .foregroundStyle(theme.textMuted)
+                        }
+
+                        if model.voicePreferences.binding(for: selectedSurface) == .disabled {
+                            Text("Voice directives are turned off for \(selectedSurface.title). Responses use the model's default tone.")
+                                .font(theme.bodyFont(12))
+                                .foregroundStyle(theme.textMuted)
+                        } else if let effective, let loaded = preview {
+                            VStack(spacing: 5) {
+                                aboutRow("Profile", effective.providerId)
+                                aboutRow("Standard", effective.spec.standard)
+                                aboutRow(
+                                    "Cadence",
+                                    "\(effective.spec.pace) · ≤ \(effective.spec.maxSentenceWords) words · grade \(String(format: "%.0f", effective.spec.readingGradeTarget))"
+                                )
+                                aboutRow("Jargon Policy", effective.spec.jargonPolicy)
+                            }
+                            .padding(10)
+                            .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.elevated.opacity(0.65)))
+                            .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Injected System Directive")
+                                    .font(theme.monoFont(10.5, weight: .medium))
+                                    .foregroundStyle(theme.textSecondary)
+                                Text(loaded.directives.systemPrompt)
+                                    .font(theme.bodyFont(11.5))
+                                    .lineSpacing(2)
+                                    .foregroundStyle(theme.textPrimary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(10)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.elevated.opacity(0.65)))
+                                    .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
+                            }
+
+                            if let sample = loaded.sample {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text("Live Output Example")
+                                            .font(theme.monoFont(10.5, weight: .medium))
+                                            .foregroundStyle(theme.textSecondary)
+                                        Spacer()
+                                        Text("\(sample.metrics.wordCountBefore) → \(sample.metrics.wordCountAfter) words")
+                                            .font(theme.monoFont(10.5))
+                                            .foregroundStyle(theme.textMuted)
+                                    }
+                                    Text(sample.transformedText)
+                                        .font(theme.bodyFont(11.5))
+                                        .lineSpacing(2)
+                                        .foregroundStyle(theme.textPrimary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .padding(10)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.elevated.opacity(0.65)))
+                                        .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.accent.opacity(theme.isHighContrast ? 0.9 : 0.4), lineWidth: 1))
+                                }
+                            }
+
+                            if !loaded.directives.doRules.isEmpty {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Active Guardrails")
+                                        .font(theme.monoFont(10.5, weight: .medium))
+                                        .foregroundStyle(theme.textSecondary)
+                                    ForEach(Array(loaded.directives.doRules.prefix(3).enumerated()), id: \.offset) { _, rule in
+                                        HStack(alignment: .top, spacing: 6) {
+                                            Text("•")
+                                                .foregroundStyle(theme.accent)
+                                            Text(rule)
+                                                .font(theme.bodyFont(11.5))
+                                                .foregroundStyle(theme.textSecondary)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                        }
+                                    }
+                                }
+                            }
+                        } else if model.isLoadingVoicePreview || model.isLoadingVoiceProfiles {
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small)
+                                Text("Loading live voice directive preview…")
+                                    .font(theme.bodyFont(12))
+                                    .foregroundStyle(theme.textMuted)
+                            }
+                        } else {
+                            Text("Select a voice profile above to preview its rendered directive.")
+                                .font(theme.bodyFont(12))
+                                .foregroundStyle(theme.textMuted)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .onAppear {
+            if model.voiceProfiles.isEmpty && !model.isLoadingVoiceProfiles {
+                model.refreshVoiceProfiles()
+            } else {
+                model.loadVoicePreview(for: model.inspectedVoiceSurface)
+            }
+        }
+    }
+
+    // MARK: Tab 6 — Memory (Self-Learning On-Device Profile)
 
     private var memoryTab: some View {
         VStack(alignment: .leading, spacing: 12) {

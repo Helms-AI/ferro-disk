@@ -238,7 +238,11 @@ public struct FerroSystemDossier: Sendable, Codable, Equatable {
         max(0, volume.usedBytes - knownCachesBytes)
     }
 
-    public func renderDetectivePrompt(allowProposals: Bool, candidateSummary: String) -> String {
+    public func renderDetectivePrompt(
+        allowProposals: Bool,
+        candidateSummary: String,
+        voiceDirectives: VoiceDirectivesResult? = nil
+    ) -> String {
         var lines: [String] = []
         lines.append("You are FERRO Detective, a sharp, evidence-driven macOS disk & system investigator.")
         lines.append("Always cite exact sizes, paths, rebuildability, and staleness from the live dossier below.")
@@ -334,6 +338,26 @@ public struct FerroSystemDossier: Sendable, Codable, Equatable {
 
         if !learnedContextSummary.isEmpty {
             lines.append("On-Device Machine Memory: \(learnedContextSummary)")
+        }
+
+        if let voice = voiceDirectives,
+           !voice.systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lines.append("")
+            lines.append("=== VOICE PROFILE DIRECTIVES ===")
+            lines.append("Active Voice: \(voice.standard.isEmpty ? voice.profileId : voice.standard)")
+            lines.append(voice.systemPrompt)
+            if !voice.doRules.isEmpty {
+                lines.append("Do:")
+                for rule in voice.doRules.prefix(4) {
+                    lines.append("- \(rule)")
+                }
+            }
+            if !voice.dontRules.isEmpty {
+                lines.append("Avoid:")
+                for rule in voice.dontRules.prefix(3) {
+                    lines.append("- \(rule)")
+                }
+            }
         }
 
         lines.append("")

@@ -374,7 +374,16 @@ final class FerroAppModel {
     let mcpDetectiveToolCount: Int = 5
 
     private let memoryStore = MachineMemoryStore()
+    private let voicePort = VoiceProfilePort()
+    private let voicePrefsStore = FerroVoicePreferencesPersistence()
     private let screenCache: ScreenStateCacheStore
+    var voiceProfiles: [VoiceProfileEntry] = []
+    var voicePreferences: FerroVoiceProfilePreferences = FerroVoiceProfilePreferences()
+    var isLoadingVoiceProfiles: Bool = false
+    var inspectedVoiceSurface: FerroVoiceSurface = .detectiveChat
+    var voicePreviews: [String: VoiceProfilePreview] = [:]
+    var isLoadingVoicePreview: Bool = false
+    private var cachedDirectivesBySurface: [FerroVoiceSurface: VoiceDirectivesResult] = [:]
     var screenCachedAt: [String: Date] = [:]
     var isRefreshingHistory: Bool = false
     private var refreshPolicy = ScreenRefreshPolicy()
@@ -548,6 +557,7 @@ final class FerroAppModel {
 
     init(screenCache: ScreenStateCacheStore = .shared) {
         self.screenCache = screenCache
+        self.voicePreferences = voicePrefsStore.load()
         let initialScope = Self.resolveScanScope(defaultScanScope)
         largeScanRoot = "/"
         duplicateScanRoot = initialScope
@@ -940,9 +950,10 @@ final class FerroAppModel {
         async let healthTask = store.load(ScreenCacheRegistry.healthMatrix)
         async let aiTask = store.load(ScreenCacheRegistry.aiStudio)
         async let telemTask = store.load(ScreenCacheRegistry.telemetryBaseline)
+        async let voiceTask = store.load(ScreenCacheRegistry.voiceCatalog)
 
-        let (cleanup, sunburst, radar, dup, apps, boot, health, ai, telem) = await (
-            cleanupTask, sunburstTask, radarTask, dupTask, appsTask, bootTask, healthTask, aiTask, telemTask
+        let (cleanup, sunburst, radar, dup, apps, boot, health, ai, telem, voice) = await (
+            cleanupTask, sunburstTask, radarTask, dupTask, appsTask, bootTask, healthTask, aiTask, telemTask, voiceTask
         )
         let fm = FileManager.default
 
@@ -1039,6 +1050,182 @@ final class FerroAppModel {
             }
             screenCachedAt[entry.screenId] = entry.cachedAt
         }
+
+        if let entry = voice, voiceProfiles.isEmpty {
+            voiceProfiles = entry.payload.profiles
+            if let det = entry.payload.detectiveDirectives {
+                cachedDirectivesBySurface[.detectiveChat] = det
+            }
+            if let briefs = entry.payload.briefsDirectives {
+                cachedDirectivesBySurface[.auditBriefs] = briefs
+            }
+            screenCachedAt[entry.screenId] = entry.cachedAt
+        }
+    }
+
+    // MARK: - Shared Voice Profiles (`voice-profile@0.1` via Harness SPI)
+
+    var systemDefaultVoiceProfile: VoiceProfileEntry? {
+        voiceProfiles.first(where: \.isActive) ?? voiceProfiles.first
+    }
+
+    func effectiveVoiceProfile(for surface: FerroVoiceSurface) -> VoiceProfileEntry? {
+        switch voicePreferences.binding(for: surface) {
+        case .disabled:
+            return nil
+        case .inheritSystemDefault:
+            return systemDefaultVoiceProfile
+        case .explicit(let providerID):
+            return voiceProfiles.first(where: { $0.providerId == providerID }) ?? systemDefaultVoiceProfile
+        }
+    }
+
+    func unavailableVoiceProviderID(for binding: VoiceSurfaceBinding) -> String? {
+        guard case .explicit(let providerID) = binding else { return nil }
+        return voiceProfiles.contains(where: { $0.providerId == providerID }) ? nil : providerID
+    }
+
+    func shortVoiceLabel(for entry: VoiceProfileEntry) -> String {
+        switch entry.providerId {
+        case "iso-24495-plain-english": return "ISO Plain Language"
+        case "executive-bluf": return "Executive BLUF"
+        case "asd-ste100": return "ASD-STE100"
+        case "w3c-coga-clear": return "W3C COGA Clear"
+        case "workshop-craft": return "Workshop Craft"
+        default:
+            let name = entry.name
+            return name.count > 22 ? String(name.prefix(21)) + "…" : name
+        }
+    }
+
+    var activeDetectiveVoiceLabel: String {
+        guard let effective = effectiveVoiceProfile(for: .detectiveChat) else {
+            return "Voice Off"
+        }
+        return shortVoiceLabel(for: effective)
+    }
+
+    func voicePreviewKey(surface: FerroVoiceSurface, binding: VoiceSurfaceBinding) -> String {
+        "\(surface.rawValue)|\(binding.storageKey)"
+    }
+
+    func activeVoicePreview(for surface: FerroVoiceSurface) -> VoiceProfilePreview? {
+        let binding = voicePreferences.binding(for: surface)
+        guard binding != .disabled else { return nil }
+        return voicePreviews[voicePreviewKey(surface: surface, binding: binding)]
+    }
+
+    private func persistVoiceCatalogCache() {
+        guard !voiceProfiles.isEmpty else { return }
+        let payload = VoiceCatalogCachePayload(
+            profiles: voiceProfiles,
+            detectiveDirectives: cachedDirectivesBySurface[.detectiveChat],
+            briefsDirectives: cachedDirectivesBySurface[.auditBriefs]
+        )
+        persistScreen(ScreenCacheRegistry.voiceCatalog, payload: payload)
+    }
+
+    func refreshVoiceProfiles() {
+        guard !isLoadingVoiceProfiles else { return }
+        isLoadingVoiceProfiles = true
+        let port = voicePort
+        let prefs = voicePreferences
+
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let profiles = port.listProfiles()
+            let defaultId = (profiles.first(where: \.isActive) ?? profiles.first)?.providerId
+
+            var directivesMap: [FerroVoiceSurface: VoiceDirectivesResult] = [:]
+            for surface in FerroVoiceSurface.allCases {
+                let binding = prefs.binding(for: surface)
+                guard binding != .disabled else { continue }
+                let targetId = binding.explicitProviderID ?? defaultId
+                let dir = port.renderDirectives(
+                    audience: surface.defaultAudience,
+                    channel: surface.defaultChannel,
+                    providerID: targetId
+                )
+                directivesMap[surface] = dir
+            }
+
+            let resolvedDirectives = directivesMap
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.voiceProfiles = profiles
+                self.cachedDirectivesBySurface = resolvedDirectives
+                self.voicePreviews.removeAll()
+                self.isLoadingVoiceProfiles = false
+                self.persistVoiceCatalogCache()
+                if self.showPreferencesSheet {
+                    self.loadVoicePreview(for: self.inspectedVoiceSurface)
+                }
+            }
+        }
+    }
+
+    func setVoiceBinding(_ binding: VoiceSurfaceBinding, for surface: FerroVoiceSurface) {
+        var updated = voicePreferences
+        updated.setBinding(binding, for: surface)
+        guard updated != voicePreferences else { return }
+        voicePreferences = updated
+        voicePrefsStore.save(updated)
+
+        if binding == .disabled {
+            cachedDirectivesBySurface.removeValue(forKey: surface)
+            persistVoiceCatalogCache()
+            showToast("\(surface.title) voice directives turned off")
+            return
+        }
+
+        let targetName = effectiveVoiceProfile(for: surface).map { shortVoiceLabel(for: $0) } ?? "System Default"
+        showToast("\(surface.title) voice set to \(targetName)")
+        loadVoicePreview(for: surface, forceRefreshDirectives: true)
+    }
+
+    func resetVoicePreferencesToDefault() {
+        let reset = FerroVoiceProfilePreferences()
+        voicePreferences = reset
+        voicePrefsStore.save(reset)
+        voicePreviews.removeAll()
+        refreshVoiceProfiles()
+        showToast("Voice profiles reset to system default")
+    }
+
+    func loadVoicePreview(for surface: FerroVoiceSurface, forceRefreshDirectives: Bool = false) {
+        let binding = voicePreferences.binding(for: surface)
+        guard binding != .disabled else { return }
+        let key = voicePreviewKey(surface: surface, binding: binding)
+        if !forceRefreshDirectives && voicePreviews[key] != nil {
+            return
+        }
+
+        isLoadingVoicePreview = true
+        let port = voicePort
+        let targetProviderId = binding.explicitProviderID ?? systemDefaultVoiceProfile?.providerId
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let directives = port.renderDirectives(
+                audience: surface.defaultAudience,
+                channel: surface.defaultChannel,
+                providerID: targetProviderId
+            )
+            let sample = port.transformText(
+                surface.sampleDraft,
+                audience: surface.defaultAudience,
+                contentType: .summary,
+                providerID: targetProviderId
+            )
+            let preview = VoiceProfilePreview(directives: directives, sample: sample)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.voicePreviews[key] = preview
+                if self.voicePreferences.binding(for: surface) == binding {
+                    self.cachedDirectivesBySurface[surface] = directives
+                    self.persistVoiceCatalogCache()
+                }
+                self.isLoadingVoicePreview = false
+            }
+        }
     }
 
     private func bootstrapLiveData() {
@@ -1049,6 +1236,7 @@ final class FerroAppModel {
             if !self.isScanningStrata {
                 self.runStrataScan()
             }
+            self.refreshVoiceProfiles()
             async let volsTask = LiveSystemEngine.shared.listMountedVolumes()
             async let volTask = LiveSystemEngine.shared.readVolumeStats()
             async let histTask = LiveSystemEngine.shared.loadHistory()
@@ -2164,9 +2352,13 @@ final class FerroAppModel {
         let dossier = buildSystemDossier()
         let allowProposals = aiMutationsOn
         let candidateSummary = buildProposalCandidateSummary()
+        let activeVoiceDirectives = voicePreferences.binding(for: .detectiveChat) == .disabled
+            ? nil
+            : cachedDirectivesBySurface[.detectiveChat]
         let systemPrompt = dossier.renderDetectivePrompt(
             allowProposals: allowProposals,
-            candidateSummary: candidateSummary
+            candidateSummary: candidateSummary,
+            voiceDirectives: activeVoiceDirectives
         )
 
         aiPromptTask = Task(priority: .userInitiated) { [weak self] in

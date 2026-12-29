@@ -116,6 +116,34 @@ struct AiCommandStudioScreen: View {
         }
     }
 
+    private var voiceOptions: [ThemedMenuOption<VoiceSurfaceBinding>] {
+        let defaultLabel: String
+        if let def = model.systemDefaultVoiceProfile {
+            defaultLabel = "Default · \(model.shortVoiceLabel(for: def))"
+        } else {
+            defaultLabel = "System Default"
+        }
+        var opts: [ThemedMenuOption<VoiceSurfaceBinding>] = [
+            ThemedMenuOption(value: .inheritSystemDefault, label: defaultLabel),
+        ]
+        for entry in model.voiceProfiles {
+            opts.append(
+                ThemedMenuOption(
+                    value: .explicit(providerID: entry.providerId),
+                    label: model.shortVoiceLabel(for: entry),
+                    detail: entry.spec.tone
+                )
+            )
+        }
+        if let missingId = model.unavailableVoiceProviderID(for: model.voicePreferences.binding(for: .detectiveChat)) {
+            opts.append(
+                ThemedMenuOption(value: .explicit(providerID: missingId), label: "\(missingId) (Unavailable)")
+            )
+        }
+        opts.append(ThemedMenuOption(value: .disabled, label: "Voice Off"))
+        return opts
+    }
+
     private var activeProviderLabel: String {
         model.availableAiProviders.first(where: { $0.id == model.selectedAiAgent })?.descriptor.displayName ?? "Local Telemetry"
     }
@@ -272,8 +300,16 @@ struct AiCommandStudioScreen: View {
                                 selection: model.selectedAiAgent,
                                 options: providerOptions,
                                 icon: "cpu",
-                                width: 176
+                                width: 162
                             ) { model.switchAiProvider($0) }
+
+                            ThemedMenuPicker(
+                                selection: model.voicePreferences.binding(for: .detectiveChat),
+                                options: voiceOptions,
+                                icon: "waveform",
+                                fallbackLabel: model.activeDetectiveVoiceLabel,
+                                width: 172
+                            ) { model.setVoiceBinding($0, for: .detectiveChat) }
 
                             HStack(spacing: 6) {
                                 Image(systemName: model.aiMutationsOn ? "exclamationmark.shield" : "lock.fill")
