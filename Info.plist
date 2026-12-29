@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>FERRO</string>
+	<key>CFBundleExecutable</key>
+	<string>FerroDisk</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIdentifier</key>
+	<string>ai.helms.ferrodisk</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>FerroDisk</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.4.0</string>
+	<key>CFBundleVersion</key>
+	<string>15</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>FERRO scans your Desktop folder to measure disk usage, find large or duplicate files, and keep the real-time storage index accurate.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>FERRO scans your Documents folder to measure disk usage, find large or duplicate files, and keep the real-time storage index accurate.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>FERRO scans your Downloads folder to measure disk usage, find large or duplicate files, and keep the real-time storage index accurate.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>FERRO measures storage usage on network volumes only when you explicitly choose to scan or index them.</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>FERRO measures storage usage on external and removable drives when you scan them or opt in to real-time indexing.</string>
+</dict>
+</plist>

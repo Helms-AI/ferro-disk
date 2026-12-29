@@ -10,7 +10,13 @@ PKG_DIR="$ROOT_DIR/macos-swiftui"
 APP_BUNDLE="$ROOT_DIR/dist/FerroDisk.app"
 SKIP_BUILD=0
 INSTALL_APPLICATIONS=0
-SIGN_IDENTITY="${FERRO_CODESIGN_IDENTITY:--}"
+SIGN_IDENTITY=""
+if [[ -z "${FERRO_CODESIGN_IDENTITY+x}" ]]; then
+  DETECTED_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Developer ID Application:/ { print $2; exit }' || true)"
+  SIGN_IDENTITY="${DETECTED_ID:--}"
+else
+  SIGN_IDENTITY="$FERRO_CODESIGN_IDENTITY"
+fi
 
 for arg in "$@"; do
   case "$arg" in
@@ -18,7 +24,7 @@ for arg in "$@"; do
     --applications) INSTALL_APPLICATIONS=1 ;;
     --help|-h)
       echo "Usage: ./install.sh [--skip-build] [--applications]"
-      echo "Env: FERRO_CODESIGN_IDENTITY (defaults to ad-hoc '-')"
+      echo "Env: FERRO_CODESIGN_IDENTITY (auto-detects Developer ID Application, falls back to ad-hoc '-')"
       exit 0
       ;;
     *)
@@ -41,6 +47,9 @@ fi
 
 echo "Packaging $APP_BUNDLE..."
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
+if [[ -f "$ROOT_DIR/Info.plist" ]]; then
+  cp "$ROOT_DIR/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
+fi
 cp "$REL_DIR/FerroDisk" "$APP_BUNDLE/Contents/MacOS/FerroDisk"
 cp "$REL_DIR/ferrodisk-mcp" "$APP_BUNDLE/Contents/Resources/ferrodisk-mcp"
 rm -rf "$APP_BUNDLE/Contents/Resources/FerroDisk_FerroDisk.bundle"
@@ -48,7 +57,13 @@ cp -R "$REL_DIR/FerroDisk_FerroDisk.bundle" "$APP_BUNDLE/Contents/Resources/Ferr
 chmod +x "$APP_BUNDLE/Contents/MacOS/FerroDisk" "$APP_BUNDLE/Contents/Resources/ferrodisk-mcp"
 
 echo "Signing $APP_BUNDLE (identity: $SIGN_IDENTITY)..."
-codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
+if [[ "$SIGN_IDENTITY" != "-" ]]; then
+  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_BUNDLE/Contents/Resources/ferrodisk-mcp"
+  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_BUNDLE/Contents/MacOS/FerroDisk"
+  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
+else
+  codesign --force --deep --sign "-" "$APP_BUNDLE"
+fi
 codesign --verify --deep --strict "$APP_BUNDLE"
 
 if [[ "$INSTALL_APPLICATIONS" -eq 1 ]]; then
@@ -59,4 +74,7 @@ fi
 
 echo "Installing and registering ferrodisk-mcp across all detected harnesses..."
 "$APP_BUNDLE/Contents/Resources/ferrodisk-mcp" install
+if [[ "$SIGN_IDENTITY" != "-" && -x "$HOME/.local/bin/ferrodisk-mcp" ]]; then
+  codesign --verify --strict "$HOME/.local/bin/ferrodisk-mcp"
+fi
 echo "Done."

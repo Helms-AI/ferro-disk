@@ -514,6 +514,38 @@ private func handleToolCall(name: String, args: McpToolArgs) async -> [String: A
     case "ferro_drill_directory":
         let path = expandUserPath(args.path)
         let maxEntries = args.maxEntries
+        if let snap = VolumeIndexSnapshotStore.loadSnapshot(forPath: path),
+           let listing = snap.directChildren(atPath: path) {
+            let ageSeconds = max(0, Int(Date().timeIntervalSince1970 - snap.capturedAtEpoch))
+            let children: [[String: Any]] = listing.children
+                .prefix(maxEntries)
+                .map { child in
+                    [
+                        "name": child.name,
+                        "path": child.path,
+                        "bytes": child.bytes,
+                        "size_label": MangoByteFormat.format(child.bytes),
+                        "file_count": child.fileCount,
+                        "dir_count": child.dirCount,
+                        "restricted_count": child.restrictedCount,
+                        "is_directory": child.isDirectory,
+                    ]
+                }
+            return toolTextResult(jsonObject: [
+                "read_only": true,
+                "source": "live_index",
+                "snapshot_age_seconds": ageSeconds,
+                "partial": false,
+                "root_path": listing.rootPath,
+                "total_bytes": listing.totalBytes,
+                "total_label": MangoByteFormat.format(listing.totalBytes),
+                "file_count": listing.fileCount,
+                "dir_count": listing.dirCount,
+                "restricted_count": listing.restrictedCount,
+                "skipped_count": 0,
+                "children": children,
+            ])
+        }
         let drillDeadline = CFAbsoluteTimeGetCurrent() + min(args.maxSeconds, 6.0)
         let result = DarwinBulkScanner.analyzeDirectory(
             atPath: path,
@@ -536,6 +568,7 @@ private func handleToolCall(name: String, args: McpToolArgs) async -> [String: A
             }
         return toolTextResult(jsonObject: [
             "read_only": true,
+            "source": "live_scan",
             "partial": wasPartial,
             "root_path": result.rootPath,
             "total_bytes": result.totals.bytes,
@@ -588,17 +621,44 @@ private func handleToolCall(name: String, args: McpToolArgs) async -> [String: A
     case "ferro_search_large_files":
         let path = expandUserPath(args.path)
         let minMB = max(1, args.minMB)
+        let minBytes = MangoByteFormat.decimalMegabytes(minMB)
         let limit = args.limit
+        let iso = ISO8601DateFormatter()
+        if let snap = VolumeIndexSnapshotStore.loadSnapshot(forPath: path),
+           minBytes >= snap.config.largeFileThresholdBytes,
+           let indexed = snap.largeFiles(under: path, minimumBytes: minBytes, includeHidden: true, limit: limit) {
+            let ageSeconds = max(0, Int(Date().timeIntervalSince1970 - snap.capturedAtEpoch))
+            let totalBytes = indexed.reduce(0 as Int64) { $0 + $1.bytes }
+            let items: [[String: Any]] = indexed.map { file in
+                [
+                    "name": file.name,
+                    "path": file.path,
+                    "bytes": file.bytes,
+                    "size_label": MangoByteFormat.format(file.bytes),
+                    "modified_iso": iso.string(from: file.modifiedDate),
+                ]
+            }
+            return toolTextResult(jsonObject: [
+                "read_only": true,
+                "source": "live_index",
+                "snapshot_age_seconds": ageSeconds,
+                "root_path": path,
+                "min_mb": minMB,
+                "total_matching_count": indexed.count,
+                "total_matching_bytes": totalBytes,
+                "files_checked": snap.stats().totalFiles,
+                "items": items,
+            ])
+        }
         let searchDeadline = CFAbsoluteTimeGetCurrent() + min(args.maxSeconds, 6.0)
         let result = DarwinBulkScanner.scanLargeFiles(
             rootPath: path,
-            minimumBytes: MangoByteFormat.decimalMegabytes(minMB),
+            minimumBytes: minBytes,
             includeHidden: true,
             maxReturnedItems: limit,
             isCancelled: { CFAbsoluteTimeGetCurrent() >= searchDeadline },
             onProgress: nil
         )
-        let iso = ISO8601DateFormatter()
         let items: [[String: Any]] = result.items.prefix(limit).map { file in
             [
                 "name": file.name,
@@ -610,6 +670,7 @@ private func handleToolCall(name: String, args: McpToolArgs) async -> [String: A
         }
         return toolTextResult(jsonObject: [
             "read_only": true,
+            "source": "live_scan",
             "root_path": path,
             "min_mb": minMB,
             "total_matching_count": result.totalMatchingCount,
@@ -622,11 +683,23 @@ private func handleToolCall(name: String, args: McpToolArgs) async -> [String: A
         let path = expandUserPath(args.path)
         let minBytes = Int64(args.minKB) * 1024
         let deadline = CFAbsoluteTimeGetCurrent() + min(args.maxSeconds, 12.0)
-        let buckets = DarwinBulkScanner.collectDuplicateSizeBuckets(
-            rootPath: path,
-            minimumBytes: minBytes,
-            isCancelled: { CFAbsoluteTimeGetCurrent() >= deadline }
-        )
+        let bucketSource: String
+        let buckets: [Int64: [DuplicateCandidateFile]]
+        if let snap = VolumeIndexSnapshotStore.loadSnapshot(forPath: path),
+           minBytes >= snap.config.duplicateMinBytes,
+           let indexedBuckets = snap.duplicateSizeBuckets(under: path, minimumBytes: minBytes, includeHidden: true) {
+            bucketSource = "live_index"
+            buckets = indexedBuckets.mapValues { list in
+                list.map { DuplicateCandidateFile(path: $0.path, bytes: $0.bytes, modifiedAt: $0.modifiedDate) }
+            }
+        } else {
+            bucketSource = "live_scan"
+            buckets = DarwinBulkScanner.collectDuplicateSizeBuckets(
+                rootPath: path,
+                minimumBytes: minBytes,
+                isCancelled: { CFAbsoluteTimeGetCurrent() >= deadline }
+            )
+        }
         let iso = ISO8601DateFormatter()
         var clusters: [(wasted: Int64, dict: [String: Any])] = []
 
@@ -674,6 +747,7 @@ private func handleToolCall(name: String, args: McpToolArgs) async -> [String: A
         let totalWasted = clusters.reduce(0 as Int64) { $0 + $1.wasted }
         return toolTextResult(jsonObject: [
             "read_only": true,
+            "source": bucketSource,
             "root_path": path,
             "min_kb": args.minKB,
             "partial": CFAbsoluteTimeGetCurrent() >= deadline,

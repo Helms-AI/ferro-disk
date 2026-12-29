@@ -2272,7 +2272,7 @@ struct DiskSunburstScreen: View {
                     if model.isAnalyzingSunburst {
                         model.stopSunburstAnalysis()
                     } else {
-                        model.analyzeSunburst(at: model.sunburstRoot)
+                        model.analyzeSunburst(at: model.sunburstRoot, forceRescan: true)
                     }
                 }
             }
@@ -2411,14 +2411,20 @@ struct DiskSunburstScreen: View {
                                         Text(
                                             model.isAnalyzingSunburst
                                                 ? "streaming…"
-                                                : (model.sunburstWasStopped ? "stopped · partial" : "analyzed")
+                                                : (model.sunburstWasStopped
+                                                    ? "stopped · partial"
+                                                    : (model.sunburstBackedByLiveIndex ? "live index" : "analyzed"))
                                         )
                                         .font(theme.monoFont(11))
-                                        .foregroundStyle(theme.textMuted)
+                                        .foregroundStyle(model.sunburstBackedByLiveIndex ? theme.accent : theme.textMuted)
                                         let totalFiles = model.sunburstSlices.reduce(0 as Int64) { $0 + $1.fileCount }
                                         let totalDirs = model.sunburstSlices.reduce(0 as Int64) { $0 + $1.dirCount + ($1.isDirectory ? 1 : 0) }
                                         if totalFiles > 0 {
-                                            Text("\(totalFiles.formatted()) files · \(totalDirs.formatted()) dirs")
+                                            Text(
+                                                model.sunburstRestrictedCount > 0
+                                                    ? "\(totalFiles.formatted()) files · \(model.sunburstRestrictedCount) restricted"
+                                                    : "\(totalFiles.formatted()) files · \(totalDirs.formatted()) dirs"
+                                            )
                                                 .font(theme.monoFont(10))
                                                 .foregroundStyle(theme.textMuted)
                                         }

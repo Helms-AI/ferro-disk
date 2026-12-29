@@ -818,7 +818,6 @@ actor LiveSystemEngine {
         nonisolated(unsafe) var childSubdirs = Array(repeating: Int64(0), count: childCount)
         nonisolated(unsafe) var pendingCounts = Array(repeating: 1, count: childCount)
         nonisolated(unsafe) var completedSlices: [FolderSlice] = directSlices
-        let maxFilesPerChild: Int64 = 2_000_000
 
         for idx in 0..<childCount {
             queue.push((idx, childMeta[idx].path))
@@ -865,19 +864,13 @@ actor LiveSystemEngine {
                         break
                     }
 
-                    // Check child safety ceiling once per popped work item
-                    stateLock.lock()
-                    let initialChildFiles = childFiles[childIdx]
-                    stateLock.unlock()
-
                     var localBytes: Int64 = 0
                     var localFiles: Int64 = 0
                     var localDirs: Int64 = 0
                     var curDir = initialDir
                     var chainHops = 0
 
-                    if initialChildFiles < maxFilesPerChild {
-                        while !cancelSignal.isCancelled {
+                    while !cancelSignal.isCancelled {
                             nextSubdirs.removeAll(keepingCapacity: true)
                             let fd = open(curDir, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
                             if fd >= 0 {
@@ -1028,7 +1021,7 @@ actor LiveSystemEngine {
                             //  - Single child: continue inline with ZERO stateLock or WorkQueue traffic.
                             //  - Multi-child: keep 1 child inline, share remaining siblings to WorkQueue
                             //    (incrementing pendingCounts strictly before pushMany so slice never completes early).
-                            if chainHops < 16 && (initialChildFiles + localFiles) < maxFilesPerChild && localFiles < 16_384 {
+                            if chainHops < 16 && localFiles < 16_384 {
                                 if nextSubdirs.count == 1 {
                                     curDir = nextSubdirs[0]
                                     nextSubdirs.removeAll(keepingCapacity: true)
@@ -1041,13 +1034,13 @@ actor LiveSystemEngine {
                                 nextSubdirs.removeAll(keepingCapacity: true)
 
                                 stateLock.lock()
-                                let underCeiling = (childFiles[childIdx] + localFiles) < maxFilesPerChild && !cancelSignal.isCancelled
-                                if underCeiling {
+                                let active = !cancelSignal.isCancelled
+                                if active {
                                     pendingCounts[childIdx] += siblingsBuf.count
                                 }
                                 stateLock.unlock()
 
-                                if underCeiling {
+                                if active {
                                     queue.pushMany(siblingsBuf)
                                     curDir = nextLocal
                                     chainHops += 1
@@ -1057,7 +1050,6 @@ actor LiveSystemEngine {
                             }
 
                             break
-                        }
                     }
 
                     var finishedSlice: FolderSlice?
@@ -1067,8 +1059,8 @@ actor LiveSystemEngine {
                     childBytes[childIdx] += localBytes
                     childFiles[childIdx] += localFiles
                     childSubdirs[childIdx] += localDirs
-                    let underCeiling = childFiles[childIdx] < maxFilesPerChild && !cancelSignal.isCancelled
-                    if underCeiling && !nextSubdirs.isEmpty {
+                    let active = !cancelSignal.isCancelled
+                    if active && !nextSubdirs.isEmpty {
                         pendingCounts[childIdx] += nextSubdirs.count
                         for p in nextSubdirs { siblingsBuf.append((childIdx, p)) }
                     }
@@ -1537,6 +1529,51 @@ actor LiveSystemEngine {
     }
 
     // MARK: 5. Two-Phase Exact SHA-256 Duplicate Finder (POSIX pread, Zero-Alloc 256 KB Buffer, True Utility QoS)
+
+    nonisolated func scanDuplicatesFromIndexedBuckets(
+        buckets: [Int64: [IndexedDuplicateCandidate]],
+        onProgress: @escaping @Sendable (Int, String) -> Void
+    ) async -> [DuplicateCluster] {
+        if Task.isCancelled { return [] }
+        let cancelSignal = CancelSignal()
+        return await withTaskCancellationHandler {
+            await Task.detached(priority: .utility) {
+                defer {
+                    if cancelSignal.isCancelled {
+                        DispatchQueue.global(qos: .background).async { Self.reclaimAllocatorMemory() }
+                    } else {
+                        Self.reclaimAllocatorMemory()
+                    }
+                }
+                let formattedBuckets: [(size: Int64, files: [(path: String, modified: Date)])] = buckets
+                    .filter { $0.value.count >= 2 }
+                    .map { (size: $0.key, files: $0.value.map { (path: $0.path, modified: $0.modifiedDate) }) }
+                    .sorted { ($0.size * Int64($0.files.count - 1)) > ($1.size * Int64($1.files.count - 1)) }
+                let totalCandidates = formattedBuckets.reduce(0) { $0 + $1.files.count }
+                guard !formattedBuckets.isEmpty else {
+                    onProgress(0, "No exact duplicates found")
+                    return []
+                }
+                onProgress(totalCandidates, "Hashing 0/\(totalCandidates) files…")
+                var clusters = Self.hashCandidateBucketsPosix(
+                    candidateBuckets: formattedBuckets,
+                    checkedCount: totalCandidates,
+                    totalCandidates: totalCandidates,
+                    cancelSignal: cancelSignal,
+                    onProgress: onProgress
+                )
+                guard !cancelSignal.isCancelled else { return [] }
+                clusters.sort { lhs, rhs in
+                    if lhs.wastedBytes != rhs.wastedBytes { return lhs.wastedBytes > rhs.wastedBytes }
+                    if lhs.name != rhs.name { return lhs.name < rhs.name }
+                    return lhs.id < rhs.id
+                }
+                return clusters
+            }.value
+        } onCancel: {
+            cancelSignal.cancel()
+        }
+    }
 
     nonisolated func scanDuplicates(rootPath: String, minBytes: Int64 = 200 * 1024) async -> [DuplicateCluster] {
         await scanDuplicatesStreaming(rootPath: rootPath, minBytes: minBytes, includeHidden: false) { _, _ in }
@@ -3157,7 +3194,7 @@ actor LiveSystemEngine {
         async let filevault = Self.runCommand("/usr/bin/fdesetup", ["status"])
         async let ssdSummary = readSsdSmartSummary()
         let swapMB = Self.readSwapUsedMB()
-        let fdaGranted = FileManager.default.isReadableFile(atPath: "/Library/Application Support/com.apple.TCC")
+        let fdaGranted = FerroSafetyPolicy.hasFullDiskAccess()
 
         let spOut = await spotlight
         let spOk = spOut.contains("Indexing enabled")

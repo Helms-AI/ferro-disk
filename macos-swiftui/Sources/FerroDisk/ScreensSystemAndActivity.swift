@@ -1682,8 +1682,57 @@ struct PreferencesUtilitySheet: View {
     // MARK: Tab 2 — Scanning
 
     private var scanningTab: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SurfacePanel(padding: 12) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                SurfacePanel(padding: 12) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Real-Time Disk Index")
+                                    .font(theme.bodyFont(12.5, weight: .semibold))
+                                    .foregroundStyle(theme.textPrimary)
+                                Text(model.liveIndexStatusLabel)
+                                    .font(theme.monoFont(11))
+                                    .foregroundStyle(model.bootIndexStats?.isWatchingLive == true ? theme.accent : theme.textMuted)
+                            }
+                            Spacer()
+                            SecondaryActionButton(
+                                title: "Rebuild Index",
+                                icon: "arrow.clockwise",
+                                disabled: model.bootIndexStats?.isBuilding == true
+                            ) {
+                                model.rebuildLiveIndex()
+                            }
+                        }
+
+                        let externalVols = model.mountedVolumes.filter { $0.id != "/" && $0.id != NSHomeDirectory() && !$0.id.hasPrefix(NSHomeDirectory() + "/") }
+                        if !externalVols.isEmpty {
+                            Divider().overlay(theme.borderSubtle)
+                            ForEach(externalVols) { vol in
+                                let isEnabled = model.indexedExternalVolumes.contains(vol.id)
+                                HStack(spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(vol.name)
+                                            .font(theme.bodyFont(12, weight: .medium))
+                                            .foregroundStyle(theme.textPrimary)
+                                        Text(vol.id)
+                                            .font(theme.monoFont(10.5))
+                                            .foregroundStyle(theme.textMuted)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                    }
+                                    Spacer()
+                                    ThemedSwitch(
+                                        isOn: isEnabled,
+                                        accessibilityLabel: "Index \(vol.name) in real time"
+                                    ) { model.toggleExternalVolumeIndexing(vol.id) }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SurfacePanel(padding: 12) {
                 VStack(spacing: 10) {
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -1820,6 +1869,7 @@ struct PreferencesUtilitySheet: View {
                     }
                 }
             }
+            }
         }
     }
 
@@ -1899,14 +1949,24 @@ struct PreferencesUtilitySheet: View {
             SurfacePanel(padding: 14) {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Full Disk Access")
-                            .font(theme.bodyFont(12.5, weight: .semibold))
-                            .foregroundStyle(theme.textPrimary)
-                        Text("Required for complete ~/Library and system cache inspection")
+                        HStack(spacing: 8) {
+                            Text("Full Disk Access")
+                                .font(theme.bodyFont(12.5, weight: .semibold))
+                                .foregroundStyle(theme.textPrimary)
+                            Text(model.fullDiskAccessGranted ? "Granted" : "Limited")
+                                .font(theme.monoFont(11, weight: .medium))
+                                .foregroundStyle(model.fullDiskAccessGranted ? theme.textSecondary : theme.accent)
+                        }
+                        Text(model.fullDiskAccessGranted
+                            ? "Full visibility across protected macOS folders and caches"
+                            : "Required for complete Mail, Safari, Messages, and ~/Library indexing")
                             .font(theme.bodyFont(11))
                             .foregroundStyle(theme.textMuted)
                     }
                     Spacer()
+                    SecondaryActionButton(title: "Re-check", icon: "arrow.clockwise") {
+                        model.refreshFullDiskAccessStatus()
+                    }
                     SecondaryActionButton(title: "System Settings", icon: "arrow.up.right") {
                         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
                             NSWorkspace.shared.open(url)

@@ -235,6 +235,7 @@ private enum SettingsKey {
     static let deletionMode = "ferro.deletionMode"
     static let aiUseLocalCli = "ferro.aiUseLocalCli"
     static let selectedAiAgentId = "ferro.selectedAiAgentId"
+    static let indexedExternalVolumes = "ferro.indexedExternalVolumes"
 }
 
 // MARK: - Observable App Controller (@MainActor, Swift 6 Strict Concurrency)
@@ -313,6 +314,36 @@ final class FerroAppModel {
     var isAnalyzingSunburst: Bool = false
     var sunburstWasStopped: Bool = false
     var stagedSunburstPaths: Set<String> = []
+    var sunburstRestrictedCount: Int = 0
+    var sunburstBackedByLiveIndex: Bool = false
+
+    // Real-time FSEvents Disk Index & TCC Status
+    var bootIndexStats: VolumeIndexStats? = nil
+    var fullDiskAccessGranted: Bool = FerroSafetyPolicy.hasFullDiskAccess()
+    var indexedExternalVolumes: Set<String> = Set(
+        (UserDefaults.standard.array(forKey: SettingsKey.indexedExternalVolumes) as? [String]) ?? []
+    ) {
+        didSet {
+            UserDefaults.standard.set(Array(indexedExternalVolumes).sorted(), forKey: SettingsKey.indexedExternalVolumes)
+        }
+    }
+    var liveIndexLastRefreshAt: Date = .distantPast
+    var terminateObserver: NSObjectProtocol? = nil
+
+    var liveIndexStatusLabel: String {
+        guard let st = bootIndexStats else { return "Starting index…" }
+        if st.isBuilding {
+            if st.totalDirs > 0 {
+                return "Indexing · \(st.totalDirs.formatted()) dirs · \(st.totalFiles.formatted()) files"
+            }
+            return "Indexing boot volume…"
+        }
+        if st.isCatchingUp { return "Catching up (\(st.totalDirs.formatted()) dirs)…" }
+        if st.isWatchingLive {
+            return "Live · \(st.totalDirs.formatted()) dirs · \(st.totalFiles.formatted()) files"
+        }
+        return "\(st.totalDirs.formatted()) dirs · \(st.totalFiles.formatted()) files"
+    }
 
     var isAnalyzingDisk: Bool { isAnalyzingSunburst }
 
@@ -575,6 +606,7 @@ final class FerroAppModel {
 
     func navigate(_ screen: String) {
         if screen == "settings" {
+            refreshFullDiskAccessStatus()
             showPreferencesSheet = true
             return
         }
@@ -1243,6 +1275,7 @@ final class FerroAppModel {
             }
             self.refreshVoiceProfiles()
             self.syncUniversalMcpHarnesses(forceInstall: false)
+            self.startLiveDiskIndex()
             async let volsTask = LiveSystemEngine.shared.listMountedVolumes()
             async let volTask = LiveSystemEngine.shared.readVolumeStats()
             async let histTask = LiveSystemEngine.shared.loadHistory()
@@ -1509,7 +1542,158 @@ final class FerroAppModel {
         }
     }
 
-    func analyzeSunburst(at path: String) {
+    func startLiveDiskIndex() {
+        if terminateObserver == nil {
+            terminateObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.willTerminateNotification,
+                object: nil,
+                queue: .main
+            ) { _ in
+                Task {
+                    await DiskIndexCoordinator.shared.flushCheckpoints()
+                }
+            }
+        }
+        let concurrency = effectiveScanConcurrency
+        let onStats: @Sendable (VolumeIndexStats) -> Void = { [weak self] stats in
+            guard let model = self else { return }
+            Task { @MainActor in
+                model.handleLiveIndexStatsUpdate(stats)
+            }
+        }
+        let extVolumes = Array(indexedExternalVolumes).sorted()
+        Task {
+            await DiskIndexCoordinator.shared.startBootVolume(maxConcurrency: concurrency, onChange: onStats)
+            for ext in extVolumes where ext != "/" {
+                await DiskIndexCoordinator.shared.enableVolume(rootPath: ext, maxConcurrency: concurrency, onChange: onStats)
+            }
+        }
+    }
+
+    func rebuildLiveIndex() {
+        let concurrency = effectiveScanConcurrency
+        let onStats: @Sendable (VolumeIndexStats) -> Void = { [weak self] stats in
+            guard let model = self else { return }
+            Task { @MainActor in
+                model.handleLiveIndexStatsUpdate(stats)
+            }
+        }
+        Task {
+            await DiskIndexCoordinator.shared.rebuildVolume(rootPath: "/", maxConcurrency: concurrency, onChange: onStats)
+        }
+        showToast("Rebuilding real-time boot volume index…")
+    }
+
+    func toggleExternalVolumeIndexing(_ mountPoint: String) {
+        let clean = VolumeDiskIndex.canonicalizePath(mountPoint)
+        guard clean != "/" else { return }
+        if indexedExternalVolumes.contains(clean) {
+            indexedExternalVolumes.remove(clean)
+            Task {
+                await DiskIndexCoordinator.shared.disableVolume(rootPath: clean)
+            }
+            showToast("Disabled real-time indexing for \(URL(fileURLWithPath: clean).lastPathComponent)")
+        } else {
+            indexedExternalVolumes.insert(clean)
+            let concurrency = effectiveScanConcurrency
+            let onStats: @Sendable (VolumeIndexStats) -> Void = { [weak self] stats in
+                guard let model = self else { return }
+                Task { @MainActor in
+                    model.handleLiveIndexStatsUpdate(stats)
+                }
+            }
+            Task {
+                await DiskIndexCoordinator.shared.enableVolume(rootPath: clean, maxConcurrency: concurrency, onChange: onStats)
+            }
+            showToast("Indexing \(URL(fileURLWithPath: clean).lastPathComponent) in real time…")
+        }
+    }
+
+    func refreshFullDiskAccessStatus() {
+        fullDiskAccessGranted = FerroSafetyPolicy.hasFullDiskAccess()
+    }
+
+    private func handleLiveIndexStatsUpdate(_ stats: VolumeIndexStats) {
+        if stats.rootPath == "/" {
+            bootIndexStats = stats
+        }
+        guard !stats.isBuilding else { return }
+
+        // Throttle live UI refreshes to <= ~1.25 Hz and ONLY touch the currently visible screen.
+        let now = Date()
+        guard now.timeIntervalSince(liveIndexLastRefreshAt) >= 0.8 else { return }
+        liveIndexLastRefreshAt = now
+
+        if activeScreen == "storage_sunburst", !isAnalyzingSunburst {
+            let root = sunburstRoot
+            let excludes = Self.effectiveExcludedPaths(excludedPaths, forRoot: root)
+            Task { [weak self] in
+                guard let listing = await DiskIndexCoordinator.shared.directChildren(atPath: root, excludedPatterns: excludes) else {
+                    return
+                }
+                guard let self, self.activeScreen == "storage_sunburst", self.sunburstRoot == root else { return }
+                self.sunburstSlices = Self.sortFolderSlices(listing.children.map {
+                    FolderSlice(
+                        id: $0.path,
+                        name: $0.name,
+                        path: $0.path,
+                        bytes: $0.bytes,
+                        isDirectory: $0.isDirectory,
+                        fileCount: $0.fileCount,
+                        dirCount: $0.dirCount
+                    )
+                })
+                self.sunburstRestrictedCount = Int(listing.restrictedCount)
+                self.sunburstBackedByLiveIndex = true
+            }
+        } else if activeScreen == "files_large", !largeScanProgress.isRunning {
+            let root = largeScanRoot
+            let minBytes: Int64 = (largeFileMinMB == 1024) ? 1_000_000_000 : MangoByteFormat.decimalMegabytes(largeFileMinMB)
+            guard minBytes >= 10_000_000 else { return }
+            let incHidden = includeHiddenInScans
+            let excludes = Self.effectiveExcludedPaths(excludedPaths, forRoot: root)
+            Task { [weak self] in
+                guard let indexed = await DiskIndexCoordinator.shared.largeFiles(
+                    under: root,
+                    minimumBytes: minBytes,
+                    includeHidden: incHidden,
+                    excludedPatterns: excludes,
+                    limit: 2_000
+                ) else { return }
+                guard let self, self.activeScreen == "files_large", self.largeScanRoot == root else { return }
+                let mapped = indexed.map {
+                    LargeFileItem(
+                        id: $0.path,
+                        name: $0.name,
+                        path: $0.path,
+                        bytes: $0.bytes,
+                        kind: Self.classifyLargeFileKind(name: $0.name),
+                        modified: $0.modifiedDate
+                    )
+                }
+                self.largeFiles = mapped
+                self.largeScanProgress = Self.reconcileLargeScanProgress(
+                    self.largeScanProgress,
+                    items: mapped,
+                    currentPath: "",
+                    isRunning: false
+                )
+            }
+        }
+    }
+
+    private static func classifyLargeFileKind(name: String) -> String {
+        let ext = URL(fileURLWithPath: name).pathExtension.lowercased()
+        switch ext {
+        case "mp4", "mov", "mkv", "avi", "webm", "m4v": return "Video"
+        case "zip", "tar", "gz", "tgz", "7z", "rar", "dmg", "pkg", "iso", "xz": return "Archive"
+        case "bin", "safetensors", "gguf", "pt", "pth", "onnx", "model", "sqlite", "db", "vmdk", "qcow2", "img": return "Data"
+        case "app", "xcarchive", "dylib", "framework": return "Bundle"
+        default: return "Other"
+        }
+    }
+
+    func analyzeSunburst(at path: String, forceRescan: Bool = false) {
         sunburstTask?.cancel()
         sunburstFlushTask?.cancel()
         sunburstFlushTask = nil
@@ -1527,10 +1711,53 @@ final class FerroAppModel {
         sunburstRefreshSameRoot = isSameRoot
         if !isSameRoot {
             sunburstSlices = []
+            sunburstRestrictedCount = 0
         }
         sunburstWasStopped = false
+        sunburstBackedByLiveIndex = false
         isAnalyzingSunburst = true
 
+        // Fast path: serve immediately (< 1 ms) from unified live FSEvents directory index.
+        if !forceRescan {
+            sunburstTask = Task { [weak self] in
+                if let listing = await DiskIndexCoordinator.shared.directChildren(atPath: resolvedPath, excludedPatterns: activeExclusions) {
+                    guard let self, !Task.isCancelled, self.sunburstGeneration == gen else { return }
+                    let slices = listing.children.map {
+                        FolderSlice(
+                            id: $0.path,
+                            name: $0.name,
+                            path: $0.path,
+                            bytes: $0.bytes,
+                            isDirectory: $0.isDirectory,
+                            fileCount: $0.fileCount,
+                            dirCount: $0.dirCount
+                        )
+                    }
+                    self.sunburstGeneration &+= 1
+                    self.sunburstSlices = Self.sortFolderSlices(slices)
+                    self.sunburstRestrictedCount = Int(listing.restrictedCount)
+                    self.sunburstBackedByLiveIndex = true
+                    self.sunburstRefreshSameRoot = false
+                    self.sunburstWasStopped = false
+                    self.isAnalyzingSunburst = false
+                    self.persistDiskSunburstCache()
+                    return
+                }
+                guard let self, !Task.isCancelled, self.sunburstGeneration == gen else { return }
+                self.runStreamingSunburstFallback(resolvedPath: resolvedPath, concurrency: concurrency, activeExclusions: activeExclusions, gen: gen)
+            }
+            return
+        }
+
+        runStreamingSunburstFallback(resolvedPath: resolvedPath, concurrency: concurrency, activeExclusions: activeExclusions, gen: gen)
+    }
+
+    private func runStreamingSunburstFallback(
+        resolvedPath: String,
+        concurrency: Int,
+        activeExclusions: [String],
+        gen: Int
+    ) {
         let onSlice: @Sendable (FolderSlice) -> Void = { [weak self] slice in
             if !activeExclusions.isEmpty && Self.isPathExcluded(slice.path, excludedEntries: activeExclusions) {
                 return
@@ -1690,6 +1917,50 @@ final class FerroAppModel {
         }
 
         largeScanTask = Task { [weak self] in
+            if minBytes >= 10_000_000,
+               let indexed = await DiskIndexCoordinator.shared.largeFiles(
+                   under: targetRoot,
+                   minimumBytes: minBytes,
+                   includeHidden: incHidden,
+                   excludedPatterns: activeExclusions,
+                   limit: 2_000
+               ) {
+                guard let self, !Task.isCancelled, self.largeScanGeneration == gen else { return }
+                let mapped = indexed.map {
+                    LargeFileItem(
+                        id: $0.path,
+                        name: $0.name,
+                        path: $0.path,
+                        bytes: $0.bytes,
+                        kind: Self.classifyLargeFileKind(name: $0.name),
+                        modified: $0.modifiedDate
+                    )
+                }
+                let idxStats = await DiskIndexCoordinator.shared.stats(forRoot: "/")
+                guard !Task.isCancelled, self.largeScanGeneration == gen else { return }
+                self.largeScanGeneration &+= 1
+                self.largeScanTask = nil
+                self.largeScanWasStopped = false
+                self.largeFiles = mapped
+                let baseSnap = ScanProgressSnapshot(
+                    filesChecked: Int(idxStats?.totalFiles ?? 0),
+                    bytesScanned: idxStats?.totalBytes ?? 0,
+                    elapsedSeconds: 0.01,
+                    currentPath: "",
+                    isRunning: false,
+                    matchingCount: Int64(mapped.count),
+                    matchingBytes: mapped.reduce(0 as Int64) { $0 + $1.bytes }
+                )
+                self.largeScanProgress = Self.reconcileLargeScanProgress(
+                    baseSnap,
+                    items: mapped,
+                    currentPath: "",
+                    isRunning: false
+                )
+                self.persistFileRadarCache()
+                return
+            }
+
             let rawItems = await LiveSystemEngine.shared.scanLargeFiles(
                 rootPath: targetRoot,
                 minBytes: minBytes,
@@ -1799,12 +2070,25 @@ final class FerroAppModel {
         }
 
         duplicateScanTask = Task { [weak self] in
-            let clusters = await LiveSystemEngine.shared.scanDuplicatesStreaming(
-                rootPath: targetRoot,
-                minBytes: minBytes,
-                includeHidden: incHidden,
-                onProgress: onProgress
-            )
+            let clusters: [DuplicateCluster]
+            if minBytes >= 1_000_000,
+               let indexedBuckets = await DiskIndexCoordinator.shared.duplicateSizeBuckets(
+                   under: targetRoot,
+                   minimumBytes: minBytes,
+                   includeHidden: incHidden
+               ) {
+                clusters = await LiveSystemEngine.shared.scanDuplicatesFromIndexedBuckets(
+                    buckets: indexedBuckets,
+                    onProgress: onProgress
+                )
+            } else {
+                clusters = await LiveSystemEngine.shared.scanDuplicatesStreaming(
+                    rootPath: targetRoot,
+                    minBytes: minBytes,
+                    includeHidden: incHidden,
+                    onProgress: onProgress
+                )
+            }
             guard let self, !Task.isCancelled, self.duplicateGeneration == gen else { return }
             // Advance generation as final state commits so trailing queued progress callbacks cannot mutate state.
             self.duplicateGeneration &+= 1
