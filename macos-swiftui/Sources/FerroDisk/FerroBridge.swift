@@ -106,6 +106,35 @@ struct AiToolCallRecord: Identifiable, Sendable, Equatable {
     var argsSummary: String
 }
 
+/// Isolated observable draft updated at 40 Hz during active AI streaming so
+/// historical `aiMessages` rows and surrounding chrome never re-diff or jitter.
+@Observable
+@MainActor
+final class AiStreamingDraft {
+    var isActive: Bool = false
+    var providerLabel: String = ""
+    var phaseLabel: String = "Connecting…"
+    var visibleText: String = ""
+    var thinkingText: String = ""
+    var toolCalls: [AiToolCallRecord] = []
+    var proposals: [AcpCleanupProposal] = []
+    var actionTitle: String? = nil
+    var actionTargetScreen: String? = nil
+    var scrollTick: Int = 0
+
+    func reset() {
+        isActive = false
+        providerLabel = ""
+        phaseLabel = "Connecting…"
+        visibleText = ""
+        thinkingText = ""
+        toolCalls = []
+        proposals = []
+        actionTitle = nil
+        actionTargetScreen = nil
+    }
+}
+
 struct AiChatMessage: Identifiable, Sendable {
     let id = UUID()
     let isUser: Bool
@@ -372,10 +401,15 @@ final class FerroAppModel {
     private var activeAcpSessionProviderId: String?
     private var acpEventConsumerTask: Task<Void, Never>?
     private var acpFlushTask: Task<Void, Never>?
+    private var acpPacerTask: Task<Void, Never>?
     private var activeAiMessageId: UUID?
     private var pendingTextBuffer: String = ""
     private var pendingThinkingBuffer: String = ""
+    private var rawStreamedText: String = ""
+    private var streamPacer = AiStreamPacer()
+    private var lastScrollTickTime: CFAbsoluteTime = 0
     private var aiProvidersProbedOnce: Bool = false
+    let streamingDraft = AiStreamingDraft()
 
     var sortedFilteredApps: [InstalledAppRecord] {
         filteredApps(matching: "")
@@ -732,7 +766,9 @@ final class FerroAppModel {
         toastTask?.cancel()
         aiPromptTask?.cancel()
         acpFlushTask?.cancel()
+        acpPacerTask?.cancel()
         acpEventConsumerTask?.cancel()
+        streamingDraft.reset()
         if let session = activeAcpSession {
             activeAcpSession = nil
             activeAcpSessionProviderId = nil
@@ -1656,10 +1692,15 @@ final class FerroAppModel {
         aiPromptTask = nil
         acpFlushTask?.cancel()
         acpFlushTask = nil
+        acpPacerTask?.cancel()
+        acpPacerTask = nil
         acpEventConsumerTask?.cancel()
         acpEventConsumerTask = nil
         pendingTextBuffer = ""
         pendingThinkingBuffer = ""
+        rawStreamedText = ""
+        streamPacer.reset()
+        streamingDraft.reset()
         activeAiMessageId = nil
         isAiThinking = false
         aiPlanEntries = []
@@ -1777,30 +1818,32 @@ final class FerroAppModel {
             if aiMutationsOn {
                 reply.proposals = synthesizeLocalProposals(for: q)
             }
-            aiMessages.append(reply)
+            streamLocalReplySmoothly(reply)
             return
         }
 
         aiPromptTask?.cancel()
+        acpPacerTask?.cancel()
+        acpPacerTask = nil
         aiPlanEntries = []
         pendingAiPermissions = []
         pendingTextBuffer = ""
         pendingThinkingBuffer = ""
+        rawStreamedText = ""
+        streamPacer.reset()
         isAiThinking = true
         aiTransportLabel = chosen.descriptor.transport.displayBadge
         aiSessionState = "Connecting…"
 
-        let placeholder = AiChatMessage(
-            isUser: false,
-            text: "",
-            actionTitle: fallback.actionTitle,
-            actionTargetScreen: fallback.actionTargetScreen,
-            isStreaming: true,
-            providerLabel: chosen.descriptor.displayName
-        )
-        aiMessages.append(placeholder)
-        let msgId = placeholder.id
-        activeAiMessageId = msgId
+        streamingDraft.reset()
+        streamingDraft.isActive = true
+        streamingDraft.providerLabel = chosen.descriptor.displayName
+        streamingDraft.phaseLabel = "Connecting…"
+        streamingDraft.actionTitle = fallback.actionTitle
+        streamingDraft.actionTargetScreen = fallback.actionTargetScreen
+        streamingDraft.scrollTick &+= 1
+        lastScrollTickTime = CFAbsoluteTimeGetCurrent()
+        startStreamPacerLoop()
 
         let dossier = buildSystemDossier()
         let allowProposals = aiMutationsOn
@@ -1810,28 +1853,23 @@ final class FerroAppModel {
             candidateSummary: candidateSummary
         )
 
-        aiPromptTask = Task { [weak self] in
+        aiPromptTask = Task(priority: .userInitiated) { [weak self] in
             guard let self else { return }
             do {
                 let session = try await self.ensureActiveAcpSession(for: chosen)
                 guard !Task.isCancelled else { return }
                 self.aiSessionState = "Streaming…"
+                self.streamingDraft.phaseLabel = "Thinking…"
                 await session.sendPrompt(q, systemContext: systemPrompt, allowProposals: allowProposals)
             } catch {
                 guard !Task.isCancelled else { return }
-                self.flushPendingAiDeltas()
-                self.isAiThinking = false
                 self.aiSessionState = "Offline Fallback"
-                if let idx = self.aiMessages.firstIndex(where: { $0.id == msgId }) {
-                    self.aiMessages[idx].isStreaming = false
-                    if self.aiMessages[idx].text.isEmpty {
-                        self.aiMessages[idx].text = fallback.text
-                        self.aiMessages[idx].providerLabel = "Ferro Core (Local Fallback)"
-                        if allowProposals {
-                            self.aiMessages[idx].proposals = self.synthesizeLocalProposals(for: q)
-                        }
-                    }
-                }
+                self.commitStreamingDraft(
+                    fallbackText: fallback.text,
+                    overrideProviderLabel: "Ferro Core (Local Fallback)",
+                    fallbackProposals: allowProposals ? self.synthesizeLocalProposals(for: q) : [],
+                    immediateFlush: true
+                )
             }
         }
     }
@@ -1841,18 +1879,72 @@ final class FerroAppModel {
         aiPromptTask = nil
         acpFlushTask?.cancel()
         acpFlushTask = nil
-        flushPendingAiDeltas()
+        acpPacerTask?.cancel()
+        acpPacerTask = nil
+        flushPendingThinkingIntoDraft()
+        let tail = streamPacer.flushAll()
+        if !tail.isEmpty {
+            streamingDraft.visibleText += tail
+        }
+        let committedText = streamingDraft.visibleText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if streamingDraft.isActive {
+            let finalMsg = AiChatMessage(
+                isUser: false,
+                text: committedText.isEmpty ? "Stopped before reply." : streamingDraft.visibleText,
+                actionTitle: streamingDraft.actionTitle,
+                actionTargetScreen: streamingDraft.actionTargetScreen,
+                thinkingText: streamingDraft.thinkingText,
+                toolCalls: streamingDraft.toolCalls,
+                proposals: streamingDraft.proposals,
+                isStreaming: false,
+                providerLabel: streamingDraft.providerLabel
+            )
+            aiMessages.append(finalMsg)
+        }
+        streamingDraft.reset()
+        streamPacer.reset()
+        rawStreamedText = ""
         isAiThinking = false
         aiSessionState = activeAcpSession != nil ? "Connected" : "Ready"
-        if let msgId = activeAiMessageId, let idx = aiMessages.firstIndex(where: { $0.id == msgId }) {
-            aiMessages[idx].isStreaming = false
-            if aiMessages[idx].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                aiMessages[idx].text = "Stopped before reply."
-            }
-        }
         activeAiMessageId = nil
         if let session = activeAcpSession {
             Task { await session.cancelRun() }
+        }
+    }
+
+    private func streamLocalReplySmoothly(_ reply: AiChatMessage) {
+        aiPromptTask?.cancel()
+        acpPacerTask?.cancel()
+        pendingThinkingBuffer = ""
+        rawStreamedText = reply.text
+        streamPacer.reset()
+        streamPacer.enqueue(reply.text)
+
+        isAiThinking = true
+        streamingDraft.reset()
+        streamingDraft.isActive = true
+        streamingDraft.providerLabel = reply.providerLabel
+        streamingDraft.phaseLabel = "Streaming…"
+        streamingDraft.actionTitle = reply.actionTitle
+        streamingDraft.actionTargetScreen = reply.actionTargetScreen
+        streamingDraft.proposals = reply.proposals
+        streamingDraft.scrollTick &+= 1
+        lastScrollTickTime = CFAbsoluteTimeGetCurrent()
+        startStreamPacerLoop()
+
+        aiPromptTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let deadline = CFAbsoluteTimeGetCurrent() + 0.9
+            while !Task.isCancelled && self.streamPacer.hasPendingOutput && CFAbsoluteTimeGetCurrent() < deadline {
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+            guard !Task.isCancelled else { return }
+            self.commitStreamingDraft(
+                fallbackText: reply.text,
+                overrideProviderLabel: nil,
+                fallbackProposals: reply.proposals,
+                immediateFlush: true
+            )
         }
     }
 
@@ -1890,7 +1982,7 @@ final class FerroAppModel {
         }
 
         let session = AcpSessionFactory.makeSession(for: probed)
-        acpEventConsumerTask = Task { [weak self] in
+        acpEventConsumerTask = Task(priority: .userInitiated) { [weak self] in
             for await envelope in session.events {
                 if Task.isCancelled { break }
                 guard let self else { break }
@@ -1934,34 +2026,44 @@ final class FerroAppModel {
         case .runStarted:
             isAiThinking = true
             aiSessionState = "Streaming…"
+            streamingDraft.phaseLabel = "Thinking…"
 
         case .thinkingMessageContent(_, let delta):
             pendingThinkingBuffer += delta
-            scheduleAiDeltaFlush()
-
-        case .textMessageContent(_, let delta):
-            pendingTextBuffer += delta
-            scheduleAiDeltaFlush()
-
-        case .toolCallStart(let id, let name, let kind, let status):
-            guard let msgId = activeAiMessageId, let idx = aiMessages.firstIndex(where: { $0.id == msgId }) else { return }
-            if let existingIdx = aiMessages[idx].toolCalls.firstIndex(where: { $0.id == id }) {
-                aiMessages[idx].toolCalls[existingIdx].status = status
-            } else {
-                aiMessages[idx].toolCalls.append(
-                    AiToolCallRecord(id: id, name: name, kind: kind, status: status, argsSummary: "")
-                )
+            if streamingDraft.visibleText.isEmpty && streamingDraft.toolCalls.allSatisfy({ $0.status.isTerminal }) {
+                streamingDraft.phaseLabel = "Thinking…"
             }
 
+        case .textMessageContent(_, let delta):
+            rawStreamedText += delta
+            streamPacer.enqueue(delta)
+            streamingDraft.phaseLabel = "Streaming…"
+
+        case .toolCallStart(let id, let name, let kind, let status):
+            let shortName = name.components(separatedBy: "__").last ?? name
+            if let existingIdx = streamingDraft.toolCalls.firstIndex(where: { $0.id == id }) {
+                streamingDraft.toolCalls[existingIdx].status = status
+            } else {
+                streamingDraft.toolCalls.append(
+                    AiToolCallRecord(id: id, name: shortName, kind: kind, status: status, argsSummary: "")
+                )
+            }
+            streamingDraft.phaseLabel = "Using \(shortName)…"
+            bumpScrollTick(force: true)
+
         case .toolCallArgs(let id, let summary):
-            guard let msgId = activeAiMessageId, let idx = aiMessages.firstIndex(where: { $0.id == msgId }),
-                  let tIdx = aiMessages[idx].toolCalls.firstIndex(where: { $0.id == id }) else { return }
-            aiMessages[idx].toolCalls[tIdx].argsSummary = summary
+            if let tIdx = streamingDraft.toolCalls.firstIndex(where: { $0.id == id }) {
+                streamingDraft.toolCalls[tIdx].argsSummary = summary
+            }
 
         case .toolCallEnd(let id, let status):
-            guard let msgId = activeAiMessageId, let idx = aiMessages.firstIndex(where: { $0.id == msgId }),
-                  let tIdx = aiMessages[idx].toolCalls.firstIndex(where: { $0.id == id }) else { return }
-            aiMessages[idx].toolCalls[tIdx].status = status
+            if let tIdx = streamingDraft.toolCalls.firstIndex(where: { $0.id == id }) {
+                streamingDraft.toolCalls[tIdx].status = status
+            }
+            if streamingDraft.toolCalls.allSatisfy({ $0.status.isTerminal }) {
+                streamingDraft.phaseLabel = streamingDraft.visibleText.isEmpty ? "Thinking…" : "Streaming…"
+            }
+            bumpScrollTick(force: true)
 
         case .planUpdated(let entries):
             aiPlanEntries = entries
@@ -1978,96 +2080,145 @@ final class FerroAppModel {
             }
 
         case .proposalEmitted(let proposal):
-            guard aiMutationsOn,
-                  let msgId = activeAiMessageId,
-                  let idx = aiMessages.firstIndex(where: { $0.id == msgId }) else { return }
-            if !aiMessages[idx].proposals.contains(where: { $0.id == proposal.id }) {
-                aiMessages[idx].proposals.append(proposal)
+            guard aiMutationsOn else { return }
+            if !streamingDraft.proposals.contains(where: { $0.id == proposal.id }) {
+                streamingDraft.proposals.append(proposal)
             }
 
         case .runFinished:
-            flushPendingAiDeltas()
-            finalizeActiveAiMessage(fallbackOnEmpty: true)
+            let lastQ = aiMessages.last(where: \.isUser)?.text ?? ""
+            let fb = buildLocalTelemetryReply(for: lastQ)
+            let fbProposals = aiMutationsOn ? synthesizeLocalProposals(for: lastQ) : []
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let drainDeadline = CFAbsoluteTimeGetCurrent() + 0.35
+                while self.streamingDraft.isActive && self.streamPacer.hasPendingOutput && CFAbsoluteTimeGetCurrent() < drainDeadline {
+                    try? await Task.sleep(for: .milliseconds(25))
+                }
+                guard self.streamingDraft.isActive else { return }
+                self.commitStreamingDraft(
+                    fallbackText: fb.text,
+                    overrideProviderLabel: nil,
+                    fallbackProposals: fbProposals,
+                    immediateFlush: true
+                )
+            }
 
         case .runError(_, _, let message):
-            flushPendingAiDeltas()
-            aiSessionState = "Connected"
-            if let msgId = activeAiMessageId, let idx = aiMessages.firstIndex(where: { $0.id == msgId }) {
-                aiMessages[idx].isStreaming = false
-                if aiMessages[idx].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    let fb = buildLocalTelemetryReply(for: aiMessages.last(where: \.isUser)?.text ?? "")
-                    aiMessages[idx].text = fb.text
-                    if aiMutationsOn {
-                        aiMessages[idx].proposals = synthesizeLocalProposals(for: aiMessages.last(where: \.isUser)?.text ?? "")
-                    }
-                    aiSessionState = "Offline Fallback"
-                } else {
-                    showToast(message)
-                }
+            let lastQ = aiMessages.last(where: \.isUser)?.text ?? ""
+            let fb = buildLocalTelemetryReply(for: lastQ)
+            let hadText = !rawStreamedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if hadText {
+                showToast(message)
+            } else {
+                aiSessionState = "Offline Fallback"
             }
-            isAiThinking = false
-            activeAiMessageId = nil
+            commitStreamingDraft(
+                fallbackText: fb.text,
+                overrideProviderLabel: hadText ? nil : "Ferro Core (Local Fallback)",
+                fallbackProposals: aiMutationsOn ? synthesizeLocalProposals(for: lastQ) : [],
+                immediateFlush: true
+            )
 
         case .textMessageStart, .textMessageEnd, .thinkingMessageStart, .thinkingMessageEnd:
             break
         }
     }
 
-    private func scheduleAiDeltaFlush() {
-        guard acpFlushTask == nil else { return }
-        acpFlushTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(30))
-            guard let self else { return }
-            self.flushPendingAiDeltas()
+    private func startStreamPacerLoop() {
+        acpPacerTask?.cancel()
+        acpPacerTask = Task(priority: .userInitiated) { @MainActor [weak self] in
+            while let self, !Task.isCancelled, self.streamingDraft.isActive {
+                self.flushPendingThinkingIntoDraft()
+                let chunk = self.streamPacer.drainNextChunk()
+                if !chunk.isEmpty {
+                    self.streamingDraft.visibleText += chunk
+                    self.bumpScrollTick(force: chunk.contains("\n"))
+                }
+                try? await Task.sleep(for: .milliseconds(25))
+            }
         }
     }
 
-    private func flushPendingAiDeltas() {
+    private func flushPendingThinkingIntoDraft() {
+        guard !pendingThinkingBuffer.isEmpty else { return }
+        streamingDraft.thinkingText += pendingThinkingBuffer
+        pendingThinkingBuffer = ""
+        bumpScrollTick(force: false)
+    }
+
+    private func bumpScrollTick(force: Bool) {
+        let now = CFAbsoluteTimeGetCurrent()
+        if force || now - lastScrollTickTime >= 0.1 {
+            lastScrollTickTime = now
+            streamingDraft.scrollTick &+= 1
+        }
+    }
+
+    private func commitStreamingDraft(
+        fallbackText: String,
+        overrideProviderLabel: String?,
+        fallbackProposals: [AcpCleanupProposal],
+        immediateFlush: Bool
+    ) {
+        acpPacerTask?.cancel()
+        acpPacerTask = nil
         acpFlushTask?.cancel()
         acpFlushTask = nil
-        guard let msgId = activeAiMessageId,
-              let idx = aiMessages.firstIndex(where: { $0.id == msgId }) else {
-            pendingTextBuffer = ""
-            pendingThinkingBuffer = ""
-            return
-        }
-        if !pendingThinkingBuffer.isEmpty {
-            aiMessages[idx].thinkingText += pendingThinkingBuffer
-            pendingThinkingBuffer = ""
-        }
-        if !pendingTextBuffer.isEmpty {
-            aiMessages[idx].text += pendingTextBuffer
-            pendingTextBuffer = ""
-        }
-    }
+        flushPendingThinkingIntoDraft()
 
-    private func finalizeActiveAiMessage(fallbackOnEmpty: Bool) {
-        if let msgId = activeAiMessageId,
-           let idx = aiMessages.firstIndex(where: { $0.id == msgId }) {
-            let extraction = AcpProposalParser.extractProposals(
-                from: aiMessages[idx].text,
-                allowProposals: aiMutationsOn,
-                isProtectedPath: { SafetyGuard.isProtectedPath($0) }
-            )
-            aiMessages[idx].text = extraction.cleanedText
-            if !extraction.proposals.isEmpty {
-                for prop in extraction.proposals where !aiMessages[idx].proposals.contains(where: { $0.id == prop.id }) {
-                    aiMessages[idx].proposals.append(prop)
-                }
-            }
-            aiMessages[idx].isStreaming = false
-            if fallbackOnEmpty && aiMessages[idx].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                let lastQ = aiMessages.last(where: \.isUser)?.text ?? ""
-                let fb = buildLocalTelemetryReply(for: lastQ)
-                aiMessages[idx].text = fb.text
-                if aiMutationsOn && aiMessages[idx].proposals.isEmpty {
-                    aiMessages[idx].proposals = synthesizeLocalProposals(for: lastQ)
-                }
-                aiSessionState = "Offline Fallback"
-            } else {
-                aiSessionState = activeAcpSession != nil ? "Connected" : "Ready"
+        if immediateFlush {
+            let tail = streamPacer.flushAll()
+            if !tail.isEmpty {
+                streamingDraft.visibleText += tail
             }
         }
+
+        let sourceForExtraction = rawStreamedText.isEmpty ? streamingDraft.visibleText : rawStreamedText
+        let extraction = AcpProposalParser.extractProposals(
+            from: sourceForExtraction,
+            allowProposals: aiMutationsOn,
+            isProtectedPath: { SafetyGuard.isProtectedPath($0) }
+        )
+
+        var mergedProposals = streamingDraft.proposals
+        for prop in extraction.proposals where !mergedProposals.contains(where: { $0.id == prop.id }) {
+            mergedProposals.append(prop)
+        }
+
+        var finalText = extraction.cleanedText
+        var finalLabel = overrideProviderLabel ?? (streamingDraft.providerLabel.isEmpty ? "Ferro Core" : streamingDraft.providerLabel)
+        if finalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            finalText = fallbackText
+            if mergedProposals.isEmpty {
+                mergedProposals = fallbackProposals
+            }
+            if overrideProviderLabel == nil {
+                finalLabel = "Ferro Core (Local Fallback)"
+            }
+            aiSessionState = "Offline Fallback"
+        } else if aiSessionState != "Offline Fallback" {
+            aiSessionState = activeAcpSession != nil ? "Connected" : "Ready"
+        }
+
+        let finalMessage = AiChatMessage(
+            isUser: false,
+            text: finalText,
+            actionTitle: streamingDraft.actionTitle,
+            actionTargetScreen: streamingDraft.actionTargetScreen,
+            thinkingText: streamingDraft.thinkingText,
+            toolCalls: streamingDraft.toolCalls,
+            proposals: mergedProposals,
+            isStreaming: false,
+            providerLabel: finalLabel
+        )
+        aiMessages.append(finalMessage)
+
+        streamingDraft.reset()
+        streamPacer.reset()
+        rawStreamedText = ""
+        pendingTextBuffer = ""
+        pendingThinkingBuffer = ""
         isAiThinking = false
         activeAiMessageId = nil
     }
@@ -2093,10 +2244,10 @@ final class FerroAppModel {
                 self.devFootprintReport = partial
             }
         }
-        devFootprintTask = Task.detached(priority: .utility) { [weak self] in
+        // Run blocking concurrentPerform scan on GCD utility pool so Swift cooperative threads never starve.
+        DispatchQueue.global(qos: .utility).async { [weak self] in
             let report = DevFootprintDetective.scan(options: options, onProgress: onProgress)
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
+            Task { @MainActor [weak self] in
                 guard let self, self.devFootprintGeneration == gen else { return }
                 self.devFootprintReport = report
                 self.isScanningDevFootprints = false
@@ -2107,6 +2258,9 @@ final class FerroAppModel {
     }
 
     func hydrateDetectiveContextIfNeeded() {
+        if processes.isEmpty {
+            refreshTelemetryOnce()
+        }
         if strata.isEmpty && !isScanningStrata {
             runStrataScan()
         }

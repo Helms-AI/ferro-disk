@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 // MARK: - Session Handle Contract
 
@@ -596,11 +597,13 @@ public actor StreamingCliSession: AcpSessionHandle {
     private let channel = AcpEventChannel()
 
     private var translator = AcpEventTranslator()
+    private var sessionConfig = AcpSessionConfig()
     private var cliSessionId: String?
     private var conversationHistory: [(role: String, text: String)] = []
     private var activeProcess: Process?
     private var activeTask: Task<Void, Never>?
     private var isCancelledRun = false
+    private let cancelBox = OSAllocatedUnfairLock<Bool>(initialState: false)
     private var isClosed = false
 
     public init(
@@ -618,6 +621,7 @@ public actor StreamingCliSession: AcpSessionHandle {
         guard !isClosed else {
             throw AcpError(code: .sessionLost, message: "Session closed")
         }
+        self.sessionConfig = config
         let executable = resolvedBinaryPath
             ?? AcpProviderCatalog.resolveExecutable(named: provider.launch.program, searchPaths: searchPaths)
         guard executable != nil else {
@@ -636,6 +640,7 @@ public actor StreamingCliSession: AcpSessionHandle {
         guard !isClosed else { return }
         await cancelRun()
         isCancelledRun = false
+        cancelBox.withLock { $0 = false }
 
         let (_, startEvents) = translator.beginRun()
         channel.emitAll(startEvents)
@@ -649,8 +654,18 @@ public actor StreamingCliSession: AcpSessionHandle {
 
         let fullPrompt = buildPrompt(prompt: prompt, systemContext: systemContext, allowProposals: allowProposals)
         var args = provider.launch.args
-        if provider.id == "claude", let sid = cliSessionId, !sid.isEmpty {
-            args.append(contentsOf: ["--resume", sid])
+        if provider.id == "claude" {
+            let mcpConfigJSON = Self.buildClaudeMcpConfigJSON(from: sessionConfig.mcpServers)
+            args.append(contentsOf: ["--mcp-config", mcpConfigJSON])
+            if !sessionConfig.mcpServers.isEmpty {
+                let allowedList = sessionConfig.mcpServers.map { "mcp__\($0.name)__*" }.joined(separator: ",")
+                args.append(contentsOf: ["--allowedTools", allowedList])
+            }
+            if let sid = cliSessionId, !sid.isEmpty {
+                args.append(contentsOf: ["--resume", sid])
+            }
+            // Terminate variadic --allowedTools / --mcp-config flags before the positional prompt.
+            args.append("--")
         }
         args.append(fullPrompt)
 
@@ -672,35 +687,114 @@ public actor StreamingCliSession: AcpSessionHandle {
 
         activeProcess = proc
         let stdoutHandle = outPipe.fileHandleForReading
-        var sawStreamText = false
-        var collectedText = ""
+        let stdoutFd = stdoutHandle.fileDescriptor
+        let providerId = provider.id
+        let eventChannel = channel
+        let cancelFlag = cancelBox
+        let localTranslator = translator
 
-        do {
-            for try await line in stdoutHandle.bytes.lines {
-                if Task.isCancelled || isCancelledRun { break }
-                let parsed = Self.parseStreamingCliLine(line, providerId: provider.id)
-                if let sid = parsed.sessionId, !sid.isEmpty {
-                    cliSessionId = sid
-                }
-                if let thinking = parsed.thinkingDelta, !thinking.isEmpty {
-                    channel.emitAll(translator.translateThinkingDelta(thinking))
-                }
-                if let tool = parsed.toolEvent {
-                    channel.emit(tool)
-                }
-                if let delta = parsed.textDelta, !delta.isEmpty {
-                    sawStreamText = true
-                    collectedText += delta
-                    channel.emitAll(translator.translateTextDelta(delta))
-                } else if !sawStreamText, let fallbackFull = parsed.fullAssistantText, !fallbackFull.isEmpty {
-                    sawStreamText = true
-                    collectedText += fallbackFull
-                    channel.emitAll(translator.translateTextDelta(fallbackFull))
-                }
-            }
-        } catch {
-            // Stream closed.
+        struct StreamSummary: Sendable {
+            let sawStreamText: Bool
+            let collectedText: String
+            let sessionId: String?
+            let translator: AcpEventTranslator
         }
+
+        // Read CLI stdout via POSIX read() on a dedicated .userInitiated GCD queue so
+        // heavy background disk scans can never starve AsyncBytesIOActorQueue.
+        let summary: StreamSummary = await withCheckedContinuation { continuation in
+            let queue = DispatchQueue(label: "ai.ferrodisk.cli-stream", qos: .userInitiated)
+            queue.async {
+                var tx = localTranslator
+                var sawText = false
+                var collected = ""
+                var latestSid: String? = nil
+                var activeToolByBlockIndex: [Int: String] = [:]
+                var closedToolIds = Set<String>()
+                var pendingBytes = Data()
+                var buffer = [UInt8](repeating: 0, count: 4096)
+
+                func processLine(_ lineData: Data) {
+                    guard !lineData.isEmpty,
+                          let line = String(data: lineData, encoding: .utf8) else { return }
+                    let parsed = Self.parseStreamingCliLine(line, providerId: providerId)
+                    if let sid = parsed.sessionId, !sid.isEmpty {
+                        latestSid = sid
+                    }
+                    if let thinking = parsed.thinkingDelta, !thinking.isEmpty {
+                        eventChannel.emitAll(tx.translateThinkingDelta(thinking))
+                    }
+                    if let tool = parsed.toolEvent {
+                        switch tool {
+                        case .toolCallStart(let callId, _, _, _):
+                            if let idx = parsed.blockIndex {
+                                activeToolByBlockIndex[idx] = callId
+                            }
+                            eventChannel.emit(tool)
+                        case .toolCallEnd(let callId, _):
+                            if closedToolIds.insert(callId).inserted {
+                                eventChannel.emit(tool)
+                            }
+                        default:
+                            eventChannel.emit(tool)
+                        }
+                    } else if parsed.isContentBlockStop,
+                              let idx = parsed.blockIndex,
+                              let callId = activeToolByBlockIndex.removeValue(forKey: idx),
+                              closedToolIds.insert(callId).inserted {
+                        eventChannel.emit(.toolCallEnd(toolCallId: callId, status: .completed))
+                    }
+                    if let delta = parsed.textDelta, !delta.isEmpty {
+                        sawText = true
+                        collected += delta
+                        eventChannel.emitAll(tx.translateTextDelta(delta))
+                    } else if !sawText, let fallbackFull = parsed.fullAssistantText, !fallbackFull.isEmpty {
+                        sawText = true
+                        collected += fallbackFull
+                        eventChannel.emitAll(tx.translateTextDelta(fallbackFull))
+                    }
+                }
+
+                while !cancelFlag.withLock({ $0 }) {
+                    let bytesRead = buffer.withUnsafeMutableBytes { rawBuf -> Int in
+                        guard let base = rawBuf.baseAddress else { return -1 }
+                        return Darwin.read(stdoutFd, base, rawBuf.count)
+                    }
+                    if bytesRead > 0 {
+                        pendingBytes.append(contentsOf: buffer[0..<bytesRead])
+                        while let nlIndex = pendingBytes.firstIndex(of: 0x0A) {
+                            let lineSlice = Data(pendingBytes[pendingBytes.startIndex..<nlIndex])
+                            pendingBytes.removeSubrange(pendingBytes.startIndex...nlIndex)
+                            processLine(lineSlice)
+                        }
+                    } else if bytesRead == 0 {
+                        break
+                    } else if errno != EINTR {
+                        break
+                    }
+                }
+
+                if !pendingBytes.isEmpty && !cancelFlag.withLock({ $0 }) {
+                    processLine(pendingBytes)
+                }
+
+                continuation.resume(returning: StreamSummary(
+                    sawStreamText: sawText,
+                    collectedText: collected,
+                    sessionId: latestSid,
+                    translator: tx
+                ))
+            }
+        }
+
+        // Keep FileHandle alive until after the POSIX read loop finishes.
+        withExtendedLifetime(stdoutHandle) {}
+        translator = summary.translator
+        if let sid = summary.sessionId, !sid.isEmpty {
+            cliSessionId = sid
+        }
+        let sawStreamText = summary.sawStreamText
+        let collectedText = summary.collectedText
 
         if isCancelledRun {
             terminateProcessGroup(proc)
@@ -729,6 +823,7 @@ public actor StreamingCliSession: AcpSessionHandle {
 
     public func cancelRun() async {
         isCancelledRun = true
+        cancelBox.withLock { $0 = true }
         activeTask?.cancel()
         activeTask = nil
         if let proc = activeProcess {
@@ -767,6 +862,30 @@ public actor StreamingCliSession: AcpSessionHandle {
         return sections.joined(separator: "\n\n")
     }
 
+    private static func buildClaudeMcpConfigJSON(from servers: [AcpMcpServerSpec]) -> String {
+        var map: [String: [String: Any]] = [:]
+        for server in servers {
+            var entry: [String: Any] = ["command": server.command]
+            if !server.args.isEmpty {
+                entry["args"] = server.args
+            }
+            if !server.env.isEmpty {
+                var envDict: [String: String] = [:]
+                for item in server.env {
+                    envDict[item.name] = item.value
+                }
+                entry["env"] = envDict
+            }
+            map[server.name] = entry
+        }
+        let wrapper: [String: Any] = ["mcpServers": map]
+        guard let data = try? JSONSerialization.data(withJSONObject: wrapper, options: [.sortedKeys]),
+              let json = String(data: data, encoding: .utf8) else {
+            return "{\"mcpServers\":{}}"
+        }
+        return json
+    }
+
     // MARK: - Pure NDJSON Line Parser (Unit-Testable)
 
     public struct ParsedCliLine: Sendable, Equatable {
@@ -775,19 +894,25 @@ public actor StreamingCliSession: AcpSessionHandle {
         public let thinkingDelta: String?
         public let fullAssistantText: String?
         public let toolEvent: AgentUiEvent?
+        public let blockIndex: Int?
+        public let isContentBlockStop: Bool
 
         public init(
             sessionId: String? = nil,
             textDelta: String? = nil,
             thinkingDelta: String? = nil,
             fullAssistantText: String? = nil,
-            toolEvent: AgentUiEvent? = nil
+            toolEvent: AgentUiEvent? = nil,
+            blockIndex: Int? = nil,
+            isContentBlockStop: Bool = false
         ) {
             self.sessionId = sessionId
             self.textDelta = textDelta
             self.thinkingDelta = thinkingDelta
             self.fullAssistantText = fullAssistantText
             self.toolEvent = toolEvent
+            self.blockIndex = blockIndex
+            self.isContentBlockStop = isContentBlockStop
         }
     }
 
@@ -826,6 +951,7 @@ public actor StreamingCliSession: AcpSessionHandle {
                 }
             }
             if eventType == "content_block_start", let block = event["content_block"] as? [String: Any] {
+                let idx = (event["index"] as? NSNumber)?.intValue
                 if (block["type"] as? String) == "tool_use" {
                     let callId = (block["id"] as? String) ?? UUID().uuidString
                     let name = (block["name"] as? String) ?? "Tool"
@@ -836,7 +962,30 @@ public actor StreamingCliSession: AcpSessionHandle {
                             name: name,
                             kind: AcpToolCallKind.fromWire(name),
                             status: .inProgress
-                        )
+                        ),
+                        blockIndex: idx
+                    )
+                }
+                if (block["type"] as? String) == "thinking", let initial = block["thinking"] as? String, !initial.isEmpty {
+                    return ParsedCliLine(sessionId: sessionId, thinkingDelta: initial, blockIndex: idx)
+                }
+            }
+            if eventType == "content_block_stop" {
+                let idx = (event["index"] as? NSNumber)?.intValue
+                return ParsedCliLine(sessionId: sessionId, blockIndex: idx, isContentBlockStop: true)
+            }
+            return ParsedCliLine(sessionId: sessionId)
+        case "user":
+            guard let message = json["message"] as? [String: Any],
+                  let contents = message["content"] as? [[String: Any]] else {
+                return ParsedCliLine(sessionId: sessionId)
+            }
+            for block in contents where (block["type"] as? String) == "tool_result" {
+                if let callId = block["tool_use_id"] as? String, !callId.isEmpty {
+                    let isErr = (block["is_error"] as? Bool) ?? false
+                    return ParsedCliLine(
+                        sessionId: sessionId,
+                        toolEvent: .toolCallEnd(toolCallId: callId, status: isErr ? .failed : .completed)
                     )
                 }
             }
@@ -847,10 +996,27 @@ public actor StreamingCliSession: AcpSessionHandle {
                 return ParsedCliLine(sessionId: sessionId)
             }
             var text = ""
-            for block in contents where (block["type"] as? String) == "text" {
-                text += (block["text"] as? String) ?? ""
+            var toolStart: AgentUiEvent? = nil
+            for block in contents {
+                let kind = (block["type"] as? String) ?? ""
+                if kind == "text" {
+                    text += (block["text"] as? String) ?? ""
+                } else if kind == "tool_use", toolStart == nil {
+                    let callId = (block["id"] as? String) ?? UUID().uuidString
+                    let name = (block["name"] as? String) ?? "Tool"
+                    toolStart = .toolCallStart(
+                        toolCallId: callId,
+                        name: name,
+                        kind: AcpToolCallKind.fromWire(name),
+                        status: .inProgress
+                    )
+                }
             }
-            return ParsedCliLine(sessionId: sessionId, fullAssistantText: text.isEmpty ? nil : text)
+            return ParsedCliLine(
+                sessionId: sessionId,
+                fullAssistantText: text.isEmpty ? nil : text,
+                toolEvent: toolStart
+            )
         case "result":
             let resultText = json["result"] as? String
             return ParsedCliLine(sessionId: sessionId, fullAssistantText: (resultText?.isEmpty == false) ? resultText : nil)

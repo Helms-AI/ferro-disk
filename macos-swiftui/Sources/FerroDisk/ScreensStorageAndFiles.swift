@@ -84,6 +84,7 @@ struct AiCommandStudioScreen: View {
     let model: FerroAppModel
     @State private var draftPrompt: String = ""
     @State private var expandedThinkingIds: Set<UUID> = []
+    @State private var autoFollowStream: Bool = true
 
     private static let guardModeOptions: [ThemedMenuOption<Bool>] = [
         ThemedMenuOption(value: false, label: "Read-only"),
@@ -167,8 +168,17 @@ struct AiCommandStudioScreen: View {
                             .font(theme.monoFont(11))
                             .foregroundStyle(theme.textMuted)
                     }
+                    if model.streamingDraft.isActive {
+                        SecondaryActionButton(
+                            title: autoFollowStream ? "Following" : "Jump to Latest",
+                            icon: autoFollowStream ? "arrow.down.circle.fill" : "arrow.down.circle"
+                        ) {
+                            autoFollowStream.toggle()
+                        }
+                    }
                     SecondaryActionButton(title: "New Session", icon: "plus") {
                         expandedThinkingIds.removeAll()
+                        autoFollowStream = true
                         model.resetAiSession(clearMessages: true)
                     }
                 }
@@ -201,7 +211,7 @@ struct AiCommandStudioScreen: View {
                     }
                 }
 
-                // Live streaming chat transcript
+                // Live streaming chat transcript (isolated draft card eliminates jitter)
                 ScrollViewReader { proxy in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {
@@ -210,31 +220,44 @@ struct AiCommandStudioScreen: View {
                                     .id(msg.id)
                             }
 
+                            AiStreamingMessageCard(draft: model.streamingDraft)
+
                             ForEach(model.pendingAiPermissions) { req in
                                 permissionCard(req)
                             }
 
-                            if !model.isAiThinking {
-                                HStack(spacing: 8) {
-                                    quickChip("Investigate what is filling \(model.volume.name)")
-                                    quickChip("What processes are busiest?")
-                                    quickChip("Audit worktrees & builds")
-                                }
-                            }
+                            Color.clear
+                                .frame(height: 1)
+                                .id("ai_transcript_bottom")
                         }
                         .padding(4)
                     }
                     .onChange(of: model.aiMessages.count) { _, _ in
-                        if let lastId = model.aiMessages.last?.id {
-                            proxy.scrollTo(lastId, anchor: .bottom)
+                        if autoFollowStream {
+                            scrollTranscriptToBottom(proxy)
                         }
                     }
-                    .onChange(of: model.aiMessages.last?.text.count ?? 0) { _, _ in
-                        if model.isAiThinking, let lastId = model.aiMessages.last?.id {
-                            proxy.scrollTo(lastId, anchor: .bottom)
+                    .onChange(of: model.streamingDraft.isActive) { _, active in
+                        if active && autoFollowStream {
+                            scrollTranscriptToBottom(proxy)
+                        }
+                    }
+                    .onChange(of: model.streamingDraft.scrollTick) { _, _ in
+                        if autoFollowStream && model.streamingDraft.isActive {
+                            scrollTranscriptToBottom(proxy)
                         }
                     }
                 }
+
+                // Persistent single-line quick prompts above composer (zero pop-in/out jump)
+                HStack(spacing: 8) {
+                    quickChip("Investigate what is filling \(model.volume.name)")
+                    quickChip("What processes are busiest?")
+                    quickChip("Audit worktrees & builds")
+                    Spacer(minLength: 0)
+                }
+                .opacity(model.isAiThinking ? 0.45 : 1.0)
+                .allowsHitTesting(!model.isAiThinking)
 
                 // Composer
                 SurfacePanel(elevated: true, padding: 12) {
@@ -536,6 +559,7 @@ struct AiCommandStudioScreen: View {
                     if !msg.text.isEmpty {
                         Text(msg.text)
                             .font(theme.bodyFont(13))
+                            .lineSpacing(3)
                             .foregroundStyle(theme.textSecondary)
                             .textSelection(.enabled)
                     } else if msg.isStreaming {
@@ -708,7 +732,10 @@ struct AiCommandStudioScreen: View {
     }
 
     private func quickChip(_ text: String) -> some View {
-        Button { model.submitAiPrompt(text, agent: model.selectedAiAgent) } label: {
+        Button {
+            autoFollowStream = true
+            model.submitAiPrompt(text, agent: model.selectedAiAgent)
+        } label: {
             Text(text)
                 .font(theme.bodyFont(11.5))
                 .foregroundStyle(theme.isHighContrast ? theme.textPrimary : theme.textSecondary)
@@ -720,10 +747,141 @@ struct AiCommandStudioScreen: View {
         .buttonStyle(.plain)
     }
 
+    private func scrollTranscriptToBottom(_ proxy: ScrollViewProxy) {
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            proxy.scrollTo("ai_transcript_bottom", anchor: .bottom)
+        }
+    }
+
     private func submit() {
         let q = draftPrompt
+        guard !q.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         draftPrompt = ""
+        autoFollowStream = true
         model.submitAiPrompt(q, agent: model.selectedAiAgent)
+    }
+}
+
+/// Isolated view observing only `AiStreamingDraft` so 40 Hz token pacing never
+/// invalidates historical chat rows, toolbars, or the Live System Context rail.
+private struct AiStreamingMessageCard: View {
+    @Environment(\.uiTheme) private var theme
+    let draft: AiStreamingDraft
+    @State private var expandThinking: Bool = false
+
+    var body: some View {
+        if draft.isActive {
+            SurfacePanel(padding: 14) {
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "diamond.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(theme.accent)
+                        Text(draft.providerLabel)
+                            .font(theme.displayFont(13, weight: .bold))
+                            .foregroundStyle(theme.textPrimary)
+                        Text(draft.phaseLabel)
+                            .font(theme.monoFont(10.5))
+                            .foregroundStyle(theme.accent)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                    }
+
+                    if !draft.thinkingText.isEmpty {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Button {
+                                expandThinking.toggle()
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: expandThinking ? "chevron.down" : "chevron.right")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(theme.textMuted)
+                                    Text("Reasoning")
+                                        .font(theme.monoFont(11, weight: .medium))
+                                        .foregroundStyle(theme.textSecondary)
+                                }
+                            }
+                            .buttonStyle(.plain)
+
+                            if expandThinking {
+                                Text(draft.thinkingText)
+                                    .font(theme.monoFont(11))
+                                    .lineSpacing(2)
+                                    .foregroundStyle(theme.textMuted)
+                                    .padding(8)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.canvas.opacity(theme.isDark ? 0.45 : 0.6)))
+                            } else {
+                                Text(latestThinkingSnippet(draft.thinkingText))
+                                    .font(theme.monoFont(11))
+                                    .foregroundStyle(theme.textMuted)
+                                    .lineLimit(2)
+                                    .truncationMode(.head)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        .transaction { $0.animation = nil }
+                    }
+
+                    if !draft.toolCalls.isEmpty {
+                        VStack(alignment: .leading, spacing: 5) {
+                            ForEach(draft.toolCalls) { call in
+                                HStack(spacing: 8) {
+                                    Image(systemName: call.kind.symbolName)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(theme.textSecondary)
+                                        .frame(width: 14)
+                                    Text(call.name)
+                                        .font(theme.monoFont(11.5, weight: .medium))
+                                        .foregroundStyle(theme.textPrimary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Spacer()
+                                    Circle()
+                                        .fill(call.status == .completed ? theme.success : (call.status == .failed ? theme.danger : theme.accent))
+                                        .frame(width: 6, height: 6)
+                                    Text(call.status == .completed ? "Done" : (call.status == .failed ? "Failed" : "Running"))
+                                        .font(theme.monoFont(10.5))
+                                        .foregroundStyle(theme.textMuted)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.elevated))
+                            }
+                        }
+                        .transaction { $0.animation = nil }
+                    }
+
+                    Group {
+                        if draft.visibleText.isEmpty {
+                            Text(draft.toolCalls.isEmpty ? "Waiting for first token…" : "Reading tool output…")
+                                .font(theme.bodyFont(13))
+                                .foregroundStyle(theme.textMuted)
+                        } else {
+                            Text(draft.visibleText + " ▍")
+                                .font(theme.bodyFont(13))
+                                .lineSpacing(3)
+                                .foregroundStyle(theme.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+                    .transaction { $0.animation = nil }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .transaction { $0.animation = nil }
+        }
+    }
+
+    private func latestThinkingSnippet(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > 180 else { return trimmed }
+        return "…" + String(trimmed.suffix(180))
     }
 }
 

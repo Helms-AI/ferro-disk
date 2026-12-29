@@ -253,10 +253,12 @@ private func handleToolCall(name: String, args: McpToolArgs) async -> [String: A
     case "ferro_drill_directory":
         let path = expandUserPath(args.path)
         let maxEntries = args.maxEntries
+        let drillDeadline = CFAbsoluteTimeGetCurrent() + min(args.maxSeconds, 6.0)
         let result = DarwinBulkScanner.analyzeDirectory(
             atPath: path,
-            isCancelled: { false }
+            isCancelled: { CFAbsoluteTimeGetCurrent() >= drillDeadline }
         )
+        let wasPartial = CFAbsoluteTimeGetCurrent() >= drillDeadline
         let children: [[String: Any]] = result.children
             .sorted { $0.bytes > $1.bytes }
             .prefix(maxEntries)
@@ -273,6 +275,7 @@ private func handleToolCall(name: String, args: McpToolArgs) async -> [String: A
             }
         let payload: [String: Any] = [
             "read_only": true,
+            "partial": wasPartial,
             "root_path": result.rootPath,
             "total_bytes": result.totals.bytes,
             "total_label": MangoByteFormat.format(result.totals.bytes),
@@ -294,6 +297,7 @@ private func handleToolCall(name: String, args: McpToolArgs) async -> [String: A
             maxDepth: 5,
             gitTimeoutSeconds: 2.0,
             includeWellKnownLocations: extraRoots.isEmpty,
+            scanDefaultRoots: extraRoots.isEmpty,
             maxScanSeconds: maxSeconds
         )
         let report = DevFootprintDetective.scan(options: options)
@@ -329,12 +333,13 @@ private func handleToolCall(name: String, args: McpToolArgs) async -> [String: A
         let path = expandUserPath(args.path)
         let minMB = max(1, args.minMB)
         let limit = args.limit
+        let searchDeadline = CFAbsoluteTimeGetCurrent() + min(args.maxSeconds, 6.0)
         let result = DarwinBulkScanner.scanLargeFiles(
             rootPath: path,
             minimumBytes: MangoByteFormat.decimalMegabytes(minMB),
             includeHidden: true,
             maxReturnedItems: limit,
-            isCancelled: { false },
+            isCancelled: { CFAbsoluteTimeGetCurrent() >= searchDeadline },
             onProgress: nil
         )
         let items: [[String: Any]] = result.items.prefix(limit).map { file in

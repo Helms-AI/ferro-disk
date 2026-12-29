@@ -109,6 +109,8 @@ public enum AcpProviderCatalog {
                         "--verbose",
                         "--output-format", "stream-json",
                         "--include-partial-messages",
+                        "--strict-mcp-config",
+                        "--setting-sources", "",
                     ],
                     clearedEnvKeys: ["CLAUDECODE"]
                 ),

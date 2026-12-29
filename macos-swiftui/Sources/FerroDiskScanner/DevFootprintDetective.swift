@@ -157,6 +157,7 @@ public struct DevFootprintScanOptions: Sendable, Equatable {
     public let maxDepth: Int
     public let gitTimeoutSeconds: Double
     public let includeWellKnownLocations: Bool
+    public let scanDefaultRoots: Bool
     public let maxScanSeconds: Double?
 
     public init(
@@ -166,6 +167,7 @@ public struct DevFootprintScanOptions: Sendable, Equatable {
         maxDepth: Int = 5,
         gitTimeoutSeconds: Double = 2.0,
         includeWellKnownLocations: Bool = true,
+        scanDefaultRoots: Bool = true,
         maxScanSeconds: Double? = nil
     ) {
         self.homeDirectory = homeDirectory
@@ -174,6 +176,7 @@ public struct DevFootprintScanOptions: Sendable, Equatable {
         self.maxDepth = max(1, min(10, maxDepth))
         self.gitTimeoutSeconds = max(0.5, min(10.0, gitTimeoutSeconds))
         self.includeWellKnownLocations = includeWellKnownLocations
+        self.scanDefaultRoots = scanDefaultRoots
         self.maxScanSeconds = maxScanSeconds.map { max(1.0, $0) }
     }
 }
@@ -203,7 +206,7 @@ public enum DevFootprintDetective {
     private static let skippedTraversalNames: Set<String> = [
         ".git", ".hg", ".svn", ".Trash", "Library", ".cargo", ".rustup", ".npm", ".pnpm-store",
     ]
-    private static let maxConcurrentWorkers = 6
+    private static let maxConcurrentWorkers = 4
 
     private struct ArtifactCandidate: Sendable {
         let path: String
@@ -249,14 +252,16 @@ public enum DevFootprintDetective {
             }
         }
 
-        for name in defaultDevFolderNames {
-            addRoot((home as NSString).appendingPathComponent(name))
+        if options.scanDefaultRoots {
+            for name in defaultDevFolderNames {
+                addRoot((home as NSString).appendingPathComponent(name))
+            }
         }
         for extra in options.extraRoots {
             addRoot(extra)
         }
         let canonicalWorktreesRoot = (home as NSString).appendingPathComponent(".worktrees")
-        if dirExists(canonicalWorktreesRoot) && seenRoots.insert(canonicalWorktreesRoot).inserted {
+        if options.scanDefaultRoots && dirExists(canonicalWorktreesRoot) && seenRoots.insert(canonicalWorktreesRoot).inserted {
             rootsScanned.append(canonicalWorktreesRoot)
         }
         let sortedRoots = rootsScanned.sorted()
@@ -368,7 +373,7 @@ public enum DevFootprintDetective {
         var worktreeTargets: [WorktreeTarget] = []
         var seenWorktrees = Set<String>()
 
-        if dirExists(canonicalWorktreesRoot) {
+        if options.scanDefaultRoots && dirExists(canonicalWorktreesRoot) {
             if let repoDirs = try? fm.contentsOfDirectory(atPath: canonicalWorktreesRoot) {
                 for repoName in repoDirs.sorted() where !repoName.hasPrefix(".") {
                     let repoDir = (canonicalWorktreesRoot as NSString).appendingPathComponent(repoName)
