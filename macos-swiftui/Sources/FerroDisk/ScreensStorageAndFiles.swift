@@ -466,7 +466,7 @@ struct AiCommandStudioScreen: View {
                         }
                     }
                 }
-                // Embedded Read-Only Detective MCP Server Card
+                // Universal Detective MCP Server Card
                 SurfacePanel(padding: 12) {
                     HStack(spacing: 10) {
                         FerroBundledAssetIcon(
@@ -475,14 +475,35 @@ struct AiCommandStudioScreen: View {
                             size: 28
                         )
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Detective MCP Server")
-                                .font(theme.bodyFont(12, weight: .semibold))
-                                .foregroundStyle(theme.textPrimary)
-                            Text(model.isMcpDetectiveAvailable ? "\(model.mcpDetectiveToolCount) read-only tools ready" : "Embedded in release app")
-                                .font(theme.monoFont(10.5))
+                            HStack(spacing: 6) {
+                                Text("Detective MCP Server")
+                                    .font(theme.bodyFont(12, weight: .semibold))
+                                    .foregroundStyle(theme.textPrimary)
+                                Spacer(minLength: 4)
+                                Button {
+                                    model.syncUniversalMcpHarnesses(forceInstall: true)
+                                } label: {
+                                    Text(model.isSyncingMcpHarnesses ? "Syncing…" : "Sync")
+                                        .font(theme.monoFont(10.5, weight: .medium))
+                                        .foregroundStyle(model.isSyncingMcpHarnesses ? theme.textMuted : theme.accent)
+                                }
+                                .buttonStyle(.plain)
+                                .allowsHitTesting(!model.isSyncingMcpHarnesses)
+                            }
+                            let harnessNote: String = {
+                                if let report = model.mcpSyncReport, report.detectedCount > 0 {
+                                    return "\(model.mcpDetectiveToolCount) tools · \(model.mcpPlaybookCount) playbooks · \(report.registeredCount)/\(report.detectedCount) harnesses"
+                                }
+                                return model.isMcpDetectiveAvailable
+                                    ? "\(model.mcpDetectiveToolCount) tools · \(model.mcpPlaybookCount) playbooks ready"
+                                    : "Embedded in release app"
+                            }()
+                            Text(harnessNote)
+                                .font(theme.monoFont(10))
                                 .foregroundStyle(model.isMcpDetectiveAvailable ? theme.success : theme.textMuted)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
                         }
-                        Spacer()
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }

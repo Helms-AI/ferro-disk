@@ -371,7 +371,12 @@ final class FerroAppModel {
     var devFootprintReport: DevFootprintReport? = nil
     var isScanningDevFootprints: Bool = false
     var isMcpDetectiveAvailable: Bool = FerroAppModel.resolveMcpServerBinaryPath() != nil
-    let mcpDetectiveToolCount: Int = 5
+    let mcpDetectiveToolCount: Int = 15
+    let mcpPlaybookCount: Int = 5
+    var mcpSyncReport: HarnessMcpSyncReport? = nil
+    var isSyncingMcpHarnesses: Bool = false
+    private static let mcpAutoInstallVersionKey = "ferro.mcpAutoInstallVersion"
+    private static let currentMcpSchemaVersion = "0.4.0"
 
     private let memoryStore = MachineMemoryStore()
     private let voicePort = VoiceProfilePort()
@@ -1237,6 +1242,7 @@ final class FerroAppModel {
                 self.runStrataScan()
             }
             self.refreshVoiceProfiles()
+            self.syncUniversalMcpHarnesses(forceInstall: false)
             async let volsTask = LiveSystemEngine.shared.listMountedVolumes()
             async let volTask = LiveSystemEngine.shared.readVolumeStats()
             async let histTask = LiveSystemEngine.shared.loadHistory()
@@ -2456,6 +2462,48 @@ final class FerroAppModel {
         }
     }
 
+    func syncUniversalMcpHarnesses(forceInstall: Bool = false) {
+        guard !isSyncingMcpHarnesses else { return }
+        isSyncingMcpHarnesses = true
+        let bundledPath = Self.resolveMcpServerBinaryPath()
+        let lastInstalledVersion = UserDefaults.standard.string(forKey: Self.mcpAutoInstallVersionKey)
+        let targetVersion = Self.currentMcpSchemaVersion
+
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let registrar = HarnessMcpRegistrar()
+            let canonicalExists = FileManager.default.isExecutableFile(atPath: registrar.canonicalBinaryURL.path)
+            let needsInstall = forceInstall || (lastInstalledVersion != targetVersion) || !canonicalExists
+
+            let report: HarnessMcpSyncReport
+            var didInstall = false
+            if needsInstall, let src = bundledPath {
+                if let installed = try? registrar.installBinary(from: URL(fileURLWithPath: src), dryRun: false) {
+                    report = registrar.registerAllDetected(binaryPath: installed.path, dryRun: false)
+                    didInstall = true
+                } else {
+                    report = registrar.registerAllDetected(binaryPath: src, dryRun: false)
+                }
+            } else {
+                let expected = canonicalExists ? registrar.canonicalBinaryURL.path : bundledPath
+                report = registrar.status(expectedBinaryPath: expected)
+            }
+
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.mcpSyncReport = report
+                self.isMcpDetectiveAvailable = FileManager.default.isExecutableFile(atPath: report.installedBinaryPath)
+                    || (bundledPath != nil)
+                self.isSyncingMcpHarnesses = false
+                if didInstall {
+                    UserDefaults.standard.set(targetVersion, forKey: Self.mcpAutoInstallVersionKey)
+                }
+                if forceInstall {
+                    self.showToast("MCP synced to \(report.registeredCount)/\(report.detectedCount) detected harnesses")
+                }
+            }
+        }
+    }
+
     static func resolveMcpServerBinaryPath() -> String? {
         let fm = FileManager.default
         var candidates: [String] = []
@@ -2466,6 +2514,8 @@ final class FerroAppModel {
             let dir = executableURL.deletingLastPathComponent()
             candidates.append(dir.appendingPathComponent("ferrodisk-mcp").path)
         }
+        let canonical = HarnessMcpRegistrar().canonicalBinaryURL.path
+        candidates.append(canonical)
         let cwd = fm.currentDirectoryPath
         candidates.append("\(cwd)/.build/release/ferrodisk-mcp")
         candidates.append("\(cwd)/.build/debug/ferrodisk-mcp")

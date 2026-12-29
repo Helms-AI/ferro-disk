@@ -2477,6 +2477,46 @@ struct PreferencesUtilitySheet: View {
                     aboutRow("Verified Operations", "\(model.history.count) logged")
                 }
             }
+
+            SurfacePanel(padding: 14) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 10) {
+                        FerroBundledAssetIcon(
+                            resourceName: "ferro-mcp-256",
+                            fallbackSymbol: "cable.connector",
+                            size: 32
+                        )
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Universal MCP Server")
+                                .font(theme.displayFont(13.5, weight: .bold))
+                                .foregroundStyle(theme.textPrimary)
+                            Text("\(model.mcpDetectiveToolCount) tools · \(model.mcpPlaybookCount) playbooks across detected harnesses")
+                                .font(theme.bodyFont(11.5))
+                                .foregroundStyle(theme.textMuted)
+                        }
+                        Spacer()
+                        SecondaryActionButton(
+                            title: model.isSyncingMcpHarnesses ? "Syncing…" : "Sync All Harnesses",
+                            icon: "arrow.triangle.2.circlepath",
+                            disabled: model.isSyncingMcpHarnesses
+                        ) {
+                            model.syncUniversalMcpHarnesses(forceInstall: true)
+                        }
+                    }
+
+                    VStack(spacing: 6) {
+                        aboutRow("Installed Binary", "~/.local/bin/ferrodisk-mcp")
+                        if let report = model.mcpSyncReport {
+                            aboutRow("Connected Harnesses", "\(report.registeredCount) / \(report.detectedCount) detected")
+                        } else {
+                            aboutRow("Connected Harnesses", "Checking…")
+                        }
+                    }
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.elevated.opacity(0.65)))
+                    .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
+                }
+            }
         }
     }
 

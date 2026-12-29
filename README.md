@@ -14,8 +14,12 @@ Native macOS SwiftUI 6 + pure-Ferro MVU rewrite of MangoDisk — zero WebView, z
   - Atomically persists 90-day folder growth observations (capped at 1,200 samples with 5-minute same-path dedup), discovered dev roots, `.keep` / `.preferClean` user decision preferences, and graduated declarative TOML rules (`~/.config/ferrodisk/learned-rules.toml` after 2+ non-protected approvals).
   - Suppresses `.keep` paths from AI proposals and exposes a 6-tab Settings sheet (`General`, `Scanning`, `Safety`, `Memory`, `Appearance`, `About`) with per-row delete and `Reset Learned Profile`.
 
-- **Embedded Read-Only `ferrodisk-mcp` Local Tool Server:**
-  - Bundled standalone Swift executable (`Contents/Resources/ferrodisk-mcp`, `1.6 MB`) speaking MCP JSON-RPC 2.0 (`2024-11-05`) over stdio NDJSON with **5 strictly read-only tools** (`ferro_get_dossier`, `ferro_drill_directory`, `ferro_scan_dev_footprints`, `ferro_search_large_files`, `ferro_check_apfs_snapshots`), auto-attached to `StdioAcpSession.mcpServers`.
+- **Universal `ferrodisk-mcp` v0.4.0 Local Tool Server (15 Tools + 5 Playbooks):**
+  - Bundled standalone Swift executable (`Contents/Resources/ferrodisk-mcp`, also installed to `~/.local/bin/ferrodisk-mcp` automatically on first launch or via `./install.sh`) speaking MCP JSON-RPC 2.0 (`2024-11-05`) over stdio NDJSON.
+  - **11 read-only tools:** `ferro_get_dossier`, `ferro_drill_directory`, `ferro_scan_dev_footprints`, `ferro_search_large_files`, `ferro_find_duplicates`, `ferro_scan_cleanup_strata`, `ferro_scan_apps_and_startup`, `ferro_system_health`, `ferro_check_apfs_snapshots`, `ferro_operation_history`, `ferro_help`.
+  - **4 guarded cleanup, maintenance & memory tools:** two-phase `ferro_plan_cleanup` → `ferro_execute_cleanup` (single-use plan token, `dry_run: true` default, `confirm: true` required for macOS Trash move, verified `history.json` receipts), `ferro_maintenance_action`, and `ferro_memory_manage`.
+  - **5 MCP playbooks (`prompts/list`):** `ferro_low_disk_rescue`, `ferro_dev_environment_cleanup`, `ferro_duplicate_cleanup`, `ferro_system_health_audit`, `ferro_unaccounted_space_detective`.
+  - **Universal harness registration (`ferrodisk-mcp install|status|uninstall`):** Auto-registers across all detected harnesses (Claude Code, OpenAI Codex, Google Antigravity, Gemini CLI, Cursor, Kiro, GitHub Copilot, OpenCode, Windsurf, Zed) losslessly without overwriting existing servers or comments.
 
 - **Native Swift ACP & Streaming AI Studio (`FerroDiskAcp`):**
   - Full JSON-RPC 2.0 ACP over stdio (`StdioAcpSession`: `initialize`, `session/new` with `mcpServers`, `session/prompt`, `session/update`, `session/request_permission` with 120 s timeout auto-decline, `session/cancel`, process-group reaping).
