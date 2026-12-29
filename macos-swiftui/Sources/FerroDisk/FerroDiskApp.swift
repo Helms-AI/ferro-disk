@@ -116,11 +116,12 @@ struct FerroRootShell: View {
                     .padding(.trailing, 14)
                 }
 
-                // 4 Sculpted Workspace Pillars (Centered Independently of Leading Scan Indicator)
+                // 5 Sculpted Workspace Pillars (Centered Independently of Leading Scan Indicator)
                 HStack(spacing: 2) {
                     pillarButton("Storage", "storage", defaultScreen: "storage_cleanup")
                     pillarButton("Files", "files", defaultScreen: "files_large")
                     pillarButton("System", "system", defaultScreen: "system_processes")
+                    pillarButton("Sentinel", "sentinel", defaultScreen: "sentinel_overview")
                     pillarButton("Activity", "activity", defaultScreen: "activity_history")
                 }
                 .padding(3)
@@ -139,21 +140,34 @@ struct FerroRootShell: View {
                     ForEach(subTabs, id: \.screen) { tab in
                         let active = model.activeScreen == tab.screen
                         Button { model.navigate(tab.screen) } label: {
-                            Text(tab.label)
-                                .font(theme.bodyFont(12.5, weight: active ? .semibold : .regular))
-                                .foregroundStyle(active ? theme.textPrimary : theme.textSecondary)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 5)
-                                .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(active ? theme.elevated : Color.clear))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: theme.radiusSm)
-                                        .strokeBorder(active && theme.isHighContrast ? theme.accent : Color.clear, lineWidth: 1.5)
-                                )
-                                .overlay(alignment: .bottom) {
-                                    if active && !theme.isHighContrast {
-                                        Rectangle().fill(theme.accent).frame(height: 2).padding(.horizontal, 6)
-                                    }
+                            HStack(spacing: 5) {
+                                Text(tab.label)
+                                    .font(theme.bodyFont(12.5, weight: active ? .semibold : .regular))
+                                    .foregroundStyle(active ? theme.textPrimary : theme.textSecondary)
+                                if tab.screen == "sentinel_proposals", model.sentinelPendingProposalCount > 0 {
+                                    Text("\(model.sentinelPendingProposalCount)")
+                                        .font(theme.monoFont(10, weight: .semibold))
+                                        .foregroundStyle(theme.accent)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
+                                                .fill(theme.accent.opacity(theme.isHighContrast ? 0.25 : 0.14))
+                                        )
                                 }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 5)
+                            .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(active ? theme.elevated : Color.clear))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: theme.radiusSm)
+                                    .strokeBorder(active && theme.isHighContrast ? theme.accent : Color.clear, lineWidth: 1.5)
+                            )
+                            .overlay(alignment: .bottom) {
+                                if active && !theme.isHighContrast {
+                                    Rectangle().fill(theme.accent).frame(height: 2).padding(.horizontal, 6)
+                                }
+                            }
                         }
                         .buttonStyle(.plain)
                     }
@@ -179,6 +193,8 @@ struct FerroRootShell: View {
                 case "system_apps": AppVaultScreen(model: model)
                 case "system_startup": BootTimelineScreen(model: model)
                 case "system_health": HealthMatrixScreen(model: model)
+                case "sentinel_overview", "sentinel_profiles", "sentinel_proposals", "sentinel_activity":
+                    SentinelPillarStageScreen(model: model)
                 case "activity_history": AuditTimelineScreen(model: model)
                 default: StorageForgeScreen(model: model)
                 }
@@ -237,6 +253,7 @@ struct FerroRootShell: View {
         case "storage": return [("Deep Cleanup", "storage_cleanup"), ("Disk Sunburst", "storage_sunburst")]
         case "files": return [("Large Files", "files_large"), ("Duplicates", "files_duplicates")]
         case "system": return [("Processes", "system_processes"), ("Apps", "system_apps"), ("Startup", "system_startup"), ("Health", "system_health")]
+        case "sentinel": return [("Overview", "sentinel_overview"), ("Profiles", "sentinel_profiles"), ("Proposals", "sentinel_proposals"), ("Activity", "sentinel_activity")]
         default: return nil
         }
     }

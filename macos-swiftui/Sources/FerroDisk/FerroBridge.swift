@@ -2,6 +2,7 @@ import AppKit
 import Darwin
 import FerroDiskAcp
 import FerroDiskScanner
+import FerroDiskSentinel
 import Foundation
 import Observation
 import os
@@ -406,6 +407,32 @@ final class FerroAppModel {
     let mcpPlaybookCount: Int = 5
     var mcpSyncReport: HarnessMcpSyncReport? = nil
     var isSyncingMcpHarnesses: Bool = false
+
+    // FerroDisk Sentinel ("Disk Protector") State
+    var sentinelConfig: SentinelConfig = .default
+    var sentinelServiceStatus: SentinelServiceRegistrationStatus = .notRegistered
+    var sentinelDaemonStatus: SentinelDaemonStatus? = nil
+    var sentinelProfiles: [SentinelJobProfile] = []
+    var sentinelRejectedFiles: [SentinelRejectedProfileFile] = []
+    var sentinelProposals: [SentinelLearnedProposal] = []
+    var sentinelEvents: [SentinelEventRecord] = []
+    var sentinelAnomalies: [SentinelVelocityAnomaly] = []
+    var sentinelHeadroom: SentinelHeadroomStatus? = nil
+    var sentinelLastSimulation: SentinelSimulationSummary? = nil
+    var isSentinelSimulating: Bool = false
+    var isSentinelRefreshing: Bool = false
+    var isSentinelScanningProposals: Bool = false
+    var sentinelRefreshTask: Task<Void, Never>? = nil
+    var sentinelSimulationTask: Task<Void, Never>? = nil
+    var sentinelProposalScanTask: Task<Void, Never>? = nil
+    let sentinelProfileStore = SentinelProfileStore()
+    let sentinelObserver = SentinelObserver()
+    let sentinelIpcClient = SentinelIpcClient()
+    let sentinelLearningEngine = SentinelLearningEngine()
+
+    var sentinelPendingProposalCount: Int {
+        sentinelProposals.filter { $0.state == .pendingApproval }.count
+    }
     private static let mcpAutoInstallVersionKey = "ferro.mcpAutoInstallVersion"
     private static let currentMcpSchemaVersion = "0.4.0"
 
@@ -502,6 +529,8 @@ final class FerroAppModel {
             || isScanningStartup
             || isCheckingHealth
             || isScanningDevFootprints
+            || isSentinelSimulating
+            || isSentinelScanningProposals
     }
 
     var activeScanSummary: String {
@@ -510,6 +539,8 @@ final class FerroAppModel {
         if isAnalyzingSunburst { return "Analyzing Disk" }
         if isScanningStrata || isScanningStrataTargets { return "Scanning Caches" }
         if isScanningDevFootprints { return "Scanning Dev Footprints" }
+        if isSentinelSimulating { return "Simulating Sentinel" }
+        if isSentinelScanningProposals { return "Detecting Patterns" }
         if isScanningApps { return "Indexing Apps" }
         if isCheckingHealth { return "Checking Health" }
         if isScanningStartup { return "Scanning Startup" }
@@ -545,6 +576,10 @@ final class FerroAppModel {
             return isScanningStartup ? ScreenProgressState(isActive: true, fraction: nil) : .idle
         case "system_health":
             return isCheckingHealth ? ScreenProgressState(isActive: true, fraction: nil) : .idle
+        case "sentinel_overview", "sentinel_profiles", "sentinel_proposals", "sentinel_activity":
+            return (isSentinelSimulating || isSentinelRefreshing || isSentinelScanningProposals)
+                ? ScreenProgressState(isActive: true, fraction: nil)
+                : .idle
         case "activity_history":
             return isRefreshingHistory ? ScreenProgressState(isActive: true, fraction: nil) : .idle
         case "ai_core":
@@ -856,6 +891,9 @@ final class FerroAppModel {
         healthTask?.cancel()
         devFootprintTask?.cancel()
         historyTask?.cancel()
+        sentinelRefreshTask?.cancel()
+        sentinelSimulationTask?.cancel()
+        sentinelProposalScanTask?.cancel()
         lastDryRunTask?.cancel()
         telemetryLoopTask?.cancel()
         processLoopTask?.cancel()
@@ -1332,6 +1370,10 @@ final class FerroAppModel {
         case "system_health":
             if !isCheckingHealth && (healthTiles.isEmpty || refreshPolicy.shouldAutoRefresh(screenId: screen, cooldownSeconds: 20)) {
                 runHealthCheck()
+            }
+        case "sentinel_overview", "sentinel_profiles", "sentinel_proposals", "sentinel_activity":
+            if !isSentinelRefreshing && (sentinelProfiles.isEmpty || refreshPolicy.shouldAutoRefresh(screenId: "sentinel", cooldownSeconds: 10)) {
+                refreshSentinelState()
             }
         case "activity_history":
             refreshHistory()
@@ -3584,7 +3626,7 @@ final class FerroAppModel {
         }
     }
 
-    private func sendCommand(_ dict: [String: String]) {
+    func sendCommand(_ dict: [String: String]) {
         guard let handle = stdinPipe?.fileHandleForWriting,
               var data = try? JSONSerialization.data(withJSONObject: dict) else { return }
         data.append(0x0A)
@@ -4438,6 +4480,7 @@ final class FerroAppModel {
         case "storage_cleanup", "storage_sunburst": return "storage"
         case "files_large", "files_duplicates": return "files"
         case "system_processes", "system_apps", "system_startup", "system_health": return "system"
+        case "sentinel_overview", "sentinel_profiles", "sentinel_proposals", "sentinel_activity": return "sentinel"
         case "activity_history": return "activity"
         case "ai_core": return "ai"
         default: return "settings"
