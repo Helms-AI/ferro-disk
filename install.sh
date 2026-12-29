@@ -67,6 +67,20 @@ if [[ -d "$ROOT_DIR/sentinel-profiles" ]]; then
   rm -rf "$APP_BUNDLE/Contents/Resources/sentinel-profiles"
   cp -R "$ROOT_DIR/sentinel-profiles" "$APP_BUNDLE/Contents/Resources/sentinel-profiles"
 fi
+ICON_PNG="$PKG_DIR/Sources/FerroDisk/Resources/ferro-icon-512.png"
+if [[ -f "$ICON_PNG" && ! -f "$APP_BUNDLE/Contents/Resources/AppIcon.icns" ]] && command -v sips >/dev/null && command -v iconutil >/dev/null; then
+  ICONSET_DIR="$(mktemp -d)/AppIcon.iconset"
+  mkdir -p "$ICONSET_DIR"
+  for sz in 16 32 128 256 512; do
+    sips -z "$sz" "$sz" "$ICON_PNG" --out "$ICONSET_DIR/icon_${sz}x${sz}.png" >/dev/null
+    sz2=$((sz * 2))
+    if [[ "$sz2" -le 512 ]]; then
+      sips -z "$sz2" "$sz2" "$ICON_PNG" --out "$ICONSET_DIR/icon_${sz}x${sz}@2x.png" >/dev/null
+    fi
+  done
+  iconutil -c icns "$ICONSET_DIR" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+  rm -rf "$(dirname "$ICONSET_DIR")"
+fi
 chmod +x "$APP_BUNDLE/Contents/MacOS/FerroDisk" "$APP_BUNDLE/Contents/Resources/ferrodisk-mcp" "$APP_BUNDLE/Contents/Resources/ferrodisk-sentinel"
 
 echo "Signing $APP_BUNDLE (identity: $SIGN_IDENTITY)..."
