@@ -10,6 +10,7 @@
         "<FERRO_UI_ROOT>/src/ui/audit.ferro",
         "<FERRO_UI_ROOT>/src/ui/extensions.ferro",
         "<FERRO_UI_ROOT>/src/ui/mvu.ferro",
+        "<FERRO_UI_ROOT>/src/ui/i18n.ferro",
         "<FERRO_UI_ROOT>/src/ui/renderers.ferro"
       ],
       "link_flags": []
