@@ -473,6 +473,7 @@ private func loadKeepSuppressedPaths() async -> [String] {
 
 // MARK: - Tool Dispatcher
 
+@MainActor
 private func handleToolCall(name: String, args: McpToolArgs) async -> [String: Any] {
     switch name {
     case "ferro_get_dossier":
@@ -1196,6 +1197,7 @@ private func runCliSubcommandIfRequested() -> Bool {
 }
 
 @main
+@MainActor
 struct FerroDiskMcpMain {
     static func main() async {
         if runCliSubcommandIfRequested() { return }

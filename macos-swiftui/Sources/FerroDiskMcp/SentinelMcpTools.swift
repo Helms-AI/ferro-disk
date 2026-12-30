@@ -161,6 +161,7 @@ enum SentinelMcpTools {
         ]
     }
 
+    @MainActor
     static func handle(name: String, args: SentinelMcpArgs) async -> (payload: [String: Any], isError: Bool) {
         let home = resolvedSentinelHome()
         let store = SentinelProfileStore(homeDirectory: home)
@@ -367,6 +368,7 @@ enum SentinelMcpTools {
 
     // MARK: - Sub-Handlers
 
+    @MainActor
     private static func handleProfiles(
         args: SentinelMcpArgs,
         store: SentinelProfileStore,
@@ -472,6 +474,7 @@ enum SentinelMcpTools {
         }
     }
 
+    @MainActor
     private static func handleProposals(
         args: SentinelMcpArgs,
         learning: SentinelLearningEngine,
@@ -556,6 +559,7 @@ enum SentinelMcpTools {
         }
     }
 
+    @MainActor
     private static func handleService(
         args: SentinelMcpArgs,
         store: SentinelProfileStore,

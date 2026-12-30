@@ -1,0 +1,24 @@
+name: ferro
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  ferro:
+    uses: Helms-AI/ferro-workflows/.github/workflows/ferro-ci-plugin.yml@v1.0.3
+    with:
+      ferro-version: "0.2.0"
+      plugin-path: plugin
+      marketplace: Helms-AI/ferro-marketplace
+      install-ferro: true
+      run-ferro-tests: false
+      prebuild: "test -d ../ferro-ui || git clone --depth 1 https://github.com/Helms-AI/ferro-ui.git ../ferro-ui && mkdir -p .build && ferro build --plugger plugger.lock --target macos-arm64 src/main.ferro -o .build/ferro-mangodisk-core && swift test --package-path macos-swiftui"
+    secrets: inherit

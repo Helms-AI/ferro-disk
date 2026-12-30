@@ -1,0 +1,18 @@
+{
+  "build": "swift build -c release --package-path ../macos-swiftui --product ferrodisk-mcp && cp ../macos-swiftui/.build/release/ferrodisk-mcp ./runtime/ferrodisk-mcp-macos-arm64 && chmod +x ./runtime/ferrodisk-mcp ./runtime/ferrodisk-mcp-macos-arm64 && codesign --force --sign - ./runtime/ferrodisk-mcp-macos-arm64",
+  "test": "./runtime/ferrodisk-mcp --help >/dev/null",
+  "output": [
+    ".claude-plugin",
+    ".codex-plugin",
+    ".antigravity-plugin",
+    ".cursor-plugin",
+    "plugin.json",
+    ".mcp.json",
+    "mcp.json",
+    "mcp_config.json",
+    "runtime/ferrodisk-mcp",
+    "runtime/ferrodisk-mcp-macos-arm64",
+    "skills",
+    "README.md"
+  ]
+}
