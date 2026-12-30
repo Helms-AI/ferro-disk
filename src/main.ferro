@@ -1,4 +1,4 @@
-// Ferro — Pure-Ferro 11-Screen MVU Engine & SwiftUI IR Bridge for MangoDisk.
+// Ferro — Pure-Ferro 15-Screen MVU Engine & SwiftUI IR Bridge for FerroDisk.
 // Zero WebView, zero Node, zero vtables: emits audited @ferro/renderer@1 swiftui-ir over stdio NDJSON.
 namespace ferrodisk;
 
@@ -17,6 +17,8 @@ pub struct AppState {
     pub sunburst_active: bool,
     pub dup_stopped: bool,
     pub startup_running: bool,
+    pub sentinel_enabled: bool,
+    pub sentinel_mode: str,
 }
 
 pub fn AppState.initial() -> AppState {
@@ -35,6 +37,8 @@ pub fn AppState.initial() -> AppState {
         sunburst_active: false,
         dup_stopped: false,
         startup_running: true,
+        sentinel_enabled: false,
+        sentinel_mode: "observe_only",
     }
 }
 
@@ -54,6 +58,7 @@ priv fn pillar_for_screen(screen: str) -> str {
     if screen == "storage_cleanup" || screen == "storage_sunburst" { return "storage" }
     if screen == "files_large" || screen == "files_duplicates" { return "files" }
     if screen == "system_processes" || screen == "system_apps" || screen == "system_startup" || screen == "system_health" { return "system" }
+    if screen == "sentinel_overview" || screen == "sentinel_profiles" || screen == "sentinel_proposals" || screen == "sentinel_activity" { return "sentinel" }
     if screen == "activity_history" { return "activity" }
     if screen == "ai_core" { return "ai" }
     "settings"
@@ -69,6 +74,10 @@ priv fn title_for_screen(screen: str) -> str {
     if screen == "system_apps" { return "FerroDisk · App Vault" }
     if screen == "system_startup" { return "FerroDisk · Boot Timeline" }
     if screen == "system_health" { return "FerroDisk · System Health" }
+    if screen == "sentinel_overview" { return "FerroDisk · Sentinel Overview" }
+    if screen == "sentinel_profiles" { return "FerroDisk · Sentinel Profiles" }
+    if screen == "sentinel_proposals" { return "FerroDisk · Sentinel Proposals" }
+    if screen == "sentinel_activity" { return "FerroDisk · Sentinel Activity" }
     if screen == "activity_history" { return "FerroDisk · Audit Timeline" }
     "FerroDisk · Settings"
 }
@@ -234,6 +243,28 @@ priv fn build_screen_shell(mut st: AppState, mut shell: AppShellTemplate) {
     } else if st.screen == "system_health" {
         push_custom(mut shell.split.center, "health_matrix", "screen_system_health", "center", "{}", "System Health")
         push_progress(mut shell.split.center, "pr_health_score", "System Health", 100u32, 100u32, true, "Diagnostics")
+    } else if st.screen == "sentinel_overview" || st.screen == "sentinel_profiles" || st.screen == "sentinel_proposals" || st.screen == "sentinel_activity" {
+        let sp: str = "{\"enabled\":"
+        sp.push(if st.sentinel_enabled { "true" } else { "false" })
+        sp.push(",\"mode\":\"")
+        sp.push(st.sentinel_mode)
+        sp.push("\",\"tab\":\"")
+        sp.push(st.screen)
+        sp.push("\"}")
+        push_custom(mut shell.split.center, st.screen, st.screen, "center", sp, "Sentinel")
+        let sm_opts: Vec<PickerOption> = Vec.new()
+        push_opt(mut sm_opts, "observe_only", "Observe & Alert")
+        push_opt(mut sm_opts, "auto_trash", "Auto-Trash Safe")
+        push_opt(mut sm_opts, "guarded_reclaim", "Guarded Reclaim")
+        push_picker(mut shell.split.center, "pk_sentinel_mode", "Protection Mode", st.sentinel_mode, "sentinel_mode", true, sm_opts)
+        let sim_btn: UiNode = UiNode.Button(UiButton {
+            id: "btn_sentinel_simulate",
+            label: "Simulate (Dry-Run)",
+            tone: ButtonTone.Primary,
+            action_id: "sentinel_simulate",
+            disabled: false,
+        })
+        ui_push_node(mut shell.split.center, mut sim_btn)
     } else if st.screen == "activity_history" {
         push_custom(mut shell.split.center, "audit_timeline", "screen_activity_history", "center", "{}", "Audit Timeline")
     } else if st.screen == "ai_core" {
@@ -334,12 +365,14 @@ priv fn handle_cmd(mut st: AppState, line: str) -> bool {
         else if tid == "ai_mutations" { st.ai_mutations_on = !st.ai_mutations_on }
         else if tid == "proc_tree_view" { st.proc_tree_view = !st.proc_tree_view }
         else if tid == "startup_running" { st.startup_running = !st.startup_running }
+        else if tid == "sentinel_enabled" { st.sentinel_enabled = !st.sentinel_enabled }
     } else if op == "select" {
         let sid: str = extract_json_str(line, "id")
         let sval: str = extract_json_str(line, "value")
         if sid == "pk_dup_rule" && sval.len() > 0u64 { st.dup_rule = sval }
         else if sid == "pk_large_cat" && sval.len() > 0u64 { st.large_cat = sval }
         else if sid == "pk_ai_mode" && sval.len() > 0u64 { st.ai_mutations_on = (sval == "propose") }
+        else if sid == "pk_sentinel_mode" && sval.len() > 0u64 { st.sentinel_mode = sval }
         else if sid == "pk_theme" && sval.len() > 0u64 { st.theme_id = sval }
     } else if op == "action" {
         let aid: str = extract_json_str(line, "id")

@@ -4040,19 +4040,30 @@ actor LiveSystemEngine {
         _ = malloc_zone_pressure_relief(nil, 0)
     }
 
-    // MARK: - Declarative mangodisk-core TOML Rule Catalog Loader (Read-Only, Zero Duplication)
+    // MARK: - Declarative TOML Rule Catalog Loader (Read-Only, Zero Duplication)
 
     private static func resolveRulesDirectory(explicitRoot: String?) -> String? {
         let fm = FileManager.default
         if let explicitRoot, !explicitRoot.isEmpty, fm.fileExists(atPath: explicitRoot) {
             return explicitRoot
         }
-        if let envDir = ProcessInfo.processInfo.environment["MANGODISK_RULES_DIR"],
-           !envDir.isEmpty, fm.fileExists(atPath: envDir) {
-            return envDir
+        for envKey in ["FERRODISK_RULES_DIR", "MANGODISK_RULES_DIR"] {
+            if let envDir = ProcessInfo.processInfo.environment[envKey],
+               !envDir.isEmpty, fm.fileExists(atPath: envDir) {
+                return envDir
+            }
+        }
+        if let resourceURL = Bundle.main.resourceURL {
+            let bundled = resourceURL.appendingPathComponent("rules/filesystem/macos").path
+            if fm.fileExists(atPath: bundled) {
+                return bundled
+            }
         }
 
-        let relativeSuffix = "src-tauri/crates/mangodisk-core/rules/filesystem/macos"
+        let relativeSuffixes = [
+            "rules/filesystem/macos",
+            "src-tauri/crates/mangodisk-core/rules/filesystem/macos",
+        ]
         var searchSeeds: [URL] = [
             URL(fileURLWithPath: fm.currentDirectoryPath),
         ]
@@ -4064,16 +4075,18 @@ actor LiveSystemEngine {
         }
 
         var checked = Set<String>()
-        for seed in searchSeeds {
-            var cur = seed.standardizedFileURL
-            for _ in 0..<8 {
-                let candidate = cur.appendingPathComponent(relativeSuffix).path
-                if checked.insert(candidate).inserted, fm.fileExists(atPath: candidate) {
-                    return candidate
+        for relativeSuffix in relativeSuffixes {
+            for seed in searchSeeds {
+                var cur = seed.standardizedFileURL
+                for _ in 0..<8 {
+                    let candidate = cur.appendingPathComponent(relativeSuffix).path
+                    if checked.insert(candidate).inserted, fm.fileExists(atPath: candidate) {
+                        return candidate
+                    }
+                    let parent = cur.deletingLastPathComponent()
+                    if parent.path == cur.path { break }
+                    cur = parent
                 }
-                let parent = cur.deletingLastPathComponent()
-                if parent.path == cur.path { break }
-                cur = parent
             }
         }
         return nil

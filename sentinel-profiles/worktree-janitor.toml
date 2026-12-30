@@ -1,0 +1,65 @@
+schema_version = 1
+id = "worktree-janitor"
+name = "Git Worktree Janitor"
+description = "Watches ~/.worktrees and Antigravity worktrees with strict clean, merged, unpushed, and open-FD safety gates."
+category = "worktrees"
+enabled = true
+priority = 25
+mode = "observe_only"
+origin = "bundled"
+
+[[triggers]]
+kind = "path_watch"
+path_glob = "~/.worktrees/**"
+min_growth_mb = 512
+window_hours = 24
+
+[[triggers]]
+kind = "path_watch"
+path_glob = "~/.gemini/antigravity/worktrees/**"
+min_growth_mb = 512
+window_hours = 24
+
+[guards]
+min_age_hours = 48
+require_git_clean_merged = true
+require_no_open_handles = true
+require_on_ac_power = false
+exclude_globs = []
+
+[action]
+kind = "prune_git_worktrees"
+adapter = ""
+
+[budget]
+max_bytes_per_run = 21474836480
+max_files_per_run = 50000
+cooldown_minutes = 360
+
+[[config_ui]]
+key_path = "mode"
+label = "Operating Mode"
+control = "segmented"
+options = ["observe_only", "auto_trash", "guarded_reclaim"]
+help_text = "Dirty, unmerged, unpushed, or primary-branch worktrees are always blocked."
+
+[[config_ui]]
+key_path = "guards.require_git_clean_merged"
+label = "Require Clean & Merged Git State"
+control = "toggle"
+help_text = "Block any worktree with uncommitted changes or unpushed commits."
+
+[[config_ui]]
+key_path = "guards.require_no_open_handles"
+label = "Require No Open Handles / Processes"
+control = "toggle"
+help_text = "Block worktrees held open by shells, editors, workerd, or tail."
+
+[[config_ui]]
+key_path = "guards.min_age_hours"
+label = "Minimum Worktree Age (Hours)"
+control = "stepper"
+min_value = 0
+max_value = 720
+step = 24
+help_text = "Leave freshly created worktrees untouched."

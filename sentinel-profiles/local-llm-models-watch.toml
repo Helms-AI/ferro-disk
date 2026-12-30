@@ -1,0 +1,74 @@
+schema_version = 1
+id = "local-llm-models-watch"
+name = "Local LLM Models Watch"
+description = "Opt-in heavyweight template tracking Magnitude, Strata, Ollama, and LM Studio local model hubs by age and headroom."
+category = "models"
+enabled = false
+priority = 50
+mode = "observe_only"
+origin = "bundled"
+
+[[triggers]]
+kind = "index_delta"
+path_glob = "~/.magnitude/models/hub/**"
+min_growth_mb = 5120
+window_hours = 24
+
+[[triggers]]
+kind = "path_watch"
+path_glob = "~/.local/share/strata/**"
+min_growth_mb = 5120
+window_hours = 24
+
+[[triggers]]
+kind = "path_watch"
+path_glob = "~/.{ollama,lmstudio}/models/**"
+min_growth_mb = 4096
+window_hours = 24
+
+[guards]
+min_age_hours = 336
+require_git_clean_merged = false
+require_no_open_handles = true
+require_on_ac_power = false
+exclude_globs = []
+
+[action]
+kind = "notify_only"
+adapter = ""
+
+[budget]
+max_bytes_per_run = 53687091200
+max_files_per_run = 10000
+cooldown_minutes = 1440
+
+[[config_ui]]
+key_path = "mode"
+label = "Operating Mode"
+control = "segmented"
+options = ["observe_only", "auto_trash", "guarded_reclaim"]
+help_text = "Model weights are large redownloadable assets; defaults to Observe & Alert."
+
+[[config_ui]]
+key_path = "triggers[0].min_growth_mb"
+label = "Model Hub Growth Alert"
+control = "byte_size_input"
+min_value = 1024
+max_value = 524288
+step = 1024
+help_text = "Alert when local model hubs grow past this threshold."
+
+[[config_ui]]
+key_path = "guards.min_age_hours"
+label = "Unused Model Age (Hours)"
+control = "stepper"
+min_value = 24
+max_value = 4320
+step = 24
+help_text = "Only flag model directories untouched for at least this duration."
+
+[[config_ui]]
+key_path = "guards.exclude_globs"
+label = "Pinned Models (Exclude)"
+control = "chip_list"
+help_text = "Pin favorite models so Sentinel never flags them."

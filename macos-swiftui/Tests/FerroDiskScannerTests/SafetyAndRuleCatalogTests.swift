@@ -343,18 +343,27 @@ final class SafetyAndRuleCatalogTests: XCTestCase {
     }
 
     func testRealMangoDiskCoreMacOsRuleCatalogParsesAllRulesIntoStrata() throws {
-        // Resolve <repo>/src-tauri/crates/mangodisk-core/rules/filesystem/macos relative to this test file.
+        // Resolve <ferro-disk>/rules/filesystem/macos first (4 parent hops from #filePath),
+        // with legacy fallback to monorepo src-tauri/crates/mangodisk-core/rules/filesystem/macos.
         let testFileURL = URL(fileURLWithPath: #filePath)
-        let repoRoot = testFileURL
+        let ferroDiskRoot = testFileURL
             .deletingLastPathComponent() // FerroDiskScannerTests
             .deletingLastPathComponent() // Tests
             .deletingLastPathComponent() // macos-swiftui
-            .deletingLastPathComponent() // ferro-app
-            .deletingLastPathComponent() // MangoDisk repo root
-        let rulesRoot = repoRoot.appendingPathComponent("src-tauri/crates/mangodisk-core/rules/filesystem/macos")
+            .deletingLastPathComponent() // ferro-disk root
+        let standaloneRulesRoot = ferroDiskRoot.appendingPathComponent("rules/filesystem/macos")
+        let legacyRulesRoot = ferroDiskRoot
+            .deletingLastPathComponent()
+            .appendingPathComponent("src-tauri/crates/mangodisk-core/rules/filesystem/macos")
 
-        guard FileManager.default.fileExists(atPath: rulesRoot.path) else {
-            throw XCTSkip("mangodisk-core rules directory not found at \(rulesRoot.path)")
+        let rulesRoot: URL
+        if FileManager.default.fileExists(atPath: standaloneRulesRoot.path) {
+            rulesRoot = standaloneRulesRoot
+        } else if FileManager.default.fileExists(atPath: legacyRulesRoot.path) {
+            rulesRoot = legacyRulesRoot
+        } else {
+            XCTFail("Bundled macOS rules directory not found at \(standaloneRulesRoot.path)")
+            return
         }
 
         let fm = FileManager.default

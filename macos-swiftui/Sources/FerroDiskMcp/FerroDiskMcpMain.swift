@@ -5,7 +5,7 @@ import FerroDiskScanner
 import Foundation
 import os
 
-// MARK: - FerroDisk MCP Server v0.4.0 (15 Tools + 5 Playbooks + Universal Harness Installer)
+// MARK: - FerroDisk MCP Server v0.4.0 (21 Tools + 5 Playbooks + Universal Harness Installer)
 
 private let mcpServerVersion = "0.4.0"
 
@@ -70,7 +70,7 @@ private func expandUserPath(_ raw: String?) -> String {
     return URL(fileURLWithPath: raw).standardizedFileURL.path
 }
 
-// MARK: - Tool Definitions (11 Read-Only + 1 Plan + 3 Guarded Action Tools = 15)
+// MARK: - Tool Definitions (11 Read-Only + 1 Plan + 3 Guarded Actions + 6 Sentinel = 21)
 
 private func toolDefinitions() -> [[String: Any]] {
     let readOnlyHints: [String: Any] = [
@@ -301,7 +301,7 @@ private func toolDefinitions() -> [[String: Any]] {
             ],
             "annotations": nonDestructiveActionHints,
         ],
-    ]
+    ] + SentinelMcpTools.toolDefinitions()
 }
 
 // MARK: - Subprocess & Hashing Helpers
@@ -473,6 +473,7 @@ private func loadKeepSuppressedPaths() async -> [String] {
 
 // MARK: - Tool Dispatcher
 
+@MainActor
 private func handleToolCall(name: String, args: McpToolArgs) async -> [String: Any] {
     switch name {
     case "ferro_get_dossier":
@@ -1163,7 +1164,7 @@ private func runCliSubcommandIfRequested() -> Bool {
         if asJson {
             printJson(report)
         } else {
-            print("ferrodisk-mcp v\(mcpServerVersion) (15 tools, 5 playbooks)")
+            print("ferrodisk-mcp v\(mcpServerVersion) (21 tools, 5 playbooks)")
             print("Binary: \(report.installedBinaryPath)")
             print("Registered: \(report.registeredCount)/\(report.detectedCount) detected harnesses")
             for r in report.results where r.detected || r.registered {
@@ -1179,7 +1180,7 @@ private func runCliSubcommandIfRequested() -> Bool {
 
     case "--help", "-h", "help":
         print("""
-        ferrodisk-mcp v\(mcpServerVersion) — Universal macOS Disk & Cleanup MCP Server (15 tools, 5 playbooks)
+        ferrodisk-mcp v\(mcpServerVersion) — Universal macOS Disk & Cleanup MCP Server (21 tools, 5 playbooks)
 
         Usage:
           ferrodisk-mcp [serve]                            Run MCP JSON-RPC 2.0 server over stdio
@@ -1196,6 +1197,7 @@ private func runCliSubcommandIfRequested() -> Bool {
 }
 
 @main
+@MainActor
 struct FerroDiskMcpMain {
     static func main() async {
         if runCliSubcommandIfRequested() { return }
@@ -1245,8 +1247,16 @@ struct FerroDiskMcpMain {
                     respondError(id: rpcId, code: -32602, message: "Missing tool name")
                     continue
                 }
-                let args = McpToolArgs(from: (params["arguments"] as? [String: Any]) ?? [:])
-                let toolResult = await handleToolCall(name: toolName, args: args)
+                let rawArgsDict = (params["arguments"] as? [String: Any]) ?? [:]
+                let toolResult: [String: Any]
+                if SentinelMcpTools.toolNames.contains(toolName) {
+                    let sArgs = SentinelMcpArgs(from: rawArgsDict)
+                    let (payload, isErr) = await SentinelMcpTools.handle(name: toolName, args: sArgs)
+                    toolResult = toolTextResult(jsonObject: payload, isError: isErr)
+                } else {
+                    let args = McpToolArgs(from: rawArgsDict)
+                    toolResult = await handleToolCall(name: toolName, args: args)
+                }
                 respondResult(id: rpcId, result: toolResult)
 
             case "prompts/list":

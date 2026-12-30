@@ -6,3 +6,4 @@ dist/
 *.app/
 *.zip
 .DS_Store
+plugin/runtime/ferrodisk-mcp-macos-arm64
