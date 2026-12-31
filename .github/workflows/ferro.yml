@@ -20,5 +20,5 @@ jobs:
       marketplace: Helms-AI/ferro-marketplace
       install-ferro: true
       run-ferro-tests: false
-      prebuild: "test -d ../ferro-ui || git clone --depth 1 https://github.com/Helms-AI/ferro-ui.git ../ferro-ui && mkdir -p .build && ${FERRO_BIN:-/tmp/ferro} build --plugger plugger.lock --target macos-arm64 src/main.ferro -o .build/ferro-mangodisk-core && swift test --package-path macos-swiftui"
+      prebuild: "test -d ../ferro-ui || git clone --depth 1 --branch v0.4.0 https://github.com/Helms-AI/ferro-ui.git ../ferro-ui && mkdir -p .build && ${FERRO_BIN:-/tmp/ferro} build --plugger plugger.lock --target macos-arm64 src/main.ferro -o .build/ferro-mangodisk-core && swift test --package-path macos-swiftui"
     secrets: inherit
