@@ -3,6 +3,27 @@ import CoreServices
 import Foundation
 import XCTest
 
+private final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: CFAbsoluteTime
+
+    init(_ start: CFAbsoluteTime) {
+        self.current = start
+    }
+
+    var now: CFAbsoluteTime {
+        lock.withLock { current }
+    }
+
+    func advance(by seconds: TimeInterval) {
+        lock.withLock { current += seconds }
+    }
+
+    func set(_ timestamp: CFAbsoluteTime) {
+        lock.withLock { current = timestamp }
+    }
+}
+
 private final class AtomicCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var value: Int = 0
@@ -674,5 +695,442 @@ final class FSEventsReconcilerTests: XCTestCase {
         XCTAssertEqual(deliveredCount.current, 400)
         XCTAssertEqual(metrics.peakConcurrentDrainTasks, 1)
         XCTAssertLessThan(metrics.launchedDrainTaskCount, 50)
+    }
+
+    // MARK: - HotDirectoryThrottle & Per-Directory Cooldown Tests
+
+    func testHotDirectoryThrottlePolicyTiersSubtreeMatchingAndBoundedEviction() {
+        let policy = HotDirectoryThrottle.Policy.default
+        XCTAssertEqual(policy.cooldownSeconds(forDuration: 0.005), 0.0)
+        XCTAssertEqual(policy.cooldownSeconds(forDuration: 0.0249), 0.0)
+        XCTAssertEqual(policy.cooldownSeconds(forDuration: 0.025), 15.0)
+        XCTAssertEqual(policy.cooldownSeconds(forDuration: 0.090), 15.0)
+        XCTAssertEqual(policy.cooldownSeconds(forDuration: 0.100), 60.0)
+        XCTAssertEqual(policy.cooldownSeconds(forDuration: 0.200), 60.0)
+        XCTAssertEqual(policy.cooldownSeconds(forDuration: 1.500), 225.0)
+        XCTAssertEqual(policy.cooldownSeconds(forDuration: 3.000), 300.0)
+
+        var throttle = HotDirectoryThrottle(
+            policy: HotDirectoryThrottle.Policy(maxTrackedDirectories: 3)
+        )
+        let t0: CFAbsoluteTime = 1_000.0
+
+        // Fast dir gets 0 cooldown.
+        XCTAssertEqual(throttle.record(duration: 0.010, forPath: "/tmp/fast", now: t0), 0.0)
+        XCTAssertNil(throttle.nextEligibleAt(forPath: "/tmp/fast", now: t0))
+
+        // Heavy flat dir cools only exact path, NOT child directories.
+        XCTAssertEqual(throttle.record(duration: 0.200, forPath: "/tmp/hot-flat", now: t0), 60.0)
+        XCTAssertEqual(throttle.nextEligibleAt(forPath: "/tmp/hot-flat", now: t0 + 1.0), t0 + 60.0)
+        XCTAssertNil(throttle.nextEligibleAt(forPath: "/tmp/hot-flat/child", now: t0 + 1.0))
+        XCTAssertNil(throttle.nextEligibleAt(forPath: "/tmp/hot-flat", now: t0 + 60.0))
+
+        // Rolled-up subtree cools both leaf and descendants, NOT siblings.
+        XCTAssertEqual(
+            throttle.record(duration: 1.500, forPath: "/repo/node_modules", isSubtree: true, now: t0),
+            225.0
+        )
+        XCTAssertEqual(
+            throttle.nextEligibleAt(forPath: "/repo/node_modules/pkg/dist", now: t0 + 5.0),
+            t0 + 225.0
+        )
+        XCTAssertNil(throttle.nextEligibleAt(forPath: "/repo/src", now: t0 + 5.0))
+
+        // Bounded eviction at maxTrackedDirectories == 3 evicts soonest-expiring entry first.
+        _ = throttle.record(duration: 0.050, forPath: "/tmp/med-a", now: t0) // 15s (soonest)
+        _ = throttle.record(duration: 0.500, forPath: "/tmp/heavy-b", now: t0) // 75s
+        XCTAssertLessThanOrEqual(throttle.trackedCount, 3)
+        XCTAssertNil(throttle.nextEligibleAt(forPath: "/tmp/med-a", now: t0 + 1.0), "Soonest-expiring entry must be evicted first")
+        XCTAssertNotNil(throttle.nextEligibleAt(forPath: "/repo/node_modules", now: t0 + 1.0), "Longest-cooled hot entry must be retained")
+    }
+
+    func testFastDirectoryReconcilesImmediatelyWithZeroCooldown() async throws {
+        let root = try makeTempDir("ferro-cooldown-fast")
+        let snapDir = try makeTempDir("ferro-cooldown-fast-snap")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: snapDir)
+        }
+
+        let dirFast = root.appendingPathComponent("fast", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirFast, withIntermediateDirectories: true)
+        let canonicalRoot = VolumeDiskIndex.canonicalizePath(root.path)
+        let canonicalFast = VolumeDiskIndex.canonicalizePath(dirFast.path)
+
+        let clock = TestClock(10_000.0)
+        let recordedPlans = RecordedPlans()
+
+        let coord = DiskIndexCoordinator(
+            baseDirectory: snapDir,
+            config: VolumeIndexConfig(largeFileThresholdBytes: 50_000, duplicateMinBytes: 50_000),
+            coalescerConfiguration: AdaptiveBurstCoalescer.Configuration(
+                normalDebounceSeconds: 0.02,
+                burstDebounceSeconds: 0.05,
+                burstThresholdPerTwoSeconds: 200,
+                maxDirtyPaths: 10_000
+            ),
+            throttlePolicy: .default,
+            startLiveWatcher: false,
+            nowProvider: { clock.now },
+            reconcileExecutor: { snapshot, plan, _, wasDirty, _, _ in
+                await recordedPlans.append(plan)
+                var updated = snapshot
+                if plan.maxEventId > updated.lastEventId {
+                    updated.lastEventId = plan.maxEventId
+                }
+                let durations = Dictionary(uniqueKeysWithValues: plan.dirtyDirs.map { ($0, 0.005) })
+                return DiskIndexCoordinator.ReconcileOutcome(
+                    updated: updated,
+                    didChange: false,
+                    nextDirty: wasDirty,
+                    didCheckpoint: false,
+                    sawHistoryDone: plan.sawHistoryDone,
+                    directoryDurations: durations
+                )
+            }
+        )
+
+        await coord.enableVolume(rootPath: root.path, maxConcurrency: 2)
+        for _ in 0..<60 {
+            if await coord.isReady(forPath: root.path) { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        let baseId = (await coord.stats(forRoot: canonicalRoot)?.lastEventId ?? 0) + 10
+        await coord.ingestBatch(
+            FSEventsBatch(paths: [canonicalFast], flags: [0], eventIds: [baseId]),
+            forRoot: canonicalRoot
+        )
+        let firstPlans = await recordedPlans.waitForCount(1, timeoutSeconds: 2.0)
+        XCTAssertEqual(firstPlans?.count, 1)
+
+        // Wait for finishFlush to settle and verify 0 cooled directories.
+        for _ in 0..<40 {
+            let diag = await coord.slotDiagnostics(forRoot: canonicalRoot)
+            if diag?.isReconciling == false { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let diagAfterFirst = await coord.slotDiagnostics(forRoot: canonicalRoot)
+        XCTAssertEqual(diagAfterFirst?.cooledDirectoryCount, 0)
+
+        // Second event 0.1s later must reconcile immediately on normal debounce (0 cooldown).
+        clock.advance(by: 0.1)
+        await coord.ingestBatch(
+            FSEventsBatch(paths: [canonicalFast], flags: [0], eventIds: [baseId + 1]),
+            forRoot: canonicalRoot
+        )
+        let secondPlans = await recordedPlans.waitForCount(2, timeoutSeconds: 2.0)
+        XCTAssertEqual(secondPlans?.count, 2)
+        XCTAssertEqual(secondPlans?.last?.dirtyDirs, [canonicalFast])
+        await coord.disableVolume(rootPath: root.path)
+    }
+
+    func testSlowHotDirectoryEntersCooldownDefersReconcileWithoutBlockingFastSiblingAndDrainsOnExpiry() async throws {
+        let root = try makeTempDir("ferro-cooldown-slow")
+        let snapDir = try makeTempDir("ferro-cooldown-slow-snap")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: snapDir)
+        }
+
+        let dirSlow = root.appendingPathComponent("hot-tmp", isDirectory: true)
+        let dirFast = root.appendingPathComponent("fast-work", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirSlow, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirFast, withIntermediateDirectories: true)
+        let canonicalRoot = VolumeDiskIndex.canonicalizePath(root.path)
+        let canonicalSlow = VolumeDiskIndex.canonicalizePath(dirSlow.path)
+        let canonicalFast = VolumeDiskIndex.canonicalizePath(dirFast.path)
+
+        let clock = TestClock(10_000.0)
+        let recordedPlans = RecordedPlans()
+
+        let coord = DiskIndexCoordinator(
+            baseDirectory: snapDir,
+            config: VolumeIndexConfig(largeFileThresholdBytes: 50_000, duplicateMinBytes: 50_000),
+            coalescerConfiguration: AdaptiveBurstCoalescer.Configuration(
+                normalDebounceSeconds: 0.02,
+                burstDebounceSeconds: 0.05,
+                burstThresholdPerTwoSeconds: 200,
+                maxDirtyPaths: 10_000
+            ),
+            throttlePolicy: .default,
+            startLiveWatcher: false,
+            nowProvider: { clock.now },
+            reconcileExecutor: { snapshot, plan, _, wasDirty, _, _ in
+                await recordedPlans.append(plan)
+                var updated = snapshot
+                if plan.maxEventId > updated.lastEventId {
+                    updated.lastEventId = plan.maxEventId
+                }
+                var durations: [String: TimeInterval] = [:]
+                for dir in plan.dirtyDirs {
+                    durations[dir] = (dir == canonicalSlow) ? 0.200 : 0.004
+                }
+                return DiskIndexCoordinator.ReconcileOutcome(
+                    updated: updated,
+                    didChange: false,
+                    nextDirty: wasDirty,
+                    didCheckpoint: false,
+                    sawHistoryDone: plan.sawHistoryDone,
+                    directoryDurations: durations
+                )
+            }
+        )
+
+        await coord.enableVolume(rootPath: root.path, maxConcurrency: 2)
+        for _ in 0..<60 {
+            if await coord.isReady(forPath: root.path) { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        // Flush #1: slow hot dir reconciles once (200 ms -> 60s cooldown until 10_060.0).
+        let baseId = (await coord.stats(forRoot: canonicalRoot)?.lastEventId ?? 0) + 10
+        await coord.ingestBatch(
+            FSEventsBatch(paths: [canonicalSlow], flags: [0], eventIds: [baseId]),
+            forRoot: canonicalRoot
+        )
+        let plans1 = await recordedPlans.waitForCount(1, timeoutSeconds: 2.0)
+        XCTAssertEqual(plans1?.count, 1)
+        XCTAssertEqual(plans1?.first?.dirtyDirs, [canonicalSlow])
+
+        for _ in 0..<40 {
+            let diag = await coord.slotDiagnostics(forRoot: canonicalRoot)
+            if diag?.isReconciling == false { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let diagCooled = await coord.slotDiagnostics(forRoot: canonicalRoot)
+        XCTAssertEqual(diagCooled?.cooledDirectoryCount, 1)
+
+        // 1 second later: new FSEvents hit slow dir -> must stay deferred, scheduled for >= 10_060.0, NOT re-reconciled!
+        clock.advance(by: 1.0)
+        await coord.ingestBatch(
+            FSEventsBatch(paths: [canonicalSlow], flags: [0], eventIds: [baseId + 1]),
+            forRoot: canonicalRoot
+        )
+        try await Task.sleep(for: .milliseconds(80))
+        let diagDeferred = await coord.slotDiagnostics(forRoot: canonicalRoot)
+        XCTAssertEqual(diagDeferred?.pendingDirtyPathCount, 1)
+        XCTAssertEqual(diagDeferred?.hasFlushTask, true)
+        XCTAssertGreaterThanOrEqual(
+            diagDeferred?.scheduledFlushDeadline ?? 0,
+            10_059.9,
+            "Flush timer must sleep until cooldown expiry instead of spinning on 0.75s debounce"
+        )
+        // Explicit processFlush while still in cooldown must also keep slow dir deferred.
+        await coord.processFlush(forRoot: canonicalRoot, forceCheckpoint: false)
+        try await Task.sleep(for: .milliseconds(40))
+        let plansStillOne = await recordedPlans.waitForCount(1, timeoutSeconds: 0.5)
+        XCTAssertEqual(plansStillOne?.count, 1, "Slow hot directory must NOT re-reconcile during cooldown")
+
+        // 2 seconds in: a fast sibling dir changes -> timer MUST pull earlier and reconcile fast dir immediately,
+        // while keeping slow dir deferred and re-arming timer for 10_060.0!
+        clock.advance(by: 1.0)
+        await coord.ingestBatch(
+            FSEventsBatch(paths: [canonicalFast], flags: [0], eventIds: [baseId + 2]),
+            forRoot: canonicalRoot
+        )
+        let plans2 = await recordedPlans.waitForCount(2, timeoutSeconds: 2.0)
+        XCTAssertEqual(plans2?.count, 2)
+        XCTAssertEqual(plans2?.last?.dirtyDirs, [canonicalFast], "Fast sibling must reconcile immediately without pulling slow dir early")
+
+        for _ in 0..<40 {
+            let diag = await coord.slotDiagnostics(forRoot: canonicalRoot)
+            if diag?.isReconciling == false { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let diagAfterFast = await coord.slotDiagnostics(forRoot: canonicalRoot)
+        XCTAssertEqual(diagAfterFast?.pendingDirtyPathCount, 1, "Slow hot dir must remain deferred after fast sibling drains")
+        XCTAssertGreaterThanOrEqual(diagAfterFast?.scheduledFlushDeadline ?? 0, 10_059.9)
+
+        // Advance past 60s cooldown expiry (10_060.5) -> slow dir reconciles cleanly and drains!
+        clock.set(10_060.5)
+        await coord.processFlush(forRoot: canonicalRoot, forceCheckpoint: false)
+        let plans3 = await recordedPlans.waitForCount(3, timeoutSeconds: 2.0)
+        XCTAssertEqual(plans3?.count, 3)
+        XCTAssertEqual(plans3?.last?.dirtyDirs, [canonicalSlow])
+
+        for _ in 0..<40 {
+            let diag = await coord.slotDiagnostics(forRoot: canonicalRoot)
+            if diag?.isReconciling == false && diag?.pendingDirtyPathCount == 0 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let finalDiag = await coord.slotDiagnostics(forRoot: canonicalRoot)
+        XCTAssertEqual(finalDiag?.pendingDirtyPathCount, 0)
+        let finalEventId = await coord.stats(forRoot: canonicalRoot)?.lastEventId
+        XCTAssertEqual(finalEventId, baseId + 2)
+        await coord.disableVolume(rootPath: root.path)
+    }
+
+    func testDeferredSlowDirectoryWakesAutomaticallyOnRealCooldownTimer() async throws {
+        let root = try makeTempDir("ferro-cooldown-timer")
+        let snapDir = try makeTempDir("ferro-cooldown-timer-snap")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: snapDir)
+        }
+
+        let dirSlow = root.appendingPathComponent("slow-auto", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirSlow, withIntermediateDirectories: true)
+        let canonicalRoot = VolumeDiskIndex.canonicalizePath(root.path)
+        let canonicalSlow = VolumeDiskIndex.canonicalizePath(dirSlow.path)
+        let recordedPlans = RecordedPlans()
+
+        let coord = DiskIndexCoordinator(
+            baseDirectory: snapDir,
+            config: VolumeIndexConfig(largeFileThresholdBytes: 50_000, duplicateMinBytes: 50_000),
+            coalescerConfiguration: AdaptiveBurstCoalescer.Configuration(
+                normalDebounceSeconds: 0.02,
+                burstDebounceSeconds: 0.05,
+                burstThresholdPerTwoSeconds: 200,
+                maxDirtyPaths: 10_000
+            ),
+            throttlePolicy: HotDirectoryThrottle.Policy(
+                fastThresholdSeconds: 0.025,
+                heavyThresholdSeconds: 0.100,
+                mediumMinCooldownSeconds: 0.15,
+                mediumMultiplier: 1.0,
+                heavyMinCooldownSeconds: 0.25,
+                heavyMaxCooldownSeconds: 0.50,
+                heavyMultiplier: 1.0,
+                maxTrackedDirectories: 64
+            ),
+            startLiveWatcher: false,
+            reconcileExecutor: { snapshot, plan, _, wasDirty, _, _ in
+                await recordedPlans.append(plan)
+                var updated = snapshot
+                if plan.maxEventId > updated.lastEventId {
+                    updated.lastEventId = plan.maxEventId
+                }
+                return DiskIndexCoordinator.ReconcileOutcome(
+                    updated: updated,
+                    didChange: false,
+                    nextDirty: wasDirty,
+                    didCheckpoint: false,
+                    sawHistoryDone: plan.sawHistoryDone,
+                    directoryDurations: [canonicalSlow: 0.200]
+                )
+            }
+        )
+
+        await coord.enableVolume(rootPath: root.path, maxConcurrency: 2)
+        for _ in 0..<60 {
+            if await coord.isReady(forPath: root.path) { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        let baseId = (await coord.stats(forRoot: canonicalRoot)?.lastEventId ?? 0) + 10
+        await coord.ingestBatch(
+            FSEventsBatch(paths: [canonicalSlow], flags: [0], eventIds: [baseId]),
+            forRoot: canonicalRoot
+        )
+        let plans1 = await recordedPlans.waitForCount(1, timeoutSeconds: 2.0)
+        XCTAssertEqual(plans1?.count, 1)
+
+        for _ in 0..<40 {
+            let diag = await coord.slotDiagnostics(forRoot: canonicalRoot)
+            if diag?.isReconciling == false { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let secondIngestAt = CFAbsoluteTimeGetCurrent()
+        await coord.ingestBatch(
+            FSEventsBatch(paths: [canonicalSlow], flags: [0], eventIds: [baseId + 1]),
+            forRoot: canonicalRoot
+        )
+
+        // Must NOT fire within the 20ms normal debounce, but MUST auto-wake after ~250ms cooldown without manual flush!
+        try await Task.sleep(for: .milliseconds(80))
+        let countEarly = await recordedPlans.waitForCount(1, timeoutSeconds: 0.1)?.count
+        XCTAssertEqual(countEarly, 1, "Deferred slow dir must still be sleeping during cooldown")
+
+        let plans2 = await recordedPlans.waitForCount(2, timeoutSeconds: 2.0)
+        let elapsed = CFAbsoluteTimeGetCurrent() - secondIngestAt
+        XCTAssertEqual(plans2?.count, 2, "Deferred slow dir must auto-wake and drain when cooldown expires")
+        XCTAssertGreaterThanOrEqual(elapsed, 0.18, "Auto-wakeup must wait for the cooldown window")
+        await coord.disableVolume(rootPath: root.path)
+    }
+
+    func testScheduleFullBuildImmediatelyStopsOldWatcherAndRelay() async throws {
+        let root = try makeTempDir("ferro-fullbuild-pause")
+        let snapDir = try makeTempDir("ferro-fullbuild-pause-snap")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: snapDir)
+        }
+
+        let canonicalRoot = VolumeDiskIndex.canonicalizePath(root.path)
+        let buildCount = AtomicCounter()
+        let secondBuildEntered = AsyncGate()
+        let releaseSecondBuild = AsyncGate()
+
+        let coord = DiskIndexCoordinator(
+            baseDirectory: snapDir,
+            config: VolumeIndexConfig(largeFileThresholdBytes: 50_000, duplicateMinBytes: 50_000),
+            coalescerConfiguration: AdaptiveBurstCoalescer.Configuration(
+                normalDebounceSeconds: 0.02,
+                burstDebounceSeconds: 0.05,
+                burstThresholdPerTwoSeconds: 200,
+                maxDirtyPaths: 10_000
+            ),
+            throttlePolicy: .default,
+            startLiveWatcher: true,
+            fullBuildExecutor: { rootPath, cfg, maxConcurrency, isCancelled, onProgress in
+                let call = buildCount.increment()
+                if call == 2 {
+                    secondBuildEntered.open()
+                    await releaseSecondBuild.wait()
+                }
+                return VolumeDiskIndex.buildFull(
+                    rootPath: rootPath,
+                    config: cfg,
+                    maxConcurrency: maxConcurrency,
+                    isCancelled: isCancelled,
+                    onProgress: onProgress
+                )
+            }
+        )
+
+        await coord.enableVolume(rootPath: root.path, maxConcurrency: 2)
+        for _ in 0..<60 {
+            if await coord.isReady(forPath: root.path) { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let diagLive = await coord.slotDiagnostics(forRoot: canonicalRoot)
+        XCTAssertEqual(diagLive?.isWatcherActive, true)
+        XCTAssertEqual(diagLive?.isRelayActive, true)
+        XCTAssertEqual(diagLive?.isBuilding, false)
+
+        // Trigger rebuildVolume -> old watcher and relay MUST stop immediately while build #2 is in flight!
+        await coord.rebuildVolume(rootPath: root.path, maxConcurrency: 2)
+        await secondBuildEntered.wait()
+
+        let diagBuilding = await coord.slotDiagnostics(forRoot: canonicalRoot)
+        XCTAssertEqual(diagBuilding?.isBuilding, true)
+        XCTAssertEqual(diagBuilding?.isWatcherActive, false, "scheduleFullBuild must immediately stop the old FSEventsWatcher")
+        XCTAssertEqual(diagBuilding?.isRelayActive, false, "scheduleFullBuild must immediately stop the old FSEventsBatchRelay")
+        XCTAssertEqual(diagBuilding?.hasFlushTask, false)
+
+        // Stray ingest during isBuilding must be ignored without accumulating dirty paths.
+        await coord.ingestBatch(
+            FSEventsBatch(paths: [canonicalRoot], flags: [0], eventIds: [999_999]),
+            forRoot: canonicalRoot
+        )
+        let diagStillBuilding = await coord.slotDiagnostics(forRoot: canonicalRoot)
+        XCTAssertEqual(diagStillBuilding?.pendingDirtyPathCount, 0)
+
+        // Release build #2 -> fresh watcher and relay are active again!
+        releaseSecondBuild.open()
+        for _ in 0..<60 {
+            let diag = await coord.slotDiagnostics(forRoot: canonicalRoot)
+            if diag?.isBuilding == false && diag?.isWatcherActive == true {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let diagRestored = await coord.slotDiagnostics(forRoot: canonicalRoot)
+        XCTAssertEqual(diagRestored?.isBuilding, false)
+        XCTAssertEqual(diagRestored?.isWatcherActive, true)
+        XCTAssertEqual(diagRestored?.isRelayActive, true)
+        await coord.disableVolume(rootPath: root.path)
     }
 }
