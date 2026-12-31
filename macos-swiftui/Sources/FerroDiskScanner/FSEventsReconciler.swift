@@ -322,6 +322,178 @@ public final class FSEventsBatchRelay: @unchecked Sendable {
     }
 }
 
+// MARK: - Per-Directory Adaptive Cooldown Throttle
+
+/// Tracks wall-clock reconcile durations per canonical directory/subtree and applies an adaptive
+/// cooldown so gigantic frequently-mutated directories (e.g. 100k-entry `$TMPDIR` or Chromium cache)
+/// do not spin CPU every 0.75s while normal fast directories (< 25 ms) continue updating immediately.
+public struct HotDirectoryThrottle: Sendable {
+    public struct Policy: Sendable, Equatable {
+        public let fastThresholdSeconds: TimeInterval
+        public let heavyThresholdSeconds: TimeInterval
+        public let mediumMinCooldownSeconds: TimeInterval
+        public let mediumMultiplier: Double
+        public let heavyMinCooldownSeconds: TimeInterval
+        public let heavyMaxCooldownSeconds: TimeInterval
+        public let heavyMultiplier: Double
+        public let maxTrackedDirectories: Int
+
+        public init(
+            fastThresholdSeconds: TimeInterval = 0.025,
+            heavyThresholdSeconds: TimeInterval = 0.100,
+            mediumMinCooldownSeconds: TimeInterval = 15.0,
+            mediumMultiplier: Double = 100.0,
+            heavyMinCooldownSeconds: TimeInterval = 60.0,
+            heavyMaxCooldownSeconds: TimeInterval = 300.0,
+            heavyMultiplier: Double = 150.0,
+            maxTrackedDirectories: Int = 4_096
+        ) {
+            self.fastThresholdSeconds = max(0, fastThresholdSeconds)
+            self.heavyThresholdSeconds = max(self.fastThresholdSeconds, heavyThresholdSeconds)
+            self.mediumMinCooldownSeconds = max(0, mediumMinCooldownSeconds)
+            self.mediumMultiplier = max(0, mediumMultiplier)
+            self.heavyMinCooldownSeconds = max(0, heavyMinCooldownSeconds)
+            self.heavyMaxCooldownSeconds = max(self.heavyMinCooldownSeconds, heavyMaxCooldownSeconds)
+            self.heavyMultiplier = max(0, heavyMultiplier)
+            self.maxTrackedDirectories = max(1, maxTrackedDirectories)
+        }
+
+        public static let `default` = Policy()
+
+        public func cooldownSeconds(forDuration duration: TimeInterval) -> TimeInterval {
+            guard duration >= fastThresholdSeconds else {
+                return 0.0
+            }
+            if duration >= heavyThresholdSeconds {
+                let scaled = max(heavyMinCooldownSeconds, duration * heavyMultiplier)
+                return min(heavyMaxCooldownSeconds, scaled)
+            }
+            let scaled = max(mediumMinCooldownSeconds, duration * mediumMultiplier)
+            return min(heavyMaxCooldownSeconds, scaled)
+        }
+    }
+
+    public let policy: Policy
+    private var directoryCooldowns: [String: CFAbsoluteTime] = [:]
+    private var subtreeCooldowns: [String: CFAbsoluteTime] = [:]
+
+    public init(policy: Policy = .default) {
+        self.policy = policy
+    }
+
+    public var isEmpty: Bool {
+        directoryCooldowns.isEmpty && subtreeCooldowns.isEmpty
+    }
+
+    public var trackedCount: Int {
+        directoryCooldowns.count + subtreeCooldowns.count
+    }
+
+    public func activeCount(now: CFAbsoluteTime) -> Int {
+        var count = 0
+        for eligibleAt in directoryCooldowns.values where eligibleAt > now {
+            count += 1
+        }
+        for eligibleAt in subtreeCooldowns.values where eligibleAt > now {
+            count += 1
+        }
+        return count
+    }
+
+    @discardableResult
+    public mutating func record(
+        duration: TimeInterval,
+        forPath path: String,
+        isSubtree: Bool = false,
+        now: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()
+    ) -> TimeInterval {
+        let cooldown = policy.cooldownSeconds(forDuration: duration)
+        guard cooldown > 0 else {
+            if isSubtree {
+                subtreeCooldowns.removeValue(forKey: path)
+            } else {
+                directoryCooldowns.removeValue(forKey: path)
+            }
+            return 0.0
+        }
+
+        let nextEligibleAt = now + cooldown
+        if isSubtree {
+            let existing = subtreeCooldowns[path] ?? 0
+            subtreeCooldowns[path] = max(existing, nextEligibleAt)
+        } else {
+            let existing = directoryCooldowns[path] ?? 0
+            directoryCooldowns[path] = max(existing, nextEligibleAt)
+        }
+        evictIfNeeded(now: now)
+        return cooldown
+    }
+
+    public func nextEligibleAt(
+        forPath path: String,
+        now: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()
+    ) -> CFAbsoluteTime? {
+        var latestEligible: CFAbsoluteTime?
+        if let dirEligible = directoryCooldowns[path], dirEligible > now {
+            latestEligible = dirEligible
+        }
+        if !subtreeCooldowns.isEmpty {
+            if let exactSub = subtreeCooldowns[path], exactSub > now {
+                latestEligible = max(latestEligible ?? 0, exactSub)
+            }
+            var cursor = path
+            while cursor.count > 1 {
+                guard let slash = cursor.lastIndex(of: "/") else { break }
+                if slash == cursor.startIndex {
+                    if let rootEligible = subtreeCooldowns["/"], rootEligible > now {
+                        latestEligible = max(latestEligible ?? 0, rootEligible)
+                    }
+                    break
+                }
+                cursor = String(cursor[..<slash])
+                if let ancEligible = subtreeCooldowns[cursor], ancEligible > now {
+                    latestEligible = max(latestEligible ?? 0, ancEligible)
+                }
+            }
+        }
+        return latestEligible
+    }
+
+    public mutating func pruneExpired(now: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()) {
+        if !directoryCooldowns.isEmpty {
+            directoryCooldowns = directoryCooldowns.filter { $0.value > now }
+        }
+        if !subtreeCooldowns.isEmpty {
+            subtreeCooldowns = subtreeCooldowns.filter { $0.value > now }
+        }
+    }
+
+    private mutating func evictIfNeeded(now: CFAbsoluteTime) {
+        guard trackedCount > policy.maxTrackedDirectories else { return }
+        pruneExpired(now: now)
+        guard trackedCount > policy.maxTrackedDirectories else { return }
+
+        let excess = trackedCount - policy.maxTrackedDirectories
+        var combined: [(path: String, isSubtree: Bool, eligibleAt: CFAbsoluteTime)] = []
+        combined.reserveCapacity(trackedCount)
+        for (path, eligibleAt) in directoryCooldowns {
+            combined.append((path, false, eligibleAt))
+        }
+        for (path, eligibleAt) in subtreeCooldowns {
+            combined.append((path, true, eligibleAt))
+        }
+        combined.sort { $0.eligibleAt < $1.eligibleAt }
+        for idx in 0..<min(excess, combined.count) {
+            let victim = combined[idx]
+            if victim.isSubtree {
+                subtreeCooldowns.removeValue(forKey: victim.path)
+            } else {
+                directoryCooldowns.removeValue(forKey: victim.path)
+            }
+        }
+    }
+}
+
 // MARK: - Adaptive Burst Coalescer
 
 /// Collapses directory bursts (e.g. `cargo build` or `pnpm install`) and deduplicates nested
@@ -463,7 +635,46 @@ public struct AdaptiveBurstCoalescer: Sendable {
         return normalDebounceSeconds
     }
 
+    public func nextFlushDelay(
+        now: CFAbsoluteTime,
+        throttle: HotDirectoryThrottle
+    ) -> TimeInterval? {
+        guard hasPendingWork else { return nil }
+        let debounce = currentDebounceSeconds()
+        if needsFullRescan || sawHistoryDone || throttle.isEmpty {
+            return debounce
+        }
+
+        var earliestEligible: CFAbsoluteTime?
+        for sub in dirtySubtrees {
+            if let eligibleAt = throttle.nextEligibleAt(forPath: sub, now: now) {
+                earliestEligible = min(earliestEligible ?? eligibleAt, eligibleAt)
+            } else {
+                return debounce
+            }
+        }
+        for dir in dirtyDirs {
+            if let eligibleAt = throttle.nextEligibleAt(forPath: dir, now: now) {
+                earliestEligible = min(earliestEligible ?? eligibleAt, eligibleAt)
+            } else {
+                return debounce
+            }
+        }
+
+        if let earliestEligible {
+            return max(0.05, earliestEligible - now)
+        }
+        return debounce
+    }
+
     public mutating func drain() -> FlushPlan {
+        drain(now: CFAbsoluteTimeGetCurrent(), throttle: nil)
+    }
+
+    public mutating func drain(
+        now: CFAbsoluteTime,
+        throttle: HotDirectoryThrottle?
+    ) -> FlushPlan {
         if needsFullRescan {
             let plan = FlushPlan(
                 dirtyDirs: [],
@@ -479,7 +690,37 @@ public struct AdaptiveBurstCoalescer: Sendable {
             return plan
         }
 
-        let subtrees = dirtySubtrees.sorted { $0.count < $1.count }
+        let readySubtreesRaw: [String]
+        var deferredSubtrees: Set<String> = []
+        let readyDirsRaw: [String]
+        var deferredDirs: Set<String> = []
+
+        if let throttle, !throttle.isEmpty {
+            var readySub: [String] = []
+            for sub in dirtySubtrees {
+                if throttle.nextEligibleAt(forPath: sub, now: now) != nil {
+                    deferredSubtrees.insert(sub)
+                } else {
+                    readySub.append(sub)
+                }
+            }
+            readySubtreesRaw = readySub
+
+            var readyDir: [String] = []
+            for dir in dirtyDirs {
+                if throttle.nextEligibleAt(forPath: dir, now: now) != nil {
+                    deferredDirs.insert(dir)
+                } else {
+                    readyDir.append(dir)
+                }
+            }
+            readyDirsRaw = readyDir
+        } else {
+            readySubtreesRaw = Array(dirtySubtrees)
+            readyDirsRaw = Array(dirtyDirs)
+        }
+
+        let subtrees = readySubtreesRaw.sorted { $0.count < $1.count }
         var collapsedSubtrees: [String] = []
         for candidate in subtrees {
             let covered = collapsedSubtrees.contains { root in
@@ -490,21 +731,45 @@ public struct AdaptiveBurstCoalescer: Sendable {
             }
         }
 
-        let filteredDirs = dirtyDirs.filter { dir in
+        let filteredDirs = readyDirsRaw.filter { dir in
             !collapsedSubtrees.contains { root in
                 root == "/" || dir == root || dir.hasPrefix(root + "/")
             }
         }.sorted()
 
+        if !collapsedSubtrees.isEmpty {
+            if !deferredSubtrees.isEmpty {
+                deferredSubtrees = deferredSubtrees.filter { sub in
+                    !collapsedSubtrees.contains { root in
+                        root == "/" || sub == root || sub.hasPrefix(root + "/")
+                    }
+                }
+            }
+            if !deferredDirs.isEmpty {
+                deferredDirs = deferredDirs.filter { dir in
+                    !collapsedSubtrees.contains { root in
+                        root == "/" || dir == root || dir.hasPrefix(root + "/")
+                    }
+                }
+            }
+        }
+
+        let hasDeferred = !deferredDirs.isEmpty || !deferredSubtrees.isEmpty
+        if hasDeferred {
+            dirtyDirs = deferredDirs
+            dirtySubtrees = deferredSubtrees
+        } else {
+            dirtyDirs.removeAll(keepingCapacity: dirtyDirs.capacity <= 512)
+            dirtySubtrees.removeAll(keepingCapacity: dirtySubtrees.capacity <= 512)
+        }
+
         let plan = FlushPlan(
             dirtyDirs: filteredDirs,
             dirtySubtrees: collapsedSubtrees,
-            maxEventId: maxEventId,
+            maxEventId: hasDeferred ? 0 : maxEventId,
             sawHistoryDone: sawHistoryDone,
             needsFullRescan: false
         )
-        dirtyDirs.removeAll(keepingCapacity: dirtyDirs.capacity <= 512)
-        dirtySubtrees.removeAll(keepingCapacity: dirtySubtrees.capacity <= 512)
         sawHistoryDone = false
         needsFullRescan = false
         return plan
@@ -548,6 +813,26 @@ public actor DiskIndexCoordinator {
         let nextDirty: Bool
         let didCheckpoint: Bool
         let sawHistoryDone: Bool
+        let directoryDurations: [String: TimeInterval]
+        let subtreeDurations: [String: TimeInterval]
+
+        init(
+            updated: VolumeDiskIndex,
+            didChange: Bool,
+            nextDirty: Bool,
+            didCheckpoint: Bool,
+            sawHistoryDone: Bool,
+            directoryDurations: [String: TimeInterval] = [:],
+            subtreeDurations: [String: TimeInterval] = [:]
+        ) {
+            self.updated = updated
+            self.didChange = didChange
+            self.nextDirty = nextDirty
+            self.didCheckpoint = didCheckpoint
+            self.sawHistoryDone = sawHistoryDone
+            self.directoryDurations = directoryDurations
+            self.subtreeDurations = subtreeDurations
+        }
     }
 
     typealias ReconcileExecutor = @Sendable (
@@ -559,11 +844,26 @@ public actor DiskIndexCoordinator {
         URL
     ) async -> ReconcileOutcome
 
+    typealias FullBuildExecutor = @Sendable (
+        String,
+        VolumeIndexConfig,
+        Int,
+        @escaping @Sendable () -> Bool,
+        (@Sendable (VolumeIndexBuildProgress) -> Void)?
+    ) async -> VolumeDiskIndex?
+
+    typealias ClockProvider = @Sendable () -> CFAbsoluteTime
+
     struct SlotDiagnostics: Sendable, Equatable {
         let isReconciling: Bool
+        let isBuilding: Bool
+        let isWatcherActive: Bool
+        let isRelayActive: Bool
         let hasFlushTask: Bool
         let flushGeneration: UInt64
+        let scheduledFlushDeadline: CFAbsoluteTime?
         let pendingDirtyPathCount: Int
+        let cooledDirectoryCount: Int
         let isFullRescanPending: Bool
         let latestEventId: UInt64
     }
@@ -574,10 +874,12 @@ public actor DiskIndexCoordinator {
         let slotToken: UInt64
         var index: VolumeDiskIndex
         var coalescer: AdaptiveBurstCoalescer
+        var throttle: HotDirectoryThrottle
         var watcher: FSEventsWatcher?
         var batchRelay: FSEventsBatchRelay?
         var flushTask: Task<Void, Never>?
         var flushGeneration: UInt64
+        var scheduledFlushDeadline: CFAbsoluteTime?
         var isDirty: Bool
         var lastCheckpointAt: Date
         var isCatchingUp: Bool
@@ -590,10 +892,12 @@ public actor DiskIndexCoordinator {
             slotToken: UInt64,
             index: VolumeDiskIndex,
             coalescer: AdaptiveBurstCoalescer,
+            throttle: HotDirectoryThrottle,
             watcher: FSEventsWatcher?,
             batchRelay: FSEventsBatchRelay?,
             flushTask: Task<Void, Never>?,
             flushGeneration: UInt64 = 0,
+            scheduledFlushDeadline: CFAbsoluteTime? = nil,
             isDirty: Bool,
             lastCheckpointAt: Date,
             isCatchingUp: Bool,
@@ -605,10 +909,12 @@ public actor DiskIndexCoordinator {
             self.slotToken = slotToken
             self.index = index
             self.coalescer = coalescer
+            self.throttle = throttle
             self.watcher = watcher
             self.batchRelay = batchRelay
             self.flushTask = flushTask
             self.flushGeneration = flushGeneration
+            self.scheduledFlushDeadline = scheduledFlushDeadline
             self.isDirty = isDirty
             self.lastCheckpointAt = lastCheckpointAt
             self.isCatchingUp = isCatchingUp
@@ -621,6 +927,7 @@ public actor DiskIndexCoordinator {
         func teardown() {
             flushTask?.cancel()
             flushTask = nil
+            scheduledFlushDeadline = nil
             watcher?.stop()
             watcher = nil
             batchRelay?.stop()
@@ -637,8 +944,11 @@ public actor DiskIndexCoordinator {
     private let baseDirectory: URL
     private let config: VolumeIndexConfig
     private let coalescerConfiguration: AdaptiveBurstCoalescer.Configuration
+    private let throttlePolicy: HotDirectoryThrottle.Policy
     private let startLiveWatcher: Bool
+    private let nowProvider: ClockProvider
     private let reconcileExecutor: ReconcileExecutor
+    private let fullBuildExecutor: FullBuildExecutor
     private var slots: [String: VolumeSlot] = [:]
     private var nextSlotToken: UInt64 = 1
     private var buildingRoots: Set<String> = []
@@ -647,27 +957,37 @@ public actor DiskIndexCoordinator {
     public init(
         baseDirectory: URL? = nil,
         config: VolumeIndexConfig = .default,
-        coalescerConfiguration: AdaptiveBurstCoalescer.Configuration = .default
+        coalescerConfiguration: AdaptiveBurstCoalescer.Configuration = .default,
+        throttlePolicy: HotDirectoryThrottle.Policy = .default
     ) {
         self.baseDirectory = baseDirectory ?? VolumeIndexSnapshotStore.defaultDirectoryURL()
         self.config = config
         self.coalescerConfiguration = coalescerConfiguration
+        self.throttlePolicy = throttlePolicy
         self.startLiveWatcher = true
+        self.nowProvider = { CFAbsoluteTimeGetCurrent() }
         self.reconcileExecutor = Self.defaultReconcileExecutor
+        self.fullBuildExecutor = Self.defaultFullBuildExecutor
     }
 
     init(
         baseDirectory: URL? = nil,
         config: VolumeIndexConfig = .default,
         coalescerConfiguration: AdaptiveBurstCoalescer.Configuration = .default,
+        throttlePolicy: HotDirectoryThrottle.Policy = .default,
         startLiveWatcher: Bool,
-        reconcileExecutor: ReconcileExecutor? = nil
+        nowProvider: @escaping ClockProvider = { CFAbsoluteTimeGetCurrent() },
+        reconcileExecutor: ReconcileExecutor? = nil,
+        fullBuildExecutor: FullBuildExecutor? = nil
     ) {
         self.baseDirectory = baseDirectory ?? VolumeIndexSnapshotStore.defaultDirectoryURL()
         self.config = config
         self.coalescerConfiguration = coalescerConfiguration
+        self.throttlePolicy = throttlePolicy
         self.startLiveWatcher = startLiveWatcher
+        self.nowProvider = nowProvider
         self.reconcileExecutor = reconcileExecutor ?? Self.defaultReconcileExecutor
+        self.fullBuildExecutor = fullBuildExecutor ?? Self.defaultFullBuildExecutor
     }
 
     // MARK: - Lifecycle
@@ -713,6 +1033,7 @@ public actor DiskIndexCoordinator {
                 slotToken: token,
                 index: loaded,
                 coalescer: AdaptiveBurstCoalescer(configuration: coalescerConfiguration),
+                throttle: HotDirectoryThrottle(policy: throttlePolicy),
                 watcher: watcher,
                 batchRelay: relay,
                 flushTask: nil,
@@ -911,9 +1232,11 @@ public actor DiskIndexCoordinator {
         buildingRoots.insert(rootPath)
         if let existing = slots[rootPath] {
             existing.isBuilding = true
+            existing.isWatchingLive = false
             existing.onChange = onChange ?? existing.onChange
+            existing.teardown()
             if let cb = existing.onChange {
-                cb(existing.index.stats(isBuilding: true, isCatchingUp: existing.isCatchingUp, isWatchingLive: existing.isWatchingLive))
+                cb(existing.index.stats(isBuilding: true, isCatchingUp: existing.isCatchingUp, isWatchingLive: false))
             }
         } else if let cb = onChange {
             cb(VolumeIndexStats(
@@ -945,14 +1268,15 @@ public actor DiskIndexCoordinator {
         } else {
             progressCb = nil
         }
+        let buildExecutor = fullBuildExecutor
         buildTasks[rootPath] = Task { [weak self] in
             let built = await Task.detached(priority: .utility) { () -> VolumeDiskIndex? in
-                let idx = VolumeDiskIndex.buildFull(
-                    rootPath: rootPath,
-                    config: cfg,
-                    maxConcurrency: maxConcurrency,
-                    isCancelled: { Task.isCancelled },
-                    onProgress: progressCb
+                let idx = await buildExecutor(
+                    rootPath,
+                    cfg,
+                    maxConcurrency,
+                    { Task.isCancelled },
+                    progressCb
                 )
                 if let idx {
                     let url = VolumeIndexSnapshotStore.snapshotURL(forRootPath: rootPath, baseDirectory: baseDir)
@@ -973,11 +1297,22 @@ public actor DiskIndexCoordinator {
         guard let built else {
             if let existing = slots[rootPath] {
                 existing.isBuilding = false
+                if existing.watcher == nil && existing.batchRelay == nil {
+                    let (watcher, relay) = makeWatcherAndRelay(
+                        rootPath: rootPath,
+                        sinceWhen: existing.index.lastEventId
+                    )
+                    existing.watcher = watcher
+                    existing.batchRelay = relay
+                    existing.isWatchingLive = watcher?.isRunning ?? false
+                }
             }
             return
         }
 
         let previousHandler = slots[rootPath]?.onChange
+        var carriedThrottle = slots[rootPath]?.throttle ?? HotDirectoryThrottle(policy: throttlePolicy)
+        carriedThrottle.pruneExpired(now: nowProvider())
         if let prev = slots[rootPath] {
             prev.teardown()
         }
@@ -990,6 +1325,7 @@ public actor DiskIndexCoordinator {
             slotToken: token,
             index: built,
             coalescer: AdaptiveBurstCoalescer(configuration: coalescerConfiguration),
+            throttle: carriedThrottle,
             watcher: watcher,
             batchRelay: relay,
             flushTask: nil,
@@ -1028,21 +1364,28 @@ public actor DiskIndexCoordinator {
     }
 
     func ingestBatches(_ batches: [FSEventsBatch], forRoot rootPath: String) {
-        guard let slot = slots[rootPath] else { return }
+        guard let slot = slots[rootPath], !slot.isBuilding else { return }
+        let now = nowProvider()
         for batch in batches {
-            slot.coalescer.ingest(batch)
+            slot.coalescer.ingest(batch, now: now)
         }
-        scheduleFlushIfNeeded(for: slot, rootPath: rootPath)
+        scheduleFlushIfNeeded(for: slot, rootPath: rootPath, now: now)
     }
 
     func slotDiagnostics(forRoot rootPath: String) -> SlotDiagnostics? {
         let canonical = VolumeDiskIndex.canonicalizePath(rootPath)
         guard let slot = slots[canonical] else { return nil }
+        let now = nowProvider()
         return SlotDiagnostics(
             isReconciling: slot.isReconciling,
+            isBuilding: slot.isBuilding,
+            isWatcherActive: slot.watcher?.isRunning ?? false,
+            isRelayActive: slot.batchRelay != nil,
             hasFlushTask: slot.flushTask != nil,
             flushGeneration: slot.flushGeneration,
+            scheduledFlushDeadline: slot.scheduledFlushDeadline,
             pendingDirtyPathCount: slot.coalescer.pendingDirtyPathCount,
+            cooledDirectoryCount: slot.throttle.activeCount(now: now),
             isFullRescanPending: slot.coalescer.isFullRescanPending,
             latestEventId: slot.coalescer.latestEventId
         )
@@ -1053,20 +1396,48 @@ public actor DiskIndexCoordinator {
         guard let slot = slots[canonical] else { return }
         slot.flushTask?.cancel()
         slot.flushGeneration &+= 1
+        slot.scheduledFlushDeadline = nowProvider() + 60.0
         slot.flushTask = Task {
             try? await Task.sleep(for: .seconds(60))
         }
     }
 
-    private func scheduleFlushIfNeeded(for slot: VolumeSlot, rootPath: String) {
+    private func scheduleFlushIfNeeded(
+        for slot: VolumeSlot,
+        rootPath: String,
+        now: CFAbsoluteTime
+    ) {
+        guard !slot.isBuilding else { return }
         guard slot.coalescer.hasPendingWork else { return }
         guard !slot.isReconciling else { return }
-        guard slot.flushTask == nil else { return }
 
         let debounce = slot.coalescer.currentDebounceSeconds()
+        if slot.flushTask != nil,
+           let existingDeadline = slot.scheduledFlushDeadline,
+           existingDeadline <= now + debounce + 0.05 {
+            return
+        }
+
+        guard let desiredDelay = slot.coalescer.nextFlushDelay(now: now, throttle: slot.throttle) else {
+            return
+        }
+        let clampedDelay = min(max(desiredDelay, 0.0), 3_600.0)
+        let desiredDeadline = now + clampedDelay
+
+        if slot.flushTask != nil {
+            if let existingDeadline = slot.scheduledFlushDeadline,
+               desiredDeadline + 0.05 >= existingDeadline {
+                return
+            }
+            slot.flushTask?.cancel()
+            slot.flushTask = nil
+            slot.scheduledFlushDeadline = nil
+        }
+
         slot.flushGeneration &+= 1
         let generation = slot.flushGeneration
-        let delayMs = max(0, Int((debounce * 1000.0).rounded()))
+        let delayMs = max(0, Int((clampedDelay * 1000.0).rounded()))
+        slot.scheduledFlushDeadline = desiredDeadline
 
         slot.flushTask = Task { [weak self] in
             if delayMs > 0 {
@@ -1086,11 +1457,12 @@ public actor DiskIndexCoordinator {
         forceCheckpoint: Bool,
         scheduledGeneration: UInt64? = nil
     ) {
-        guard let slot = slots[rootPath] else { return }
+        guard let slot = slots[rootPath], !slot.isBuilding else { return }
         if let expectedGeneration = scheduledGeneration {
             guard expectedGeneration == slot.flushGeneration else { return }
             let task = slot.flushTask
             slot.flushTask = nil
+            slot.scheduledFlushDeadline = nil
             if slot.isReconciling {
                 task?.cancel()
                 return
@@ -1099,6 +1471,7 @@ public actor DiskIndexCoordinator {
             slot.flushGeneration &+= 1
             slot.flushTask?.cancel()
             slot.flushTask = nil
+            slot.scheduledFlushDeadline = nil
         }
 
         if slot.isReconciling {
@@ -1107,7 +1480,9 @@ public actor DiskIndexCoordinator {
             return
         }
 
-        let plan = slot.coalescer.drain()
+        let now = nowProvider()
+        slot.throttle.pruneExpired(now: now)
+        let plan = slot.coalescer.drain(now: now, throttle: slot.throttle)
 
         if plan.needsFullRescan {
             let handler = slot.onChange
@@ -1118,6 +1493,8 @@ public actor DiskIndexCoordinator {
         }
 
         if plan.dirtySubtrees.isEmpty && plan.dirtyDirs.isEmpty && !plan.sawHistoryDone && plan.maxEventId <= slot.index.lastEventId {
+            // Deferred cooled-down paths may still remain buffered; re-arm timer for earliest expiry.
+            scheduleFlushIfNeeded(for: slot, rootPath: rootPath, now: now)
             return
         }
 
@@ -1155,6 +1532,7 @@ public actor DiskIndexCoordinator {
         outcome: ReconcileOutcome
     ) {
         guard let slot = slots[rootPath], slot.slotToken == expectedSlotToken else { return }
+        let now = nowProvider()
         slot.index = outcome.updated
         slot.isReconciling = false
         slot.isDirty = outcome.nextDirty
@@ -1166,37 +1544,70 @@ public actor DiskIndexCoordinator {
             slot.isWatchingLive = slot.watcher?.isRunning ?? false
         }
 
+        for (dirPath, duration) in outcome.directoryDurations {
+            _ = slot.throttle.record(duration: duration, forPath: dirPath, isSubtree: false, now: now)
+        }
+        for (subPath, duration) in outcome.subtreeDurations {
+            _ = slot.throttle.record(duration: duration, forPath: subPath, isSubtree: true, now: now)
+        }
+        slot.throttle.pruneExpired(now: now)
+
         let statsSnapshot = slot.index.stats(
             isBuilding: slot.isBuilding,
             isCatchingUp: slot.isCatchingUp,
             isWatchingLive: slot.isWatchingLive
         )
         let handler = slot.onChange
-        scheduleFlushIfNeeded(for: slot, rootPath: rootPath)
+        scheduleFlushIfNeeded(for: slot, rootPath: rootPath, now: now)
 
         if (outcome.didChange || outcome.sawHistoryDone), let cb = handler {
             cb(statsSnapshot)
         }
     }
 
+    private static let defaultFullBuildExecutor: FullBuildExecutor = { rootPath, cfg, maxConcurrency, isCancelled, onProgress in
+        VolumeDiskIndex.buildFull(
+            rootPath: rootPath,
+            config: cfg,
+            maxConcurrency: maxConcurrency,
+            isCancelled: isCancelled,
+            onProgress: onProgress
+        )
+    }
+
     private static let defaultReconcileExecutor: ReconcileExecutor = { snapshotCopy, plan, rootPath, wasDirty, shouldCheckpointAfter, baseDir in
         var working = snapshotCopy
         var didChange = false
         var visitedLeaves: Set<String> = []
+        var directoryDurations: [String: TimeInterval] = [:]
+        var subtreeDurations: [String: TimeInterval] = [:]
 
         for sub in plan.dirtySubtrees {
-            if let leaf = working.coveringRolledUpLeafPath(forPath: sub) {
-                if !visitedLeaves.insert(leaf).inserted { continue }
-            }
+            let leaf = working.coveringRolledUpLeafPath(forPath: sub)
+            if let leaf, !visitedLeaves.insert(leaf).inserted { continue }
+            let startedAt = CFAbsoluteTimeGetCurrent()
             let res = working.reconcileSubtree(atPath: sub)
+            let elapsed = max(0, CFAbsoluteTimeGetCurrent() - startedAt)
             if res.didChange { didChange = true }
+            let throttleKey = leaf ?? sub
+            if elapsed > (subtreeDurations[throttleKey] ?? -1) {
+                subtreeDurations[throttleKey] = elapsed
+            }
         }
         for dir in plan.dirtyDirs {
-            if let leaf = working.coveringRolledUpLeafPath(forPath: dir) {
-                if !visitedLeaves.insert(leaf).inserted { continue }
-            }
+            let leaf = working.coveringRolledUpLeafPath(forPath: dir)
+            if let leaf, !visitedLeaves.insert(leaf).inserted { continue }
+            let startedAt = CFAbsoluteTimeGetCurrent()
             let res = working.reconcileDirectory(atPath: dir)
+            let elapsed = max(0, CFAbsoluteTimeGetCurrent() - startedAt)
             if res.didChange { didChange = true }
+            if let leaf {
+                if elapsed > (subtreeDurations[leaf] ?? -1) {
+                    subtreeDurations[leaf] = elapsed
+                }
+            } else if elapsed > (directoryDurations[dir] ?? -1) {
+                directoryDurations[dir] = elapsed
+            }
         }
 
         let advancedEventId = plan.maxEventId > working.lastEventId
@@ -1221,7 +1632,9 @@ public actor DiskIndexCoordinator {
             didChange: didChange,
             nextDirty: didCheckpoint ? false : nextDirty,
             didCheckpoint: didCheckpoint,
-            sawHistoryDone: plan.sawHistoryDone
+            sawHistoryDone: plan.sawHistoryDone,
+            directoryDurations: directoryDurations,
+            subtreeDurations: subtreeDurations
         )
     }
 
