@@ -9,26 +9,26 @@ import os
 
 private let mcpServerVersion = "0.4.0"
 
-private func writeJsonLine(_ object: [String: Any]) {
+private func writeJsonLine(_ object: [String: Any]) throws {
     guard JSONSerialization.isValidJSONObject(object),
           let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else {
         return
     }
     var line = data
     line.append(0x0A)
-    FileHandle.standardOutput.write(line)
+    try FileHandle.standardOutput.write(contentsOf: line)
 }
 
-private func respondResult(id: Any, result: [String: Any]) {
-    writeJsonLine([
+private func respondResult(id: Any, result: [String: Any]) throws {
+    try writeJsonLine([
         "jsonrpc": "2.0",
         "id": id,
         "result": result,
     ])
 }
 
-private func respondError(id: Any, code: Int, message: String) {
-    writeJsonLine([
+private func respondError(id: Any, code: Int, message: String) throws {
+    try writeJsonLine([
         "jsonrpc": "2.0",
         "id": id,
         "error": [
@@ -1202,6 +1202,19 @@ struct FerroDiskMcpMain {
     static func main() async {
         if runCliSubcommandIfRequested() { return }
 
+        // A client may disappear between a request and its response.
+        // Limit broken-pipe handling to the server's output descriptor.
+        _ = fcntl(STDOUT_FILENO, F_SETNOSIGPIPE, 1)
+        do {
+            try await serve()
+        } catch {
+            let failure = error as NSError
+            let cause = failure.userInfo[NSUnderlyingErrorKey] as? NSError ?? failure
+            if cause.domain != NSPOSIXErrorDomain || cause.code != EPIPE { exit(EXIT_FAILURE) }
+        }
+    }
+
+    private static func serve() async throws {
         while let line = readLine(strippingNewline: true) {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty,
@@ -1215,7 +1228,7 @@ struct FerroDiskMcpMain {
             switch method {
             case "initialize":
                 guard let rpcId else { continue }
-                respondResult(id: rpcId, result: [
+                try respondResult(id: rpcId, result: [
                     "protocolVersion": "2024-11-05",
                     "capabilities": [
                         "tools": ["listChanged": false],
@@ -1232,11 +1245,11 @@ struct FerroDiskMcpMain {
 
             case "ping":
                 guard let rpcId else { continue }
-                respondResult(id: rpcId, result: [:])
+                try respondResult(id: rpcId, result: [:])
 
             case "tools/list":
                 guard let rpcId else { continue }
-                respondResult(id: rpcId, result: [
+                try respondResult(id: rpcId, result: [
                     "tools": toolDefinitions(),
                 ])
 
@@ -1244,7 +1257,7 @@ struct FerroDiskMcpMain {
                 guard let rpcId else { continue }
                 let params = (message["params"] as? [String: Any]) ?? [:]
                 guard let toolName = params["name"] as? String, !toolName.isEmpty else {
-                    respondError(id: rpcId, code: -32602, message: "Missing tool name")
+                    try respondError(id: rpcId, code: -32602, message: "Missing tool name")
                     continue
                 }
                 let rawArgsDict = (params["arguments"] as? [String: Any]) ?? [:]
@@ -1257,11 +1270,11 @@ struct FerroDiskMcpMain {
                     let args = McpToolArgs(from: rawArgsDict)
                     toolResult = await handleToolCall(name: toolName, args: args)
                 }
-                respondResult(id: rpcId, result: toolResult)
+                try respondResult(id: rpcId, result: toolResult)
 
             case "prompts/list":
                 guard let rpcId else { continue }
-                respondResult(id: rpcId, result: [
+                try respondResult(id: rpcId, result: [
                     "prompts": McpPlaybooks.promptsListJson(),
                 ])
 
@@ -1269,7 +1282,7 @@ struct FerroDiskMcpMain {
                 guard let rpcId else { continue }
                 let params = (message["params"] as? [String: Any]) ?? [:]
                 guard let promptName = params["name"] as? String, !promptName.isEmpty else {
-                    respondError(id: rpcId, code: -32602, message: "Missing prompt name")
+                    try respondError(id: rpcId, code: -32602, message: "Missing prompt name")
                     continue
                 }
                 let rawArgs = (params["arguments"] as? [String: Any]) ?? [:]
@@ -1279,14 +1292,14 @@ struct FerroDiskMcpMain {
                     else { strArgs[k] = String(describing: v) }
                 }
                 if let result = McpPlaybooks.promptGetResult(name: promptName, arguments: strArgs) {
-                    respondResult(id: rpcId, result: result)
+                    try respondResult(id: rpcId, result: result)
                 } else {
-                    respondError(id: rpcId, code: -32602, message: "Unknown prompt: \(promptName)")
+                    try respondError(id: rpcId, code: -32602, message: "Unknown prompt: \(promptName)")
                 }
 
             default:
                 if let rpcId {
-                    respondError(id: rpcId, code: -32601, message: "Method not found: \(method)")
+                    try respondError(id: rpcId, code: -32601, message: "Method not found: \(method)")
                 }
             }
         }

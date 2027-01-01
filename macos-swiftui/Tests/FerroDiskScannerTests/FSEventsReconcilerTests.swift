@@ -112,6 +112,375 @@ final class FSEventsReconcilerTests: XCTestCase {
         return base
     }
 
+    func testVolumeBurstCountsReconcileTargetsAndKeepsTemporaryChurnOutOfLiveScans() {
+        var queue = AdaptiveBurstCoalescer(maxDirtyPaths: 4, canonicalizePath: { $0 })
+        let paths = ["/private/var/folders/ab/user/X/random/one", "/var/folders/zz/other/T/build",
+                     "/tmp/job", "/private/tmp/tool", "/var/tmp/new", "/private/var/tmp/new",
+                     "/work/tree/a", "/work/tree/b", "/work/tree/c", "/work/tree/d",
+                     "/private/tmp-backup", "/private/var/folders/ab/user/0/data"]
+        var flags = Array(repeating: UInt32(0), count: paths.count)
+        flags[0] = UInt32(kFSEventStreamEventFlagMustScanSubDirs)
+        flags[7] = UInt32(kFSEventStreamEventFlagMustScanSubDirs)
+        queue.ingest(FSEventsBatch(paths: paths, flags: flags, eventIds: paths.indices.map { UInt64($0 + 1) }),
+                     now: 1, volumeRoot: "/", recursiveTarget: { $0.hasPrefix("/work/tree/") ? "/work/tree" : nil })
+        let plan = queue.drain()
+        XCTAssertFalse(plan.needsFullRescan)
+        XCTAssertEqual(plan.dirtySubtrees, ["/work/tree"])
+        XCTAssertEqual(plan.dirtyDirs, ["/private/tmp-backup", "/private/var/folders/ab/user/0/data"])
+        XCTAssertEqual(plan.maxEventId, UInt64(paths.count))
+    }
+
+    func testVolumeTemporaryPolicyPreservesExplicitRootsAndStreamRecovery() {
+        var queue = AdaptiveBurstCoalescer(canonicalizePath: { $0 })
+        let event = FSEventsBatch(paths: ["/tmp/work"], flags: [0], eventIds: [1])
+        queue.ingest(event, now: 1, volumeRoot: "/tmp", recursiveTarget: { _ in nil })
+        XCTAssertEqual(queue.drain().dirtyDirs, ["/tmp/work"])
+        queue.ingest(event, now: 2, volumeRoot: "/", recursiveTarget: { _ in nil })
+        XCTAssertFalse(queue.hasPendingWork)
+        queue.ingest(FSEventsBatch(paths: ["/tmp", "/tmp"], flags: [
+            UInt32(kFSEventStreamEventFlagKernelDropped), UInt32(kFSEventStreamEventFlagHistoryDone)
+        ], eventIds: [2, 3]), now: 3, volumeRoot: "/", recursiveTarget: { _ in nil })
+        let plan = queue.drain()
+        XCTAssertTrue(plan.needsFullRescan)
+        XCTAssertTrue(plan.sawHistoryDone)
+        XCTAssertEqual(plan.maxEventId, 3)
+    }
+
+    func testScanPriorityDefaultsToLowAndHonorsWorkerCeilings() throws {
+        let suite = "scan-priority-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(ScanPriority.load(from: defaults), .low)
+        defaults.set("high", forKey: "ferro.scanPriority")
+        XCTAssertEqual(ScanPriority.load(from: defaults), .high)
+        defaults.set("unknown", forKey: "ferro.scanPriority")
+        XCTAssertEqual(ScanPriority.load(from: defaults), .low)
+        XCTAssertEqual(ScanPriority.low.workerCount(limit: 12), 1)
+        XCTAssertEqual(ScanPriority.high.workerCount(limit: 8), 8)
+        XCTAssertEqual(VolumeDiskIndex.recommendedWorkerCount(requested: 1), 1)
+        XCTAssertLessThanOrEqual(VolumeDiskIndex.recommendedWorkerCount(requested: 2), 2)
+    }
+
+    func testRepairPacerYieldsAndHonorsActiveBackoff() {
+        let pacer = RepairPacer(priority: .low)
+        let clock = ProcessInfo.processInfo
+        pacer.waitIfNeeded(cancelled: { false })
+        let busyUntil = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) + 9_000_000
+        while clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) < busyUntil {}
+        let start = clock.systemUptime
+        pacer.waitIfNeeded(cancelled: { false })
+        XCTAssertGreaterThanOrEqual(clock.systemUptime - start, 0.010)
+        let resume = clock.systemUptime + 0.050
+        pacer.pause(until: resume)
+        pacer.waitIfNeeded(cancelled: { false })
+        XCTAssertGreaterThanOrEqual(clock.systemUptime, resume)
+    }
+
+    func testRepairDoesNotChargeTimeWaitingOnDiskAsCPU() {
+        let pacer = RepairPacer(priority: .low)
+        pacer.waitIfNeeded(cancelled: { false })
+        Thread.sleep(forTimeInterval: 0.030)
+        let start = ProcessInfo.processInfo.systemUptime
+        pacer.waitIfNeeded(cancelled: { false })
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 0.05)
+    }
+
+    func testMacVolumeExclusionsAreAnchoredToTheVolumeRoot() {
+        let paths = ["/.Spotlight-V100/db", "/.fseventsd/log", "/.DocumentRevisions-V100/data",
+                     "/.TemporaryItems/session", "/private/var/vm/swap", "/private/var/run/service",
+                     "/System/Volumes/Data/Users", "/Volumes/Backup/Library", "/dev/fd",
+                     "/Users/me/Library/Caches/app", "/Users/me/project/.TemporaryItems", "/tmp-old"]
+        var queue = AdaptiveBurstCoalescer(canonicalizePath: { $0 })
+        queue.ingest(FSEventsBatch(paths: paths, flags: Array(repeating: 0, count: paths.count),
+                                   eventIds: paths.indices.map { UInt64($0 + 1) }),
+                     now: 1, volumeRoot: "/", recursiveTarget: { _ in nil })
+        XCTAssertEqual(queue.drain().dirtyDirs, paths.suffix(3).sorted())
+        queue.ingest(FSEventsBatch(paths: ["/Volumes/External/.fseventsd/db", "/Volumes/External/photo"],
+                                   flags: [0, 0], eventIds: [22, 23]), now: 2,
+                     volumeRoot: "/Volumes/External", recursiveTarget: { _ in nil })
+        XCTAssertEqual(queue.drain().dirtyDirs, ["/Volumes/External/photo"])
+    }
+
+    func testRepairSkipsSystemScratchDirectoriesOnlyOnBootVolume() {
+        let path = "/private/var/folders/xy/account/X/vendor"
+        var config = VolumeIndexConfig.default
+        XCTAssertFalse(config.excludesTemporaryDirectory(path, root: "/"))
+        config.repairPriority = .low
+        XCTAssertTrue(config.excludesTemporaryDirectory(path, root: "/"))
+        XCTAssertTrue(config.excludesTemporaryDirectory("/private/tmp", root: "/"))
+        XCTAssertFalse(config.excludesTemporaryDirectory(path, root: "/private/var"))
+        XCTAssertFalse(config.excludesTemporaryDirectory("/Users/me/tmp", root: "/"))
+    }
+
+    func testAutomaticRepairUsesLowPriorityAndCollectsEventsDuringScan() async throws {
+        let root = try makeTempDir("automatic-repair")
+        let storage = try makeTempDir("repair-storage")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: storage)
+        }
+        let path = VolumeDiskIndex.canonicalizePath(root.path)
+        let started = AsyncGate()
+        let finish = AsyncGate()
+        let builds = AtomicCounter()
+        let coordinator = DiskIndexCoordinator(baseDirectory: storage, startLiveWatcher: false,
+            fullBuildExecutor: { path, cfg, workers, cancelled, _ in
+                var built = VolumeDiskIndex.buildFull(rootPath: path, config: cfg, maxConcurrency: workers,
+                                                      isCancelled: cancelled)
+                if builds.increment() == 1 {
+                    _ = built?.reconcileSubtree(atPath: path)
+                } else {
+                    XCTAssertEqual(workers, 1)
+                    XCTAssertEqual(cfg.repairPriority, .low)
+                    started.open()
+                    await finish.wait()
+                }
+                return built
+            })
+        await coordinator.enableVolume(rootPath: path)
+        for _ in 0..<100 {
+            if await coordinator.isReady(forPath: path) { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let loss = UInt32(kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagMustScanSubDirs)
+        await coordinator.ingestBatch(FSEventsBatch(paths: [path], flags: [loss], eventIds: [1]), forRoot: path)
+        await coordinator.flushPendingEvents(forRoot: path)
+        await started.wait()
+        try Data([1]).write(to: root.appendingPathComponent("late"))
+        await coordinator.ingestBatch(FSEventsBatch(paths: [path], flags: [0], eventIds: [2]), forRoot: path)
+        let queued = await coordinator.slotDiagnostics(forRoot: path)
+        XCTAssertEqual(queued?.pendingDirtyPathCount, 1)
+        finish.open()
+        for _ in 0..<100 {
+            if await coordinator.backgroundWork() == .idle { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        await coordinator.flushPendingEvents(forRoot: path)
+        let after = await coordinator.stats(forRoot: path)
+        XCTAssertEqual(after?.totalFiles, 1)
+        await coordinator.disableVolume(rootPath: path)
+    }
+
+    func testRepairReplaysLostEventsOnceBeforeSchedulingAnotherBuild() async throws {
+        let root = try makeTempDir("repair-replay")
+        let storage = try makeTempDir("repair-replay-storage")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: storage)
+        }
+        let path = VolumeDiskIndex.canonicalizePath(root.path)
+        var index = try XCTUnwrap(VolumeDiskIndex.buildFull(rootPath: path))
+        _ = index.reconcileSubtree(atPath: path)
+        let file = VolumeIndexSnapshotStore.snapshotURL(forRootPath: path, baseDirectory: storage)
+        try index.save(to: file)
+        let coordinator = DiskIndexCoordinator(baseDirectory: storage, startLiveWatcher: false)
+        await coordinator.enableVolume(rootPath: path)
+        let loss = UInt32(kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagMustScanSubDirs)
+        let gap = FSEventsBatch(paths: [path], flags: [loss], eventIds: [index.lastEventId + 1])
+        await coordinator.ingestBatch(gap, forRoot: path)
+        await coordinator.flushPendingEvents(forRoot: path)
+        for _ in 0..<100 {
+            if await coordinator.backgroundWork() == .idle { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try Data([1]).write(to: root.appendingPathComponent("late"))
+        await coordinator.ingestBatch(gap, forRoot: path)
+        await coordinator.flushPendingEvents(forRoot: path)
+        let replay = await coordinator.stats(forRoot: path)
+        XCTAssertEqual(replay?.isCatchingUp, true)
+        let done = UInt32(kFSEventStreamEventFlagHistoryDone)
+        let since = try XCTUnwrap(replay?.lastEventId)
+        await coordinator.ingestBatch(FSEventsBatch(paths: [path, path], flags: [0, done],
+            eventIds: [since + 1, since + 2]), forRoot: path)
+        await coordinator.flushPendingEvents(forRoot: path)
+        XCTAssertEqual(VolumeDiskIndex.load(from: file)?.stats().totalFiles, 1)
+        await coordinator.ingestBatch(gap, forRoot: path)
+        await coordinator.flushPendingEvents(forRoot: path)
+        let retry = await coordinator.slotDiagnostics(forRoot: path)
+        XCTAssertEqual(retry?.isFullRescanPending, true)
+        await coordinator.disableVolume(rootPath: path)
+    }
+
+    func testSiblingSubtreesDrainWithinDebounceWindow() {
+        let count = 4_000
+        var queue = AdaptiveBurstCoalescer(canonicalizePath: { $0 })
+        let roots = (0..<count).map { "/projects/checkout-\($0)" }
+        let paths = roots + roots.map { $0 + "/nested" } + ["/projects/checkout-00"]
+        queue.ingest(FSEventsBatch(paths: paths,
+            flags: Array(repeating: UInt32(kFSEventStreamEventFlagMustScanSubDirs), count: paths.count),
+            eventIds: paths.indices.map { UInt64($0) }))
+        let start = CFAbsoluteTimeGetCurrent()
+        let plan = queue.drain()
+        XCTAssertLessThan(CFAbsoluteTimeGetCurrent() - start, queue.normalDebounceSeconds)
+        XCTAssertEqual(Set(plan.dirtySubtrees), Set(roots + ["/projects/checkout-00"]))
+    }
+
+    func testLargeRolledTreeChecksCancellationDuringTraversal() throws {
+        let root = try makeTempDir("cancel-tree")
+        defer { try? FileManager.default.removeItem(at: root) }
+        for i in 0..<128 {
+            try FileManager.default.createDirectory(at: root.appendingPathComponent("node_modules/d-\(i)"),
+                                                    withIntermediateDirectories: true)
+        }
+        let checks = AtomicCounter()
+        let index = VolumeDiskIndex.buildFull(rootPath: root.path, config: .default, maxConcurrency: 1,
+                                              isCancelled: { checks.increment() >= 5 })
+        XCTAssertTrue(index == nil)
+    }
+
+    func testFailedCheckpointsRemainPendingUntilStorageRecovers() async throws {
+        let root = try makeTempDir("retry")
+        let storage = try makeTempDir("retry-storage")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: storage)
+        }
+        let path = VolumeDiskIndex.canonicalizePath(root.path)
+        let blocked = storage.appendingPathComponent("index")
+        try Data().write(to: blocked)
+        let coordinator = DiskIndexCoordinator(baseDirectory: blocked, startLiveWatcher: false)
+        await coordinator.enableVolume(rootPath: path)
+        for _ in 0..<100 {
+            if await coordinator.isReady(forPath: path) { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let snapshot = VolumeIndexSnapshotStore.snapshotURL(forRootPath: path, baseDirectory: blocked)
+        try FileManager.default.removeItem(at: blocked)
+        await coordinator.flushCheckpoints()
+        XCTAssertNotNil(VolumeDiskIndex.load(from: snapshot))
+
+        if FileManager.default.fileExists(atPath: blocked.path) {
+            try FileManager.default.removeItem(at: blocked)
+        }
+        try Data().write(to: blocked)
+        let before = await coordinator.stats(forRoot: path)
+        let next = try XCTUnwrap(before?.lastEventId) + 1
+        let done = UInt32(kFSEventStreamEventFlagHistoryDone)
+        await coordinator.ingestBatch(FSEventsBatch(paths: [path], flags: [done], eventIds: [next]), forRoot: path)
+        await coordinator.flushPendingEvents(forRoot: path)
+        await coordinator.flushCheckpoints()
+        try FileManager.default.removeItem(at: blocked)
+        await coordinator.flushCheckpoints()
+        XCTAssertEqual(VolumeDiskIndex.load(from: snapshot)?.lastEventId, next)
+        await coordinator.disableVolume(rootPath: path)
+    }
+
+    func testDisableCancelsOutstandingReconciliation() async throws {
+        let root = try makeTempDir("cancel-reconcile")
+        let storage = try makeTempDir("cancel-reconcile-storage")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: storage)
+        }
+        let entered = AsyncGate()
+        let resume = AsyncGate()
+        let cancelled = AtomicCounter()
+        let coordinator = DiskIndexCoordinator(baseDirectory: storage, startLiveWatcher: false,
+            reconcileExecutor: { index, _, _, _, _, _ in
+                entered.open()
+                await resume.wait()
+                if Task.isCancelled { cancelled.increment() }
+                return DiskIndexCoordinator.ReconcileOutcome(updated: index, didChange: false, nextDirty: false,
+                                                              didCheckpoint: false, sawHistoryDone: false)
+            })
+        let path = VolumeDiskIndex.canonicalizePath(root.path)
+        await coordinator.enableVolume(rootPath: path)
+        for _ in 0..<100 {
+            if await coordinator.isReady(forPath: path) { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        await coordinator.ingestBatch(FSEventsBatch(paths: [path], flags: [0], eventIds: [10]), forRoot: path)
+        let flush = Task { await coordinator.flushPendingEvents(forRoot: path) }
+        await entered.wait()
+        await coordinator.disableVolume(rootPath: path)
+        resume.open()
+        await flush.value
+        for _ in 0..<50 {
+            if cancelled.current > 0 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(cancelled.current, 1)
+    }
+
+    func testDisabledVolumeCannotBeResurrectedByLateBuild() async throws {
+        let root = try makeTempDir("cancel-build")
+        let snapshots = try makeTempDir("cancel-build-snapshots")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: snapshots)
+        }
+        let entered = AsyncGate()
+        let resume = AsyncGate()
+        let returned = AsyncGate()
+        let cancelled = AtomicCounter()
+        let path = VolumeDiskIndex.canonicalizePath(root.path)
+        let coordinator = DiskIndexCoordinator(baseDirectory: snapshots, startLiveWatcher: false,
+            fullBuildExecutor: { root, config, _, isCancelled, _ in
+                let index = VolumeDiskIndex.buildFull(rootPath: root, config: config, maxConcurrency: 1)
+                entered.open()
+                await resume.wait()
+                if isCancelled() { cancelled.increment() }
+                returned.open()
+                return index
+            })
+        await coordinator.enableVolume(rootPath: path)
+        await entered.wait()
+        await coordinator.disableVolume(rootPath: path)
+        resume.open()
+        await returned.wait()
+        try await Task.sleep(for: .milliseconds(100))
+        let enabled = await coordinator.enabledVolumes()
+        XCTAssertEqual(cancelled.current, 1)
+        XCTAssertTrue(enabled.isEmpty)
+        let snapshot = VolumeIndexSnapshotStore.snapshotURL(forRootPath: path, baseDirectory: snapshots)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: snapshot.path))
+    }
+
+    func testRestoredIndexKeepsBackgroundExclusionsWhenRefreshingParents() async throws {
+        let root = try makeTempDir("restored-parent")
+        let storage = try makeTempDir("restored-index")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: storage)
+        }
+        let path = VolumeDiskIndex.canonicalizePath(root.path)
+        let index = try XCTUnwrap(VolumeDiskIndex.buildFull(rootPath: path, maxConcurrency: 1))
+        let file = VolumeIndexSnapshotStore.snapshotURL(forRootPath: path, baseDirectory: storage)
+        try index.save(to: file)
+        let executions = AtomicCounter()
+        let coordinator = DiskIndexCoordinator(baseDirectory: storage, startLiveWatcher: false,
+            reconcileExecutor: { snapshot, _, _, _, _, _ in
+                executions.increment()
+                let scratch = "/private/var/folders/xy/account/X"
+                XCTAssertTrue(snapshot.config.excludesTemporaryDirectory(scratch, root: "/"))
+                XCTAssertFalse(snapshot.config.excludesTemporaryDirectory(scratch, root: path))
+                XCTAssertEqual(snapshot.config.repairPriority, .low)
+                return DiskIndexCoordinator.ReconcileOutcome(updated: snapshot, didChange: false,
+                    nextDirty: false, didCheckpoint: false, sawHistoryDone: false)
+            })
+        await coordinator.enableVolume(rootPath: path)
+        await coordinator.ingestBatch(FSEventsBatch(paths: [path], flags: [0],
+            eventIds: [index.lastEventId + 1]), forRoot: path)
+        await coordinator.flushPendingEvents(forRoot: path)
+        XCTAssertEqual(executions.current, 1)
+        await coordinator.disableVolume(rootPath: path)
+    }
+
+    func testNewTreeBurstReconcilesAtFirstMissingDirectory() throws {
+        let root = try makeTempDir("new-tree")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let index = try XCTUnwrap(VolumeDiskIndex.buildFull(rootPath: root.path, config: .default, maxConcurrency: 1))
+        let newTree = index.rootPath + "/new"
+        try FileManager.default.createDirectory(atPath: newTree, withIntermediateDirectories: false)
+        var queue = AdaptiveBurstCoalescer(maxDirtyPaths: 3, canonicalizePath: { $0 })
+        queue.ingest(FSEventsBatch(paths: (1...8).map { newTree + "/dir-\($0)" },
+                                   flags: Array(repeating: 0, count: 8), eventIds: Array(1...8)),
+                     now: 1, volumeRoot: index.rootPath, recursiveTarget: index.recursiveTarget(forCanonicalPath:))
+        let plan = queue.drain()
+        XCTAssertFalse(plan.needsFullRescan)
+        XCTAssertEqual(plan.dirtySubtrees, [newTree])
+    }
+
     // MARK: - AdaptiveBurstCoalescer Tests
 
     func testAdaptiveBurstCoalescerCapsDirtyPathsAtDefaultLimitAndClearsBuffers() {
@@ -742,6 +1111,68 @@ final class FSEventsReconcilerTests: XCTestCase {
         XCTAssertLessThanOrEqual(throttle.trackedCount, 3)
         XCTAssertNil(throttle.nextEligibleAt(forPath: "/tmp/med-a", now: t0 + 1.0), "Soonest-expiring entry must be evicted first")
         XCTAssertNotNil(throttle.nextEligibleAt(forPath: "/repo/node_modules", now: t0 + 1.0), "Longest-cooled hot entry must be retained")
+    }
+
+    func testReplayLossAfterBuildSchedulesRepairAndKeepsLiveUpdatesFlowing() async throws {
+        let root = try makeTempDir("replay")
+        let snapshots = try makeTempDir("replay-snapshots")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: snapshots)
+        }
+        let coordinator = DiskIndexCoordinator(baseDirectory: snapshots, startLiveWatcher: false)
+        let path = VolumeDiskIndex.canonicalizePath(root.path)
+        await coordinator.enableVolume(rootPath: path, maxConcurrency: 1)
+        for _ in 0..<100 {
+            if await coordinator.isReady(forPath: path) { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let before = await coordinator.stats(forRoot: path)
+        let watermark = try XCTUnwrap(before?.lastEventId)
+        let loss = UInt32(kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagMustScanSubDirs)
+        await coordinator.ingestBatch(FSEventsBatch(paths: [path], flags: [loss], eventIds: [watermark + 1]), forRoot: path)
+        await coordinator.flushPendingEvents(forRoot: path)
+        let status = await coordinator.slotDiagnostics(forRoot: path)
+        XCTAssertEqual(status?.isBuilding, false)
+        XCTAssertEqual(status?.isFullRescanPending, true)
+        try Data([1]).write(to: root.appendingPathComponent("changed"))
+        await coordinator.ingestBatch(FSEventsBatch(paths: [path], flags: [0], eventIds: [watermark + 2]), forRoot: path)
+        await coordinator.flushPendingEvents(forRoot: path)
+        let current = await coordinator.stats(forRoot: path)
+        XCTAssertEqual(current?.totalFiles, 1)
+        await coordinator.flushCheckpoints()
+        let snapshot = VolumeIndexSnapshotStore.snapshotURL(forRootPath: path, baseDirectory: snapshots)
+        XCTAssertEqual(VolumeDiskIndex.load(from: snapshot)?.lastEventId, watermark)
+        await coordinator.disableVolume(rootPath: path)
+        XCTAssertEqual(VolumeDiskIndex.load(from: snapshot)?.lastEventId, watermark)
+    }
+
+    func testWatchdogDefersQueuedAndIncomingWorkWithoutLosingEvents() async throws {
+        let root = try makeTempDir("watchdog")
+        let snapshots = try makeTempDir("watchdog-snapshots")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: snapshots)
+        }
+        let clock = TestClock(1000)
+        let coordinator = DiskIndexCoordinator(baseDirectory: snapshots, config: .default,
+                                                startLiveWatcher: false, nowProvider: { clock.now })
+        let path = VolumeDiskIndex.canonicalizePath(root.path)
+        await coordinator.enableVolume(rootPath: path, maxConcurrency: 1)
+        for _ in 0..<100 {
+            if await coordinator.isReady(forPath: path) { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let event = FSEventsBatch(paths: [path], flags: [0], eventIds: [55])
+        await coordinator.ingestBatch(event, forRoot: path)
+        await coordinator.backOffLiveIndex()
+        clock.advance(by: 10)
+        await coordinator.ingestBatch(event, forRoot: path)
+        let status = await coordinator.slotDiagnostics(forRoot: path)
+        XCTAssertEqual(status?.scheduledFlushDeadline, 1090)
+        XCTAssertEqual(status?.pendingDirtyPathCount, 1)
+        XCTAssertEqual(status?.latestEventId, 55)
+        await coordinator.disableVolume(rootPath: path)
     }
 
     func testFastDirectoryReconcilesImmediatelyWithZeroCooldown() async throws {

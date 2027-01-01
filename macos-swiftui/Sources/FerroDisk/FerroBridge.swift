@@ -230,7 +230,6 @@ private enum SettingsKey {
     static let defaultScanScope = "ferro.defaultScanScope"
     static let duplicateMinKB = "ferro.duplicateMinKB"
     static let scanConcurrency = "ferro.scanConcurrency"
-    static let scanPriorityBalanced = "ferro.scanPriorityBalanced"
     static let useBinaryUnits = "ferro.useBinaryUnits"
     static let excludedPathsText = "ferro.excludedPathsText"
     static let deletionMode = "ferro.deletionMode"
@@ -278,8 +277,11 @@ final class FerroAppModel {
     var scanConcurrency: Int = min(16, max(1, FerroAppModel.loadPositiveInt(SettingsKey.scanConcurrency, defaultValue: 6))) {
         didSet { UserDefaults.standard.set(scanConcurrency, forKey: SettingsKey.scanConcurrency) }
     }
-    var scanPriorityBalanced: Bool = (UserDefaults.standard.object(forKey: SettingsKey.scanPriorityBalanced) as? Bool) ?? true {
-        didSet { UserDefaults.standard.set(scanPriorityBalanced, forKey: SettingsKey.scanPriorityBalanced) }
+    var scanPriority = ScanPriority.load(from: .standard) {
+        didSet {
+            UserDefaults.standard.set(scanPriority.rawValue, forKey: ScanPriority.preferenceKey)
+            Task { await DiskIndexCoordinator.shared.setScanPriority(scanPriority) }
+        }
     }
     var useBinaryUnits: Bool = UserDefaults.standard.bool(forKey: SettingsKey.useBinaryUnits) {
         didSet { UserDefaults.standard.set(useBinaryUnits, forKey: SettingsKey.useBinaryUnits) }
@@ -329,6 +331,7 @@ final class FerroAppModel {
         }
     }
     var liveIndexLastRefreshAt: Date = .distantPast
+    @ObservationIgnored private var indexWatchdog: Task<Void, Never>?
     var terminateObserver: NSObjectProtocol? = nil
 
     var liveIndexStatusLabel: String {
@@ -508,8 +511,7 @@ final class FerroAppModel {
     }
 
     var effectiveScanConcurrency: Int {
-        let base = max(1, min(16, scanConcurrency))
-        return scanPriorityBalanced ? min(base, 6) : base
+        scanPriority.workerCount(limit: scanConcurrency)
     }
 
     var excludedPaths: [String] {
@@ -681,10 +683,6 @@ final class FerroAppModel {
 
     func setScanConcurrency(_ value: Int) {
         scanConcurrency = max(1, min(16, value))
-    }
-
-    func setScanPriorityBalanced(_ enabled: Bool) {
-        scanPriorityBalanced = enabled
     }
 
     func setUseBinaryUnits(_ enabled: Bool) {
@@ -1585,6 +1583,11 @@ final class FerroAppModel {
     }
 
     func startLiveDiskIndex() {
+        if indexWatchdog == nil {
+            indexWatchdog = Task.detached(priority: .background) {
+                await SentinelIndexWatchdog.monitor(.shared)
+            }
+        }
         if terminateObserver == nil {
             terminateObserver = NotificationCenter.default.addObserver(
                 forName: NSApplication.willTerminateNotification,
@@ -1605,6 +1608,7 @@ final class FerroAppModel {
         }
         let extVolumes = Array(indexedExternalVolumes).sorted()
         Task {
+            await DiskIndexCoordinator.shared.setScanPriority(scanPriority)
             await DiskIndexCoordinator.shared.startBootVolume(maxConcurrency: concurrency, onChange: onStats)
             for ext in extVolumes where ext != "/" {
                 await DiskIndexCoordinator.shared.enableVolume(rootPath: ext, maxConcurrency: concurrency, onChange: onStats)

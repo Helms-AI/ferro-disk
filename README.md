@@ -2,6 +2,16 @@
 
 Native macOS SwiftUI 6 + pure-Ferro MVU rewrite of MangoDisk — zero WebView, zero `Canvas`, zero `.drawingGroup()`, zero `TimelineView`, and 100% token-driven unthemed controls hydrated from `@ferro/theme@1`.
 
+## Background indexing
+
+Choose **Settings → Scanning → Scan priority**. Low is the default for new configurations. It uses one worker and targets 10% of one core during automatic repairs. Balanced permits up to six workers for regular scans and targets a third of one core during repairs. High uses the configured worker limit for regular scans. Automatic repairs always use one worker. Changing priority adjusts an active repair. The targets apply to directory traversal and allow short bursts.
+
+Live updates and automatic repairs skip macOS volume metadata, including Spotlight, filesystem events, document revisions and temporary items. On the startup volume they also skip shared temporary storage, per-user `T` and `X` folders, device files, swap, runtime state and nested volume mounts. Explicitly selected temporary roots stay eligible. Regular user caches and project folders stay eligible. A manual full rebuild can include temporary files, so totals can differ after an automatic repair.
+
+FerroDisk groups changes under the same summarized directory or new subtree before applying the queue limit. If macOS reports missing events just after a full scan, FerroDisk schedules a repair no earlier than 30 minutes after that scan. The last good checkpoint stays on disk until repair. Changes arriving during repair are queued for the new index.
+
+Sentinel samples FerroDisk's process CPU every ten seconds. Three consecutive samples at or above 50% of one core during background indexing pause automatic repairs and defer new automatic work for 90 seconds. Two consecutive samples below 20% confirm recovery. Filter Console by the `SentinelIndexWatchdog` category to see these decisions. This guard runs inside FerroDisk independently of the cleanup daemon.
+
 ## Highlights (`ferrodisk-v0.3.0`)
 
 - **FERRO AI Disk & System Detective (`DevFootprintDetective` + `FerroSystemDossier`):**
