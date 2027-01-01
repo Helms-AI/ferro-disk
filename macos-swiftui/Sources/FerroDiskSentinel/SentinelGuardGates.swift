@@ -12,6 +12,8 @@ public enum SentinelGitWorktreeState: Sendable, Equatable {
     case dirty(String)
     case unmerged(String)
     case unpushed(String)
+    case ignoredFiles(String)
+    case locked(String)
     case indeterminate(String)
 }
 
@@ -19,6 +21,36 @@ public protocol SentinelProcessProbe: Sendable {
     func openHandleHolder(forPath path: String) -> String?
     func activeBuildProcesses() -> [String]
     func hasMountedDiskImage(underPath path: String) -> Bool
+    /// One reading of every path in use, for checking many candidates.
+    func openPathSnapshot() -> SentinelOpenPathSnapshot?
+}
+
+extension SentinelProcessProbe {
+    public func openPathSnapshot() -> SentinelOpenPathSnapshot? { nil }
+}
+
+public struct SentinelOpenPathSnapshot: Sendable {
+    private let paths: [String]
+    private let holders: [String: String]
+
+    init(holders: [String: String]) {
+        self.holders = holders
+        // Byte order keeps everything under "folder/" in one run.
+        paths = holders.keys.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }
+    }
+
+    public func holder(forPath path: String) -> String? {
+        let target = VolumeDiskIndex.canonicalizePath(path)
+        if let holder = holders[target] { return holder }
+        let prefix = target + "/"
+        var low = 0, high = paths.count
+        while low < high {
+            let middle = (low + high) / 2
+            if paths[middle].utf8.lexicographicallyPrecedes(prefix.utf8) { low = middle + 1 } else { high = middle }
+        }
+        guard low < paths.count, paths[low].hasPrefix(prefix) else { return nil }
+        return holders[paths[low]]
+    }
 }
 
 public protocol SentinelGitSafetyProbe: Sendable {
@@ -33,6 +65,7 @@ public protocol SentinelPowerProbe: Sendable {
 public protocol SentinelFileExecutor: Sendable {
     func trashItem(atPath path: String) throws
     func unlinkCacheItem(atPath path: String) throws
+    func removeLinkedWorktree(atPath path: String) throws
     func runToolAdapter(_ adapter: SentinelToolAdapter, dryRun: Bool) throws -> String
 }
 
@@ -186,67 +219,65 @@ public struct DarwinProcessProbe: SentinelProcessProbe {
 
     public init() {}
 
+    /// `proc_listallpids` returns a process count, not a byte count.
+    static func liveProcessIds() -> [pid_t] {
+        var capacity = Int(proc_listallpids(nil, 0)) + 256
+        while capacity > 256 {
+            var pids = [pid_t](repeating: 0, count: capacity)
+            let count = Int(proc_listallpids(&pids, Int32(capacity * MemoryLayout<pid_t>.size)))
+            guard count > 0 else { return [] }
+            if count < capacity { return Array(pids.prefix(count)) }
+            capacity *= 2
+        }
+        return []
+    }
+
     public func openHandleHolder(forPath path: String) -> String? {
-        let stdTarget = URL(fileURLWithPath: path).standardizedFileURL.path
-        let countBytes = proc_listallpids(nil, 0)
-        guard countBytes > 0 else { return nil }
-        let estimatedCount = Int(countBytes) / MemoryLayout<pid_t>.size + 64
-        var pids = [pid_t](repeating: 0, count: estimatedCount)
-        let filledBytes = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
-        guard filledBytes > 0 else { return nil }
-        let pidCount = Int(filledBytes) / MemoryLayout<pid_t>.size
+        openPathSnapshot()?.holder(forPath: path)
+    }
+
+    /// Open files and working directories. The kernel reports resolved paths,
+    /// such as /private/var for /var.
+    public func openPathSnapshot() -> SentinelOpenPathSnapshot? {
         let selfPid = getpid()
+        var holders: [String: String] = [:]
+        for pid in Self.liveProcessIds() where pid > 1 && pid != selfPid {
+            let holder = "\(processName(pid: pid) ?? "pid-\(pid)")(pid=\(pid))"
 
-        for i in 0..<pidCount {
-            let pid = pids[i]
-            if pid <= 1 || pid == selfPid { continue }
+            var directories = proc_vnodepathinfo()
+            if proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &directories,
+                            Int32(MemoryLayout<proc_vnodepathinfo>.size)) > 0 {
+                let current = Self.string(from: &directories.pvi_cdir.vip_path)
+                if !current.isEmpty { holders[current] = holder }
+            }
 
-            let fdBufSize = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
-            if fdBufSize <= 0 { continue }
-            let fdCount = Int(fdBufSize) / MemoryLayout<proc_fdinfo>.size
-            if fdCount <= 0 || fdCount > 4096 { continue }
-            var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: fdCount)
-            let actualBytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &fds, fdBufSize)
-            let actualCount = Int(actualBytes) / MemoryLayout<proc_fdinfo>.size
-
-            for j in 0..<actualCount {
-                if fds[j].proc_fdtype != PROX_FDTYPE_VNODE { continue }
-                var vnodeInfo = vnode_fdinfowithpath()
-                let vSize = proc_pidfdinfo(
-                    pid,
-                    fds[j].proc_fd,
-                    PROC_PIDFDVNODEPATHINFO,
-                    &vnodeInfo,
-                    Int32(MemoryLayout<vnode_fdinfowithpath>.size)
-                )
-                if vSize <= 0 { continue }
-                let fdPath = withUnsafePointer(to: &vnodeInfo.pvip.vip_path) { ptr in
-                    ptr.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { cstr in
-                        String(cString: cstr)
-                    }
-                }
-                if fdPath == stdTarget || fdPath.hasPrefix(stdTarget + "/") {
-                    let procName = processName(pid: pid) ?? "pid-\(pid)"
-                    return "\(procName)(pid=\(pid))"
-                }
+            let needed = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+            guard needed > 0 else { continue }
+            var descriptors = [proc_fdinfo](
+                repeating: proc_fdinfo(), count: Int(needed) / MemoryLayout<proc_fdinfo>.size + 32)
+            let filled = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &descriptors,
+                                      Int32(descriptors.count * MemoryLayout<proc_fdinfo>.size))
+            guard filled > 0 else { continue }
+            for descriptor in descriptors.prefix(Int(filled) / MemoryLayout<proc_fdinfo>.size)
+            where descriptor.proc_fdtype == PROX_FDTYPE_VNODE {
+                var info = vnode_fdinfowithpath()
+                guard proc_pidfdinfo(pid, descriptor.proc_fd, PROC_PIDFDVNODEPATHINFO, &info,
+                                     Int32(MemoryLayout<vnode_fdinfowithpath>.size)) > 0 else { continue }
+                let path = Self.string(from: &info.pvip.vip_path)
+                if !path.isEmpty { holders[path] = holder }
             }
         }
-        return nil
+        return SentinelOpenPathSnapshot(holders: holders)
+    }
+
+    private static func string<Path>(from path: inout Path) -> String {
+        withUnsafeBytes(of: &path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
     }
 
     public func activeBuildProcesses() -> [String] {
-        let countBytes = proc_listallpids(nil, 0)
-        guard countBytes > 0 else { return [] }
-        let estimatedCount = Int(countBytes) / MemoryLayout<pid_t>.size + 64
-        var pids = [pid_t](repeating: 0, count: estimatedCount)
-        let filledBytes = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
-        guard filledBytes > 0 else { return [] }
-        let pidCount = Int(filledBytes) / MemoryLayout<pid_t>.size
         var found: Set<String> = []
 
-        for i in 0..<pidCount {
-            let pid = pids[i]
-            if pid <= 1 { continue }
+        for pid in Self.liveProcessIds() where pid > 1 {
             if let name = processName(pid: pid), Self.guardedBuildNames.contains(name) {
                 found.insert(name)
             }
@@ -305,6 +336,11 @@ public struct LiveGitSafetyProbe: SentinelGitSafetyProbe {
             return .primaryBranch("primary repository checkout")
         }
 
+        if let metadata = LinkedWorktreeDiscovery.metadataDirectory(atPath: path),
+           fm.fileExists(atPath: metadata + "/locked") {
+            return .locked("worktree is locked")
+        }
+
         guard let branch = runGit(["rev-parse", "--abbrev-ref", "HEAD"], in: path) else {
             return .indeterminate("unable to inspect branch")
         }
@@ -327,17 +363,32 @@ public struct LiveGitSafetyProbe: SentinelGitSafetyProbe {
         let mergedTargets = ["origin/main", "origin/develop", "main", "develop", "master"]
         for base in mergedTargets {
             if runGitStatus(["merge-base", "--is-ancestor", "HEAD", base], in: path) == 0 {
-                return .cleanMergedSecondary
+                return ignoredFilesState(atPath: path)
             }
         }
         return .unmerged("branch '\(branch)' is not merged into main/develop")
+    }
+
+    /// `git status` hides ignored files, but removing the worktree deletes them.
+    private func ignoredFilesState(atPath path: String) -> SentinelGitWorktreeState {
+        guard let listing = runGit(
+            ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], in: path
+        ) else {
+            return .indeterminate("unable to list ignored files")
+        }
+        let personal = listing.split(separator: "\0").filter { entry in
+            !entry.split(separator: "/").contains { LinkedWorktreeDiscovery.rebuildableNames.contains(String($0)) }
+        }
+        guard let first = personal.first else { return .cleanMergedSecondary }
+        let more = personal.count > 1 ? " and \(personal.count - 1) more" : ""
+        return .ignoredFiles("ignored files would be lost: \(first)\(more)")
     }
 
     private func runGit(_ args: [String], in dir: String) -> String? {
         let proc = Process()
         let out = Pipe()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        proc.arguments = ["-C", dir] + args
+        proc.arguments = ["--no-optional-locks", "-C", dir] + args
         proc.standardOutput = out
         proc.standardError = FileHandle.nullDevice
         proc.standardInput = FileHandle.nullDevice
@@ -355,7 +406,7 @@ public struct LiveGitSafetyProbe: SentinelGitSafetyProbe {
     private func runGitStatus(_ args: [String], in dir: String) -> Int32 {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        proc.arguments = ["-C", dir] + args
+        proc.arguments = ["--no-optional-locks", "-C", dir] + args
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
         proc.standardInput = FileHandle.nullDevice
@@ -391,6 +442,11 @@ public struct DarwinPowerProbe: SentinelPowerProbe {
 
 // MARK: - Live File & Allowlisted Tool Adapter Executor
 
+public struct SentinelWorktreeRemovalError: Error, Equatable, Sendable, LocalizedError {
+    public let reason: String
+    public var errorDescription: String? { reason }
+}
+
 public struct LiveSentinelExecutor: SentinelFileExecutor {
     public init() {}
 
@@ -400,6 +456,30 @@ public struct LiveSentinelExecutor: SentinelFileExecutor {
 
     public func unlinkCacheItem(atPath path: String) throws {
         try FileManager.default.removeItem(atPath: path)
+    }
+
+    /// Git repeats its own clean and lock checks here, because `--force` is
+    /// never passed. The branch and its commits stay in the repository.
+    public func removeLinkedWorktree(atPath path: String) throws {
+        guard let metadata = LinkedWorktreeDiscovery.metadataDirectory(atPath: path) else {
+            throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: path])
+        }
+        // <repository>/worktrees/<name>
+        let repository = URL(fileURLWithPath: metadata).deletingLastPathComponent().deletingLastPathComponent().path
+        let proc = Process()
+        let errors = Pipe()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        proc.arguments = ["--git-dir", repository, "worktree", "remove", path]
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = errors
+        proc.standardInput = FileHandle.nullDevice
+        try proc.run()
+        let message = errors.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        guard proc.terminationStatus == 0 else {
+            throw SentinelWorktreeRemovalError(
+                reason: String(decoding: message, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+        }
     }
 
     public func runToolAdapter(_ adapter: SentinelToolAdapter, dryRun: Bool) throws -> String {

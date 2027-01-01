@@ -72,6 +72,7 @@ public actor SentinelGuardedPipeline {
             .map(\.path)
         let activeBuilds = processProbe.activeBuildProcesses()
         let onAcPower = powerProbe.isOnAcPower()
+        var openPaths: SentinelOpenPathSnapshot?
 
         var matched: [SentinelActionMatch] = []
         var deadLetters: [SentinelDeadLetterEntry] = []
@@ -207,8 +208,14 @@ public actor SentinelGuardedPipeline {
                 continue
             }
 
-            if profile.guards.requireNoOpenHandles {
-                if let holder = processProbe.openHandleHolder(forPath: stdPath) {
+            if profile.guards.requireNoOpenHandles || profile.action.kind == .pruneGitWorktrees {
+                // Share one reading between candidates, but look again
+                // immediately before changing anything.
+                if openPaths == nil { openPaths = processProbe.openPathSnapshot() }
+                let holder = willMutate || openPaths == nil
+                    ? processProbe.openHandleHolder(forPath: stdPath)
+                    : openPaths?.holder(forPath: stdPath)
+                if let holder {
                     let entry = SentinelDeadLetterEntry(
                         timestamp: now,
                         profileId: profile.id,
@@ -234,7 +241,9 @@ public actor SentinelGuardedPipeline {
                 }
             }
 
-            if !activeBuilds.isEmpty && (profile.category == .caches || profile.category == .worktrees) {
+            // Shared caches serve every build. A worktree only matters to
+            // processes using it, which the check above already covers.
+            if !activeBuilds.isEmpty && profile.category == .caches {
                 let entry = SentinelDeadLetterEntry(
                     timestamp: now,
                     profileId: profile.id,
@@ -270,6 +279,8 @@ public actor SentinelGuardedPipeline {
                      .dirty(let detail),
                      .unmerged(let detail),
                      .unpushed(let detail),
+                     .ignoredFiles(let detail),
+                     .locked(let detail),
                      .indeterminate(let detail):
                     let entry = SentinelDeadLetterEntry(
                         timestamp: now,
@@ -325,7 +336,18 @@ public actor SentinelGuardedPipeline {
                     switch profile.action.kind {
                     case .notifyOnly:
                         outcomeLabel = "Observed (Alert Only)"
-                    case .trashPaths, .pruneGitWorktrees:
+                    case .pruneGitWorktrees:
+                        // Git removal bypasses the Trash, so Auto-Trash only reports it.
+                        if effectiveMode == .guardedReclaim {
+                            try executor.removeLinkedWorktree(atPath: stdPath)
+                            didExecute = true
+                            totalReclaimedBytes += candidate.bytes
+                            mutatedProfiles.insert(profile.id)
+                            outcomeLabel = "Removed worktree, kept branch"
+                        } else {
+                            outcomeLabel = "Observed (removal needs Guarded Reclaim)"
+                        }
+                    case .trashPaths:
                         try executor.trashItem(atPath: stdPath)
                         didExecute = true
                         totalReclaimedBytes += candidate.bytes
@@ -459,6 +481,9 @@ public actor SentinelGuardedPipeline {
         now: Date
     ) -> SentinelJobProfile? {
         for profile in profiles {
+            if profile.action.kind == .pruneGitWorktrees,
+               !LinkedWorktreeDiscovery.isStandaloneDirectory(stdPath) { continue }
+
             let excluded = profile.guards.excludeGlobs.contains { glob in
                 SentinelGlobMatcher.matches(path: stdPath, glob: glob, homeDirectory: homeDirectory)
             }

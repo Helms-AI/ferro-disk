@@ -533,6 +533,11 @@ private final class RecordingSentinelExecutor: SentinelFileExecutor, @unchecked 
         _unlinked.append(path)
     }
 
+    func removeLinkedWorktree(atPath path: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        _trashed.append(path)
+    }
+
     func runToolAdapter(_ adapter: SentinelToolAdapter, dryRun: Bool) throws -> String {
         lock.lock(); defer { lock.unlock() }
         _adapters.append(adapter)
