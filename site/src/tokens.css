@@ -14,9 +14,11 @@
   --duration-fast: 120ms;
   --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
   --color-elevated: #1c212e;
-  --color-border: #3e4860;
+  --color-border: #64748b;
   --color-ink: #f1f5f9;
-  --color-ink-muted: #a1adbf;
+  --color-ink-muted: #a9b4c5;
+  --color-accent-text: #fca5a5;
+  --color-accent-fill: color-mix(in oklab, #b91c1c, #000 9%);
   --color-on-accent: #ffffff;
   --font-display: Syne, sans-serif;
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -42,9 +44,11 @@
   --duration-fast: 120ms;
   --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
   --color-elevated: #e2e8f0;
-  --color-border: #94a3b8;
+  --color-border: #64748b;
   --color-ink: #0f172a;
-  --color-ink-muted: #475569;
+  --color-ink-muted: #3d4a5e;
+  --color-accent-text: #991b1b;
+  --color-accent-fill: color-mix(in oklab, #b91c1c, #000 9%);
   --color-on-accent: #ffffff;
   --font-display: Syne, sans-serif;
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;

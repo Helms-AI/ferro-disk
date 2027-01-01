@@ -1,0 +1,47 @@
+# Turn on the background guard
+
+Let FerroDisk watch the disk while you work, and tell you before it fills up.
+
+The guard is called **Sentinel Disk Protector** in the app. **It is off until you turn it on.**
+
+![The guard with its list of jobs. The guard is off, and every job is set to Observe & Alert.](/images/app-sentinel.avif)
+
+## Turn it on
+
+1. Go to **Sentinel**, then **Overview**.
+2. Leave the mode on **Observe & Alert**.
+3. Turn on the switch. macOS may ask you to allow it in Login Items.
+
+## Choose how much it may do
+
+| Mode | What it may do |
+|---|---|
+| Observe & Alert | Only tells you. Nothing moves. This is the setting you start with. |
+| Auto-Trash Safe | Moves files that pass every check to the Trash. |
+| Guarded Reclaim | Can also **delete caches for good**, without using the Trash. |
+
+The mode at the top is the most that any job may do. A job can be set lower, never higher.
+
+> Guarded Reclaim is the one place where FerroDisk deletes without the Trash. Use it only for caches that your tools can rebuild. Jobs that run a tool’s own cleaner, such as `docker builder prune` or `brew cleanup`, also delete for good.
+
+## Try a job first
+
+Select **Dry-Run** beside a job, or **Simulate** for all of them. You see what each job would do today, and nothing moves.
+
+## What happens before it touches a file
+
+Nine steps run in order. If one fails, the file stays.
+
+1. Something happened that is worth looking at, such as low space or fast growth.
+2. A job that is turned on covers the file.
+3. That job has not just run.
+4. The file is not in a [protected place](safety).
+5. You have not asked FerroDisk to keep it.
+6. It is not in iCloud or another synced folder.
+7. No app has it open.
+8. If it is a Git worktree, it is clean and merged.
+9. The job is still under its limit for this run. A receipt is saved.
+
+## Next
+
+Change the jobs, or write your own, in [Guard jobs](guard-profiles).

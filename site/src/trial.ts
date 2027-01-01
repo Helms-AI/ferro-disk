@@ -14,7 +14,7 @@ const pieces: readonly Piece[] = [
   { name: 'Projects', path: '~/Code', size: 92 },
   { name: 'Downloads', path: '~/Downloads', size: 47 }
 ];
-const refused = ['/System', '/usr', '/bin', '/sbin', '/Library/Apple'];
+const refused = ['/System', '/usr', '/bin', '/sbin', '/Library/Apple', '/var/db', '/var/vm'];
 const isRefused = (path: string): boolean => refused.some(root => path === root || path.startsWith(`${root}/`));
 
 type Stage = 'pick' | 'rehearsed' | 'moved';
