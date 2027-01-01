@@ -512,7 +512,7 @@ public struct AdaptiveBurstCoalescer: Sendable {
             normalDebounceSeconds: TimeInterval = 0.75,
             burstDebounceSeconds: TimeInterval = 3.0,
             burstThresholdPerTwoSeconds: Int = 200,
-            maxDirtyPaths: Int = 10_000
+            maxDirtyPaths: Int = 50_000
         ) {
             self.normalDebounceSeconds = normalDebounceSeconds
             self.burstDebounceSeconds = burstDebounceSeconds
@@ -528,7 +528,11 @@ public struct AdaptiveBurstCoalescer: Sendable {
         public let dirtySubtrees: [String]
         public let maxEventId: UInt64
         public let sawHistoryDone: Bool
+        /// Events were lost, so folders outside this plan may be out of date.
         public let needsFullRescan: Bool
+        /// Changed folders left for later because their last scan was slow.
+        public let deferredDirs: [String]
+        public let deferredSubtrees: [String]
     }
 
     private var dirtyDirs: Set<String> = []
@@ -536,6 +540,8 @@ public struct AdaptiveBurstCoalescer: Sendable {
     private var maxEventId: UInt64 = 0
     private var sawHistoryDone = false
     private var needsFullRescan = false
+    /// The queue outgrew its memory limit and stopped recording folders.
+    private var overflowed = false
     private var eventTimestamps: [CFAbsoluteTime] = []
     private var eventTimestampsHead = 0
 
@@ -549,7 +555,7 @@ public struct AdaptiveBurstCoalescer: Sendable {
         normalDebounceSeconds: TimeInterval = 0.75,
         burstDebounceSeconds: TimeInterval = 3.0,
         burstThresholdPerTwoSeconds: Int = 200,
-        maxDirtyPaths: Int = 10_000,
+        maxDirtyPaths: Int = 50_000,
         canonicalizePath: @escaping PathCanonicalizer = VolumeDiskIndex.canonicalizePath
     ) {
         self.normalDebounceSeconds = normalDebounceSeconds
@@ -613,7 +619,7 @@ public struct AdaptiveBurstCoalescer: Sendable {
                 continue
             }
 
-            if needsFullRescan {
+            if overflowed {
                 continue
             }
 
@@ -621,7 +627,8 @@ public struct AdaptiveBurstCoalescer: Sendable {
                 || (flag & UInt32(kFSEventStreamEventFlagKernelDropped)) != 0
                 || (flag & UInt32(kFSEventStreamEventFlagUserDropped)) != 0
                 || (flag & UInt32(kFSEventStreamEventFlagRootChanged)) != 0 {
-                escalateToFullRescan()
+                // The folders that were reported are still worth reading now.
+                needsFullRescan = true
                 continue
             }
 
@@ -629,6 +636,11 @@ public struct AdaptiveBurstCoalescer: Sendable {
             if let volumeRoot, MangoScanPolicy.excludesFromBackgroundIndex(raw, root: volumeRoot) { continue }
             let canonical = canonicalizePath(raw)
             if let volumeRoot, raw != canonical, MangoScanPolicy.excludesFromBackgroundIndex(canonical, root: volumeRoot) { continue }
+
+            if canonical == volumeRoot, (flag & UInt32(kFSEventStreamEventFlagMustScanSubDirs)) != 0 {
+                needsFullRescan = true
+                continue
+            }
 
             // A rolled-up leaf always needs one recursive scan, regardless of
             // how many descendants changed. Count that work before the cap.
@@ -643,9 +655,15 @@ public struct AdaptiveBurstCoalescer: Sendable {
             }
 
             if dirtyDirs.count + dirtySubtrees.count >= maxDirtyPaths {
-                escalateToFullRescan()
+                discardOverflowingPaths()
             }
         }
+    }
+
+    /// Queue folders that an earlier session had not read yet.
+    mutating func restore(_ work: PendingIndexWork) {
+        dirtyDirs.formUnion(work.directories)
+        dirtySubtrees.formUnion(work.subtrees)
     }
 
     public func currentDebounceSeconds() -> TimeInterval {
@@ -695,21 +713,6 @@ public struct AdaptiveBurstCoalescer: Sendable {
         now: CFAbsoluteTime,
         throttle: HotDirectoryThrottle?
     ) -> FlushPlan {
-        if needsFullRescan {
-            let plan = FlushPlan(
-                dirtyDirs: [],
-                dirtySubtrees: [],
-                maxEventId: maxEventId,
-                sawHistoryDone: sawHistoryDone,
-                needsFullRescan: true
-            )
-            dirtyDirs.removeAll(keepingCapacity: false)
-            dirtySubtrees.removeAll(keepingCapacity: false)
-            sawHistoryDone = false
-            needsFullRescan = false
-            return plan
-        }
-
         let readySubtreesRaw: [String]
         var deferredSubtrees: Set<String> = []
         let readyDirsRaw: [String]
@@ -773,17 +776,21 @@ public struct AdaptiveBurstCoalescer: Sendable {
         let plan = FlushPlan(
             dirtyDirs: filteredDirs,
             dirtySubtrees: collapsedSubtrees,
-            maxEventId: hasDeferred ? 0 : maxEventId,
+            maxEventId: maxEventId,
             sawHistoryDone: sawHistoryDone,
-            needsFullRescan: false
+            needsFullRescan: needsFullRescan,
+            deferredDirs: deferredDirs.sorted(),
+            deferredSubtrees: deferredSubtrees.sorted()
         )
         sawHistoryDone = false
         needsFullRescan = false
+        overflowed = false
         return plan
     }
 
-    private mutating func escalateToFullRescan() {
+    private mutating func discardOverflowingPaths() {
         needsFullRescan = true
+        overflowed = true
         dirtyDirs.removeAll(keepingCapacity: false)
         dirtySubtrees.removeAll(keepingCapacity: false)
     }
@@ -843,6 +850,8 @@ public actor DiskIndexCoordinator {
         let sawHistoryDone: Bool
         let directoryDurations: [String: TimeInterval]
         let subtreeDurations: [String: TimeInterval]
+        /// Changed folders this step did not reach.
+        let unread: PendingIndexWork
 
         init(
             updated: VolumeDiskIndex,
@@ -851,7 +860,8 @@ public actor DiskIndexCoordinator {
             didCheckpoint: Bool,
             sawHistoryDone: Bool,
             directoryDurations: [String: TimeInterval] = [:],
-            subtreeDurations: [String: TimeInterval] = [:]
+            subtreeDurations: [String: TimeInterval] = [:],
+            unread: PendingIndexWork = PendingIndexWork()
         ) {
             self.updated = updated
             self.didChange = didChange
@@ -860,6 +870,7 @@ public actor DiskIndexCoordinator {
             self.sawHistoryDone = sawHistoryDone
             self.directoryDurations = directoryDurations
             self.subtreeDurations = subtreeDurations
+            self.unread = unread
         }
     }
 
@@ -914,12 +925,13 @@ public actor DiskIndexCoordinator {
         var isWatchingLive: Bool
         var isBuilding: Bool
         var repairPacer: RepairPacer?
-        var automaticRebuild = false
-        var needsRepair = false
-        var canReplayRepair = false
         var reconcileTask: Task<Void, Never>?
-        var repairTask: Task<Void, Never>?
-        let earliestRepair: Date
+        /// Waits for the next step of the folder check.
+        var checkTask: Task<Void, Never>?
+        var isCheckingFolders = false
+        /// Check steps and live updates take turns, so neither waits for long.
+        var updateGoesNext = false
+        var hardlinks = VolumeDiskIndex.HardlinkLedger()
         var isReconciling: Bool
         var onChange: StatsHandler?
 
@@ -942,10 +954,6 @@ public actor DiskIndexCoordinator {
             onChange: StatsHandler?
         ) {
             self.slotToken = slotToken
-            // Revision one is a full snapshot, including on a fresh app launch.
-            self.earliestRepair = index.revision == 1
-                ? Date(timeIntervalSince1970: index.capturedAtEpoch + 1_800)
-                : .distantPast
             self.index = index
             self.coalescer = coalescer
             self.throttle = throttle
@@ -967,8 +975,9 @@ public actor DiskIndexCoordinator {
             reconcileTask?.cancel()
             reconcileTask = nil
             isReconciling = false
-            repairTask?.cancel()
-            repairTask = nil
+            isCheckingFolders = false
+            checkTask?.cancel()
+            checkTask = nil
             flushTask?.cancel()
             flushTask = nil
             scheduledFlushDeadline = nil
@@ -980,7 +989,7 @@ public actor DiskIndexCoordinator {
 
         deinit {
             reconcileTask?.cancel()
-            repairTask?.cancel()
+            checkTask?.cancel()
             flushTask?.cancel()
             watcher?.stop()
             batchRelay?.stop()
@@ -1011,8 +1020,9 @@ public actor DiskIndexCoordinator {
         self.coalescerConfiguration = coalescerConfiguration
         self.throttlePolicy = throttlePolicy
         self.startLiveWatcher = true
+        self.stepSeconds = 3
         self.nowProvider = { CFAbsoluteTimeGetCurrent() }
-        self.reconcileExecutor = Self.defaultReconcileExecutor
+        self.reconcileExecutor = Self.makeReconcileExecutor(stepSeconds: self.stepSeconds)
         self.fullBuildExecutor = Self.defaultFullBuildExecutor
     }
 
@@ -1022,6 +1032,7 @@ public actor DiskIndexCoordinator {
         coalescerConfiguration: AdaptiveBurstCoalescer.Configuration = .default,
         throttlePolicy: HotDirectoryThrottle.Policy = .default,
         startLiveWatcher: Bool,
+        stepSeconds: TimeInterval = 3,
         nowProvider: @escaping ClockProvider = { CFAbsoluteTimeGetCurrent() },
         reconcileExecutor: ReconcileExecutor? = nil,
         fullBuildExecutor: FullBuildExecutor? = nil
@@ -1031,8 +1042,9 @@ public actor DiskIndexCoordinator {
         self.coalescerConfiguration = coalescerConfiguration
         self.throttlePolicy = throttlePolicy
         self.startLiveWatcher = startLiveWatcher
+        self.stepSeconds = stepSeconds
         self.nowProvider = nowProvider
-        self.reconcileExecutor = reconcileExecutor ?? Self.defaultReconcileExecutor
+        self.reconcileExecutor = reconcileExecutor ?? Self.makeReconcileExecutor(stepSeconds: self.stepSeconds)
         self.fullBuildExecutor = fullBuildExecutor ?? Self.defaultFullBuildExecutor
     }
 
@@ -1068,9 +1080,17 @@ public actor DiskIndexCoordinator {
 
         let liveUUID = VolumeDiskIndex.resolveVolumeUUID(forPath: canonical)
 
-        if let loaded = VolumeIndexSnapshotStore.loadCheckpoint(forRootPath: canonical, baseDirectory: baseDirectory),
+        if var loaded = VolumeIndexSnapshotStore.loadCheckpoint(forRootPath: canonical, baseDirectory: baseDirectory),
            loaded.lastEventId != 0,
            (liveUUID.isEmpty || loaded.volumeUUID.isEmpty || loaded.volumeUUID == liveUUID) {
+            let newest = VolumeDiskIndex.currentEventId()
+            if loaded.lastEventId > newest {
+                // macOS restarted its event numbering. Waiting for the old
+                // marker would silently miss every change until then.
+                Self.log.notice("Event history restarted for \(canonical, privacy: .private). Checking folders again.")
+                loaded.lastEventId = newest
+                loaded.noteLostEvents()
+            }
             let (watcher, relay) = makeWatcherAndRelay(rootPath: canonical, sinceWhen: loaded.lastEventId)
             let token = allocateSlotToken()
             let slot = VolumeSlot(
@@ -1089,7 +1109,10 @@ public actor DiskIndexCoordinator {
                 isReconciling: false,
                 onChange: onChange
             )
+            slot.coalescer.restore(loaded.pendingWork)
             slots[canonical] = slot
+            scheduleFlushIfNeeded(for: slot, rootPath: canonical, now: nowProvider())
+            scheduleCheckIfNeeded(for: slot, rootPath: canonical)
             if let cb = onChange {
                 cb(loaded.stats(isBuilding: false, isCatchingUp: true, isWatchingLive: false))
             }
@@ -1108,7 +1131,7 @@ public actor DiskIndexCoordinator {
 
         guard let slot = slots.removeValue(forKey: canonical) else { return }
         slot.teardown()
-        if slot.isDirty && !slot.needsRepair {
+        if slot.isDirty {
             let url = VolumeIndexSnapshotStore.snapshotURL(forRootPath: canonical, baseDirectory: baseDirectory)
             try? slot.index.save(to: url)
         }
@@ -1128,7 +1151,7 @@ public actor DiskIndexCoordinator {
     }
 
     public func flushCheckpoints() {
-        for (root, slot) in slots where slot.isDirty && !slot.needsRepair {
+        for (root, slot) in slots where slot.isDirty {
             let url = VolumeIndexSnapshotStore.snapshotURL(forRootPath: root, baseDirectory: baseDirectory)
             do { try slot.index.save(to: url) } catch { continue }
             slot.isDirty = false
@@ -1137,13 +1160,15 @@ public actor DiskIndexCoordinator {
     }
 
     public enum BackgroundWork: String, Sendable {
-        case idle, reconciliation, automaticRebuild
+        case idle, reconciliation, folderCheck
     }
 
     private var resumeLiveIndexAt: CFAbsoluteTime = 0
+    /// Longest run of background reading before results are kept and may be saved.
+    private let stepSeconds: TimeInterval
 
     public func backgroundWork() -> BackgroundWork {
-        if slots.values.contains(where: { $0.isBuilding && $0.automaticRebuild }) { return .automaticRebuild }
+        if slots.values.contains(where: \.isCheckingFolders) { return .folderCheck }
         return slots.values.contains { !$0.isBuilding && $0.isReconciling } ? .reconciliation : .idle
     }
 
@@ -1165,6 +1190,9 @@ public actor DiskIndexCoordinator {
             slot.flushTask = nil
             slot.scheduledFlushDeadline = nil
             scheduleFlushIfNeeded(for: slot, rootPath: root, now: now)
+            slot.checkTask?.cancel()
+            slot.checkTask = nil
+            scheduleCheckIfNeeded(for: slot, rootPath: root)
         }
     }
 
@@ -1304,26 +1332,15 @@ public actor DiskIndexCoordinator {
     private func scheduleFullBuild(
         rootPath: String,
         maxConcurrency: Int,
-        onChange: StatsHandler?,
-        automatic: Bool = false
+        onChange: StatsHandler?
     ) {
         buildingRoots.insert(rootPath)
-        let pacer = automatic ? RepairPacer(priority: scanPriority) : nil
         if let existing = slots[rootPath] {
-            existing.repairPacer = pacer
-            existing.automaticRebuild = automatic
             existing.isBuilding = true
             existing.isWatchingLive = false
             existing.onChange = onChange ?? existing.onChange
             existing.teardown()
             existing.coalescer = AdaptiveBurstCoalescer(configuration: coalescerConfiguration)
-            if automatic {
-                // Collect deltas while a paced repair runs. Replaying the entire
-                // build interval at once can overflow the macOS event stream.
-                let (watcher, relay) = makeWatcherAndRelay(rootPath: rootPath, sinceWhen: 0)
-                existing.watcher = watcher
-                existing.batchRelay = relay
-            }
             if let cb = existing.onChange {
                 cb(existing.index.stats(isBuilding: true, isCatchingUp: existing.isCatchingUp, isWatchingLive: false))
             }
@@ -1347,9 +1364,7 @@ public actor DiskIndexCoordinator {
             ))
         }
 
-        var buildConfig = config
-        buildConfig.repairPriority = automatic ? scanPriority : nil
-        let cfg = buildConfig
+        let cfg = config
         let baseDir = baseDirectory
         let volUUID = VolumeDiskIndex.resolveVolumeUUID(forPath: rootPath)
         let emitter = onChange.map { BuildProgressEmitter(rootPath: rootPath, volumeUUID: volUUID, handler: $0) }
@@ -1366,10 +1381,7 @@ public actor DiskIndexCoordinator {
             let stopped = OSAllocatedUnfairLock(initialState: false)
             let built = await withTaskCancellationHandler {
                 await buildExecutor(rootPath, cfg, maxConcurrency,
-                                    {
-                                        pacer?.waitIfNeeded { stopped.withLock { $0 } }
-                                        return stopped.withLock { $0 }
-                                    }, progressCb)
+                                    { stopped.withLock { $0 } }, progressCb)
             } onCancel: {
                 stopped.withLock { $0 = true }
             }
@@ -1391,8 +1403,7 @@ public actor DiskIndexCoordinator {
         guard let built else {
             if let existing = slots[rootPath] {
                 existing.isBuilding = false
-                existing.repairPacer = nil
-                existing.automaticRebuild = false
+                existing.coalescer.restore(existing.index.pendingWork)
                 existing.isWatchingLive = existing.watcher?.isRunning ?? false
                 if existing.watcher == nil && existing.batchRelay == nil {
                     let (watcher, relay) = makeWatcherAndRelay(
@@ -1403,10 +1414,8 @@ public actor DiskIndexCoordinator {
                     existing.batchRelay = relay
                     existing.isWatchingLive = watcher?.isRunning ?? false
                 }
-                if existing.needsRepair {
-                    resumeLiveIndexAt = max(resumeLiveIndexAt, nowProvider() + 90)
-                    requestRepair(forRoot: rootPath, token: existing.slotToken)
-                }
+                scheduleFlushIfNeeded(for: existing, rootPath: rootPath, now: nowProvider())
+                scheduleCheckIfNeeded(for: existing, rootPath: rootPath)
             }
             return
         }
@@ -1414,21 +1423,8 @@ public actor DiskIndexCoordinator {
         let previousHandler = slots[rootPath]?.onChange
         var carriedThrottle = slots[rootPath]?.throttle ?? HotDirectoryThrottle(policy: throttlePolicy)
         carriedThrottle.pruneExpired(now: nowProvider())
-        let collectedDuringRepair = slots[rootPath]?.automaticRebuild == true
-        var pending = AdaptiveBurstCoalescer(configuration: coalescerConfiguration)
-        let watcher: FSEventsWatcher?
-        let relay: FSEventsBatchRelay
-        if let prev = slots[rootPath], prev.automaticRebuild, let liveRelay = prev.batchRelay,
-           !startLiveWatcher || prev.watcher?.isRunning == true {
-            watcher = prev.watcher
-            relay = liveRelay
-            pending = prev.coalescer
-            prev.watcher = nil
-            prev.batchRelay = nil
-        } else {
-            slots[rootPath]?.teardown()
-            (watcher, relay) = makeWatcherAndRelay(rootPath: rootPath, sinceWhen: built.lastEventId)
-        }
+        slots[rootPath]?.teardown()
+        let (watcher, relay) = makeWatcherAndRelay(rootPath: rootPath, sinceWhen: built.lastEventId)
 
         let handler = onChange ?? previousHandler
         let isWatchingLive = watcher?.isRunning ?? false
@@ -1436,7 +1432,7 @@ public actor DiskIndexCoordinator {
         slots[rootPath] = VolumeSlot(
             slotToken: token,
             index: built,
-            coalescer: pending,
+            coalescer: AdaptiveBurstCoalescer(configuration: coalescerConfiguration),
             throttle: carriedThrottle,
             watcher: watcher,
             batchRelay: relay,
@@ -1449,10 +1445,6 @@ public actor DiskIndexCoordinator {
             isReconciling: false,
             onChange: handler
         )
-        if let slot = slots[rootPath] {
-            slot.canReplayRepair = collectedDuringRepair
-            scheduleFlushIfNeeded(for: slot, rootPath: rootPath, now: nowProvider())
-        }
         if let cb = handler {
             cb(built.stats(isBuilding: false, isCatchingUp: false, isWatchingLive: isWatchingLive))
         }
@@ -1490,7 +1482,7 @@ public actor DiskIndexCoordinator {
     }
 
     func ingestBatches(_ batches: [FSEventsBatch], forRoot rootPath: String) {
-        guard let slot = slots[rootPath], !slot.isBuilding || slot.automaticRebuild else { return }
+        guard let slot = slots[rootPath], !slot.isBuilding else { return }
         let now = nowProvider()
         for batch in batches {
             slot.coalescer.ingest(batch, now: now, volumeRoot: rootPath,
@@ -1513,7 +1505,7 @@ public actor DiskIndexCoordinator {
             scheduledFlushDeadline: slot.scheduledFlushDeadline,
             pendingDirtyPathCount: slot.coalescer.pendingDirtyPathCount,
             cooledDirectoryCount: slot.throttle.activeCount(now: now),
-            isFullRescanPending: slot.coalescer.isFullRescanPending || slot.needsRepair,
+            isFullRescanPending: slot.coalescer.isFullRescanPending || slot.index.pendingWork.owesCheck,
             latestEventId: slot.coalescer.latestEventId
         )
     }
@@ -1529,28 +1521,76 @@ public actor DiskIndexCoordinator {
         }
     }
 
-    /// Replaying events collected during a long build can itself overflow
-    /// FSEvents. Keep the last good checkpoint until a repair succeeds.
-    private func requestRepair(forRoot root: String, token: UInt64) {
-        guard let slot = slots[root], slot.slotToken == token, !slot.isBuilding,
-              slot.repairTask == nil else { return }
-        slot.needsRepair = true
-        let delay = min(1_800, max(slot.earliestRepair.timeIntervalSinceNow, resumeLiveIndexAt - nowProvider()))
-        if delay <= 0 {
-            scheduleFullBuild(rootPath: root, maxConcurrency: 1, onChange: slot.onChange, automatic: true)
-            return
+    private static let log = Logger(subsystem: "ai.helms.ferrodisk", category: "DiskIndex")
+
+    /// Lost events leave the index uncertain, not useless. Re-read its folders
+    /// in short steps, so live updates and saves continue in between.
+    private func scheduleCheckIfNeeded(for slot: VolumeSlot, rootPath: String) {
+        guard !slot.isBuilding, !slot.isReconciling, slot.checkTask == nil,
+              slot.index.pendingWork.owesCheck, !isUpdateDue(slot) else { return }
+        if !slot.index.pendingWork.isChecking {
+            if let wait = slot.index.beginCheckIfDue() {
+                waitForCheck(slot, rootPath: rootPath, delay: wait)
+                return
+            }
+            slot.isDirty = true
+            slot.hardlinks = VolumeDiskIndex.HardlinkLedger()
+            Self.log.notice("Folder check started: \(slot.index.pendingWork.checkEnd) folder records.")
         }
-        slot.repairTask = Task { [weak self] in
+        waitForCheck(slot, rootPath: rootPath, delay: max(0.02, resumeLiveIndexAt - nowProvider()))
+    }
+
+    /// After a check step, a waiting live update runs before the next one.
+    private func isUpdateDue(_ slot: VolumeSlot) -> Bool {
+        guard slot.updateGoesNext, slot.flushTask != nil, let deadline = slot.scheduledFlushDeadline else { return false }
+        return deadline - nowProvider() <= max(stepSeconds, slot.coalescer.burstDebounceSeconds)
+    }
+
+    private func waitForCheck(_ slot: VolumeSlot, rootPath: String, delay: TimeInterval) {
+        let token = slot.slotToken
+        slot.checkTask = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             guard let self, !Task.isCancelled else { return }
-            await self.resumeRepair(forRoot: root, token: token)
+            await self.runCheckStep(forRoot: rootPath, token: token)
         }
     }
 
-    private func resumeRepair(forRoot root: String, token: UInt64) {
-        guard let slot = slots[root], slot.slotToken == token else { return }
-        slot.repairTask = nil
-        requestRepair(forRoot: root, token: token)
+    private func runCheckStep(forRoot rootPath: String, token: UInt64) {
+        guard let slot = slots[rootPath], slot.slotToken == token, !Task.isCancelled else { return }
+        slot.checkTask = nil
+        // A live update is running. It schedules the next step when it ends.
+        guard !slot.isBuilding, !slot.isReconciling, !isUpdateDue(slot) else { return }
+        guard slot.index.pendingWork.isChecking else {
+            scheduleCheckIfNeeded(for: slot, rootPath: rootPath)
+            return
+        }
+        slot.isReconciling = true
+        slot.isCheckingFolders = true
+        let snapshot = slot.index.forLiveUpdates(priority: scanPriority)
+        let pacer = RepairPacer(priority: scanPriority)
+        slot.repairPacer = pacer
+        let hardlinks = slot.hardlinks
+        let saves = Date().timeIntervalSince(slot.lastCheckpointAt) >= 30
+        let baseDir = baseDirectory
+        let stepSeconds = self.stepSeconds
+        slot.reconcileTask = Task.detached(priority: scanPriority == .low ? .background : .utility) { [weak self] in
+            var working = snapshot
+            let stop = ProcessInfo.processInfo.systemUptime + stepSeconds
+            let didChange = RepairPacer.$liveUpdate.withValue(pacer) {
+                working.continueCheck(ledger: hardlinks) { ProcessInfo.processInfo.systemUptime >= stop }
+            }
+            guard !Task.isCancelled, let self else { return }
+            let finished = !working.pendingWork.isChecking
+            let checkpoint = saves || finished ? PendingCheckpoint(index: working, baseDirectory: baseDir) : nil
+            defer { checkpoint?.discard() }
+            await self.finishFlush(
+                forRoot: rootPath,
+                expectedSlotToken: token,
+                outcome: ReconcileOutcome(updated: working, didChange: didChange, nextDirty: true,
+                                          didCheckpoint: false, sawHistoryDone: false),
+                checkpoint: checkpoint
+            )
+        }
     }
 
     private func scheduleFlushIfNeeded(
@@ -1635,44 +1675,41 @@ public actor DiskIndexCoordinator {
         slot.throttle.pruneExpired(now: now)
         let plan = slot.coalescer.drain(now: now, throttle: slot.throttle)
 
-        if plan.needsFullRescan || plan.dirtySubtrees.contains(rootPath) {
-            // A long repair may outlive the event buffer. Replay once from
-            // the last indexed event before falling back to a new traversal.
-            if slot.canReplayRepair, slot.index.lastEventId != 0, Date() < slot.earliestRepair {
-                slot.canReplayRepair = false
-                slot.watcher?.stop()
-                slot.batchRelay?.stop()
-                slot.coalescer = AdaptiveBurstCoalescer(configuration: coalescerConfiguration)
-                let (watcher, relay) = makeWatcherAndRelay(rootPath: rootPath, sinceWhen: slot.index.lastEventId)
-                slot.watcher = watcher
-                slot.batchRelay = relay
-                if !startLiveWatcher || watcher?.isRunning == true {
-                    slot.isCatchingUp = true
-                    slot.isWatchingLive = false
-                    return
-                }
-            }
-            requestRepair(forRoot: rootPath, token: slot.slotToken)
-            return
+        if plan.needsFullRescan {
+            Self.log.notice("macOS dropped file events. Folders will be checked again.")
+            slot.index.noteLostEvents()
+            slot.isDirty = true
         }
 
-        if plan.dirtySubtrees.isEmpty && plan.dirtyDirs.isEmpty && !plan.sawHistoryDone && plan.maxEventId <= slot.index.lastEventId {
+        if plan.dirtySubtrees.isEmpty && plan.dirtyDirs.isEmpty && !plan.sawHistoryDone {
+            // Nothing to read yet. Remember what is waiting and move on.
+            slot.updateGoesNext = false
+            if plan.maxEventId > slot.index.lastEventId {
+                slot.index.lastEventId = plan.maxEventId
+                slot.index.pendingWork.directories = plan.deferredDirs
+                slot.index.pendingWork.subtrees = plan.deferredSubtrees
+                slot.isDirty = true
+            }
             // Deferred cooled-down paths may still remain buffered; re-arm timer for earliest expiry.
             scheduleFlushIfNeeded(for: slot, rootPath: rootPath, now: now)
+            scheduleCheckIfNeeded(for: slot, rootPath: rootPath)
             return
         }
 
         slot.isReconciling = true
         let slotToken = slot.slotToken
-        let snapshotCopy = slot.index.forLiveUpdates(priority: scanPriority)
+        var snapshot = slot.index.forLiveUpdates(priority: scanPriority)
+        // Saved with the new marker, so these folders survive a restart.
+        snapshot.pendingWork.directories = plan.deferredDirs
+        snapshot.pendingWork.subtrees = plan.deferredSubtrees
+        let snapshotCopy = snapshot
         let pacer = RepairPacer(priority: scanPriority)
         slot.repairPacer = pacer
         let wasDirty = slot.isDirty
         let baseDir = baseDirectory
-        let shouldCheckpointAfter = !slot.needsRepair && (
-            forceCheckpoint || plan.sawHistoryDone
-            || (wasDirty && Date().timeIntervalSince(slot.lastCheckpointAt) >= 30.0)
-        )
+        let lastSaved = slot.lastCheckpointAt
+        let shouldCheckpointAfter = forceCheckpoint || plan.sawHistoryDone
+            || (wasDirty && Date().timeIntervalSince(lastSaved) >= 30.0)
         let executor = reconcileExecutor
 
         slot.reconcileTask = Task.detached(priority: scanPriority == .low ? .background : .utility) { [weak self] in
@@ -1680,7 +1717,8 @@ public actor DiskIndexCoordinator {
                 await executor(snapshotCopy, plan, rootPath, wasDirty, shouldCheckpointAfter, baseDir)
             }
             guard !Task.isCancelled, let self else { return }
-            let checkpoint = shouldCheckpointAfter && outcome.nextDirty && !outcome.didCheckpoint
+            let isDue = shouldCheckpointAfter || Date().timeIntervalSince(lastSaved) >= 30
+            let checkpoint = isDue && outcome.nextDirty && !outcome.didCheckpoint
                 ? PendingCheckpoint(index: outcome.updated, baseDirectory: baseDir) : nil
             defer { checkpoint?.discard() }
             await self.finishFlush(
@@ -1701,10 +1739,17 @@ public actor DiskIndexCoordinator {
         guard !Task.isCancelled, let slot = slots[rootPath], slot.slotToken == expectedSlotToken else { return }
         slot.reconcileTask = nil
         slot.repairPacer = nil
-        let saved = outcome.didCheckpoint || (!slot.needsRepair && checkpoint?.publish() == true)
+        let saved = outcome.didCheckpoint || checkpoint?.publish() == true
         let now = nowProvider()
+        let wasChecking = slot.isCheckingFolders
         slot.index = outcome.updated
         slot.isReconciling = false
+        slot.isCheckingFolders = false
+        slot.updateGoesNext = wasChecking
+        slot.coalescer.restore(outcome.unread)
+        if wasChecking, !slot.index.pendingWork.isChecking {
+            Self.log.notice("Folder check finished.")
+        }
         slot.isDirty = outcome.nextDirty && !saved
         if saved {
             slot.lastCheckpointAt = Date()
@@ -1729,8 +1774,9 @@ public actor DiskIndexCoordinator {
         )
         let handler = slot.onChange
         scheduleFlushIfNeeded(for: slot, rootPath: rootPath, now: now)
+        scheduleCheckIfNeeded(for: slot, rootPath: rootPath)
 
-        if (outcome.didChange || outcome.sawHistoryDone), let cb = handler {
+        if (outcome.didChange || outcome.sawHistoryDone || wasChecking), let cb = handler {
             cb(statsSnapshot)
         }
     }
@@ -1745,15 +1791,40 @@ public actor DiskIndexCoordinator {
         )
     }
 
-    private static let defaultReconcileExecutor: ReconcileExecutor = { snapshotCopy, plan, _, wasDirty, _, _ in
-        var working = snapshotCopy
+    private static func makeReconcileExecutor(stepSeconds: TimeInterval) -> ReconcileExecutor {
+        { snapshot, plan, _, wasDirty, _, _ in
+            reconcile(snapshot, plan: plan, wasDirty: wasDirty, stepSeconds: stepSeconds)
+        }
+    }
+
+    /// Read changed folders until the step ends. The rest stays owed, so a
+    /// long catch-up is saved as it goes. Random order keeps folders that
+    /// change constantly from holding back the others.
+    private static func reconcile(
+        _ snapshot: VolumeDiskIndex,
+        plan: AdaptiveBurstCoalescer.FlushPlan,
+        wasDirty: Bool,
+        stepSeconds: TimeInterval
+    ) -> ReconcileOutcome {
+        var working = snapshot
+        let stop = ProcessInfo.processInfo.systemUptime + stepSeconds
+        var hasReadOne = false
+        func stepIsOver() -> Bool {
+            defer { hasReadOne = true }
+            return hasReadOne && ProcessInfo.processInfo.systemUptime >= stop
+        }
+        var unread = PendingIndexWork()
         var didChange = false
         var visitedLeaves: Set<String> = []
         var directoryDurations: [String: TimeInterval] = [:]
         var subtreeDurations: [String: TimeInterval] = [:]
 
-        for sub in plan.dirtySubtrees {
+        for sub in plan.dirtySubtrees.shuffled() {
             if Task.isCancelled { break }
+            if stepIsOver() {
+                unread.subtrees.append(sub)
+                continue
+            }
             let leaf = working.coveringRolledUpLeafPath(forPath: sub)
             if let leaf, !visitedLeaves.insert(leaf).inserted { continue }
             let startedAt = CFAbsoluteTimeGetCurrent()
@@ -1765,8 +1836,12 @@ public actor DiskIndexCoordinator {
                 subtreeDurations[throttleKey] = elapsed
             }
         }
-        for dir in plan.dirtyDirs {
+        for dir in plan.dirtyDirs.shuffled() {
             if Task.isCancelled { break }
+            if stepIsOver() {
+                unread.directories.append(dir)
+                continue
+            }
             let leaf = working.coveringRolledUpLeafPath(forPath: dir)
             if let leaf, !visitedLeaves.insert(leaf).inserted { continue }
             let startedAt = CFAbsoluteTimeGetCurrent()
@@ -1787,6 +1862,9 @@ public actor DiskIndexCoordinator {
             working.lastEventId = plan.maxEventId
         }
 
+        working.pendingWork.directories += unread.directories
+        working.pendingWork.subtrees += unread.subtrees
+
         let nextDirty = wasDirty || didChange || advancedEventId
         if plan.dirtyDirs.count + plan.dirtySubtrees.count >= 20 {
             malloc_zone_pressure_relief(nil, 0)
@@ -1799,7 +1877,8 @@ public actor DiskIndexCoordinator {
             didCheckpoint: false,
             sawHistoryDone: plan.sawHistoryDone,
             directoryDurations: directoryDurations,
-            subtreeDurations: subtreeDurations
+            subtreeDurations: subtreeDurations,
+            unread: unread
         )
     }
 
