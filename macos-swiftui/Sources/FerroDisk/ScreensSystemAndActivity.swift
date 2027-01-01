@@ -2514,11 +2514,12 @@ struct PreferencesUtilitySheet: View {
                             .clipShape(RoundedRectangle(cornerRadius: theme.radiusMd, style: .continuous))
                     }
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("FERRO")
+                        Text("FerroDisk")
                             .font(theme.displayFont(18, weight: .bold))
                             .tracking(1.2)
                             .foregroundStyle(theme.textPrimary)
-                        Text("Native macOS · Ferro v0.3.0")
+                        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+                        Text(version.map { "Native macOS · v\($0)" } ?? "Native macOS")
                             .font(theme.monoFont(11))
                             .foregroundStyle(theme.textMuted)
                     }
