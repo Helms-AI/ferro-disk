@@ -99,6 +99,14 @@ public struct SentinelPlaybookQuestion: Identifiable, Codable, Sendable, Equatab
         self.maximum = maximum
     }
 
+    /// The next answer up or down, in steps that suit its size, within range.
+    public func stepped(from number: Double, by direction: Double) -> Double {
+        let size = direction < 0 ? number * 0.999 : number
+        let step: Double = size >= 50 ? 10 : size >= 20 ? 5 : size >= 1 ? 1 : 0.1
+        let next = ((number + step * direction) * 100).rounded() / 100
+        return min(maximum ?? .greatestFiniteMagnitude, max(minimum ?? 0, next))
+    }
+
     public func accepts(_ answer: SentinelPlaybookAnswer) -> Bool {
         switch (kind, answer) {
         case (.number, .number(let number)):
@@ -279,7 +287,7 @@ public enum SentinelPlaybookTreatment: String, Codable, Sendable, CaseIterable, 
         case .ask: return "Ask me"
         case .offerBuildCleanup: return "Offer to clear build output"
         case .suggestRemoval: return "Suggest removal"
-        case .removeWorktree: return "Remove worktree"
+        case .removeWorktree: return "Ready to remove"
         }
     }
 

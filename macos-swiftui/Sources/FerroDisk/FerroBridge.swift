@@ -432,6 +432,7 @@ final class FerroAppModel {
     let sentinelObserver = SentinelObserver()
     let sentinelIpcClient = SentinelIpcClient()
     let sentinelLearningEngine = SentinelLearningEngine()
+    let sentinelPlaybooks = SentinelPlaybookSession(observer: SentinelObserver())
 
     var sentinelPendingProposalCount: Int {
         sentinelProposals.filter { $0.state == .pendingApproval }.count
@@ -578,8 +579,9 @@ final class FerroAppModel {
             return isScanningStartup ? ScreenProgressState(isActive: true, fraction: nil) : .idle
         case "system_health":
             return isCheckingHealth ? ScreenProgressState(isActive: true, fraction: nil) : .idle
-        case "sentinel_overview", "sentinel_profiles", "sentinel_proposals", "sentinel_activity":
+        case "sentinel_overview", "sentinel_profiles", "sentinel_proposals", "sentinel_playbooks", "sentinel_activity":
             return (isSentinelSimulating || isSentinelRefreshing || isSentinelScanningProposals)
+                || sentinelPlaybooks.isMeasuring || sentinelPlaybooks.isWriting
                 ? ScreenProgressState(isActive: true, fraction: nil)
                 : .idle
         case "activity_history":
@@ -1369,7 +1371,7 @@ final class FerroAppModel {
             if !isCheckingHealth && (healthTiles.isEmpty || refreshPolicy.shouldAutoRefresh(screenId: screen, cooldownSeconds: 20)) {
                 runHealthCheck()
             }
-        case "sentinel_overview", "sentinel_profiles", "sentinel_proposals", "sentinel_activity":
+        case "sentinel_overview", "sentinel_profiles", "sentinel_proposals", "sentinel_playbooks", "sentinel_activity":
             if !isSentinelRefreshing && (sentinelProfiles.isEmpty || refreshPolicy.shouldAutoRefresh(screenId: "sentinel", cooldownSeconds: 10)) {
                 refreshSentinelState()
             }
@@ -4484,7 +4486,7 @@ final class FerroAppModel {
         case "storage_cleanup", "storage_sunburst": return "storage"
         case "files_large", "files_duplicates": return "files"
         case "system_processes", "system_apps", "system_startup", "system_health": return "system"
-        case "sentinel_overview", "sentinel_profiles", "sentinel_proposals", "sentinel_activity": return "sentinel"
+        case "sentinel_overview", "sentinel_profiles", "sentinel_proposals", "sentinel_playbooks", "sentinel_activity": return "sentinel"
         case "activity_history": return "activity"
         case "ai_core": return "ai"
         default: return "settings"

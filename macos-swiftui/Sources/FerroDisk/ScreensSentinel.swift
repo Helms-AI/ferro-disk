@@ -48,6 +48,8 @@ struct SentinelPillarStageScreen: View {
                             )
                         }
                     )
+                case "sentinel_playbooks":
+                    SentinelPlaybooksTabView(session: model.sentinelPlaybooks)
                 case "sentinel_activity":
                     SentinelActivityTabView(model: model)
                 default:
@@ -84,7 +86,7 @@ struct SentinelPillarStageScreen: View {
 
 // MARK: - Atoms (Semantic Tags, Steppers & Chip Lists)
 
-private struct SentinelStatusTag: View {
+struct SentinelStatusTag: View {
     @Environment(\.uiTheme) private var theme
     let label: String
     let tint: Color
@@ -134,7 +136,7 @@ private struct SentinelCategoryTag: View {
     }
 }
 
-private struct SentinelNumericStepperControl: View {
+struct SentinelNumericStepperControl: View {
     @Environment(\.uiTheme) private var theme
     let valueText: String
     let canDecrement: Bool
@@ -183,7 +185,7 @@ private struct SentinelNumericStepperControl: View {
     }
 }
 
-private struct SentinelChipListControl: View {
+struct SentinelChipListControl: View {
     @Environment(\.uiTheme) private var theme
     let items: [String]
     let placeholder: String

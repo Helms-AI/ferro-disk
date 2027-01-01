@@ -193,7 +193,7 @@ struct FerroRootShell: View {
                 case "system_apps": AppVaultScreen(model: model)
                 case "system_startup": BootTimelineScreen(model: model)
                 case "system_health": HealthMatrixScreen(model: model)
-                case "sentinel_overview", "sentinel_profiles", "sentinel_proposals", "sentinel_activity":
+                case "sentinel_overview", "sentinel_profiles", "sentinel_proposals", "sentinel_playbooks", "sentinel_activity":
                     SentinelPillarStageScreen(model: model)
                 case "activity_history": AuditTimelineScreen(model: model)
                 default: StorageForgeScreen(model: model)
@@ -253,7 +253,7 @@ struct FerroRootShell: View {
         case "storage": return [("Deep Cleanup", "storage_cleanup"), ("Disk Sunburst", "storage_sunburst")]
         case "files": return [("Large Files", "files_large"), ("Duplicates", "files_duplicates")]
         case "system": return [("Processes", "system_processes"), ("Apps", "system_apps"), ("Startup", "system_startup"), ("Health", "system_health")]
-        case "sentinel": return [("Overview", "sentinel_overview"), ("Profiles", "sentinel_profiles"), ("Proposals", "sentinel_proposals"), ("Activity", "sentinel_activity")]
+        case "sentinel": return [("Overview", "sentinel_overview"), ("Profiles", "sentinel_profiles"), ("Proposals", "sentinel_proposals"), ("Playbooks", "sentinel_playbooks"), ("Activity", "sentinel_activity")]
         default: return nil
         }
     }
