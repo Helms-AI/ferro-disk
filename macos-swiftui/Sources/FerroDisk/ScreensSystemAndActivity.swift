@@ -1,5 +1,6 @@
 import AppKit
 import FerroDiskAcp
+import FerroDiskScanner
 import SwiftUI
 
 // MARK: - Screen 06: System -> Processes (Isolated Subviews for Zero Layout Thrash)
@@ -1754,18 +1755,20 @@ struct PreferencesUtilitySheet: View {
 
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Balanced Background Priority")
+                            Text("Scan priority")
                                 .font(theme.bodyFont(12.5, weight: .semibold))
                                 .foregroundStyle(theme.textPrimary)
-                            Text("Cap background scan workers to keep CPU cool and telemetry smooth")
+                            Text("Low limits scans to one worker and pauses between batches during repairs.")
                                 .font(theme.bodyFont(11))
                                 .foregroundStyle(theme.textMuted)
                         }
                         Spacer()
-                        ThemedSwitch(
-                            isOn: model.scanPriorityBalanced,
-                            accessibilityLabel: "Balanced Background Priority"
-                        ) { model.setScanPriorityBalanced(!model.scanPriorityBalanced) }
+                        ThemedMenuPicker(
+                            selection: model.scanPriority,
+                            options: ScanPriority.allCases.map { ThemedMenuOption(value: $0, label: $0.label) },
+                            fallbackLabel: model.scanPriority.label,
+                            width: 126
+                        ) { model.scanPriority = $0 }
                     }
                 }
             }
@@ -1794,10 +1797,10 @@ struct PreferencesUtilitySheet: View {
 
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Parallel Scan Concurrency")
+                            Text("Worker limit")
                                 .font(theme.bodyFont(12.5, weight: .semibold))
                                 .foregroundStyle(theme.textPrimary)
-                            Text("Bounded worker count for streaming Sunburst and App indexing")
+                            Text("Low uses one worker. Balanced uses up to six. High uses the selected limit.")
                                 .font(theme.bodyFont(11))
                                 .foregroundStyle(theme.textMuted)
                         }
@@ -1806,7 +1809,8 @@ struct PreferencesUtilitySheet: View {
                             selection: model.scanConcurrency,
                             options: Self.concurrencyOptions,
                             fallbackLabel: "\(model.scanConcurrency) workers",
-                            width: 126
+                            width: 126,
+                            disabled: model.scanPriority == .low
                         ) { model.setScanConcurrency($0) }
                     }
                 }

@@ -187,6 +187,11 @@ public struct VolumeIndexConfig: Sendable, Equatable {
     public let largeFileThresholdBytes: Int64
     public let duplicateMinBytes: Int64
     public let purpose: MangoScanPurpose
+    var repairPriority: ScanPriority?
+    func excludesTemporaryDirectory(_ path: String, root: String) -> Bool {
+        repairPriority != nil && MangoScanPolicy.excludesFromBackgroundIndex(path, root: root)
+    }
+
     public let maxArenaDepth: Int
 
     public static let `default` = VolumeIndexConfig(
@@ -245,6 +250,26 @@ public enum VolumeIndexSnapshotStore {
     public static func snapshotURL(forRootPath rootPath: String, baseDirectory: URL? = nil) -> URL {
         let dir = baseDirectory ?? defaultDirectoryURL()
         let canonical = VolumeDiskIndex.canonicalizePath(rootPath)
+        guard canonical != "/" else { return dir.appendingPathComponent("root.ferroidx") }
+        // Keep the leaf short enough for an atomic staging suffix. A readable
+        // slug alone loses separators, punctuation and non-ASCII names.
+        let identity = String(VolumeDiskIndex.fnv1a64(canonical.utf8), radix: 16)
+        return dir.appendingPathComponent("volume.\(identity).ferroidx")
+    }
+
+    static func loadCheckpoint(forRootPath canonical: String, baseDirectory dir: URL) -> VolumeDiskIndex? {
+        let current = snapshotURL(forRootPath: canonical, baseDirectory: dir)
+        if let index = VolumeDiskIndex.load(from: current), index.rootPath == canonical {
+            return index
+        }
+        guard canonical != "/" else { return nil }
+        let previous = legacyURL(canonical: canonical, directory: dir)
+        guard let previousIndex = VolumeDiskIndex.load(from: previous),
+              previousIndex.rootPath == canonical else { return nil }
+        return previousIndex
+    }
+
+    private static func legacyURL(canonical: String, directory dir: URL) -> URL {
         let slug: String
         if canonical == "/" {
             slug = "root"
@@ -271,6 +296,12 @@ public enum VolumeIndexSnapshotStore {
             for file in files where file.pathExtension == "ferroidx" {
                 guard let idx = VolumeDiskIndex.load(from: file) else { continue }
                 guard idx.contains(path: canonical) else { continue }
+                if let current = bestMatch, current.rootPath == idx.rootPath {
+                    if file.lastPathComponent == snapshotURL(forRootPath: idx.rootPath, baseDirectory: dir).lastPathComponent {
+                        bestMatch = idx
+                    }
+                    continue
+                }
                 if let current = bestMatch {
                     if idx.rootPath.count > current.rootPath.count {
                         bestMatch = idx
@@ -499,10 +530,10 @@ public struct VolumeDiskIndex: Sendable {
             return 1
         }
         if info.thermalState == .serious {
-            return 2
+            return max(1, min(requested, 2))
         }
         let maxAuto = min(12, max(6, info.activeProcessorCount / 2))
-        return max(1, min(maxAuto, max(requested, maxAuto)))
+        return max(1, min(maxAuto, requested))
     }
 
     public func contains(path: String) -> Bool {
@@ -613,6 +644,14 @@ public struct VolumeDiskIndex: Sendable {
             largeFilesByDir: built.largeFilesByDir,
             dupCandidatesByDir: built.dupCandidatesByDir
         )
+    }
+
+    /// Scan policy belongs to the live session. An on-disk index stores
+    /// directory totals and may originate from an unrestricted manual build.
+    func forLiveUpdates(priority: ScanPriority) -> Self {
+        var snapshot = self
+        snapshot.config.repairPriority = priority
+        return snapshot
     }
 
     // MARK: - Fast Arena Queries
@@ -1087,6 +1126,7 @@ public struct VolumeDiskIndex: Sendable {
         visitedOrder.reserveCapacity(16)
 
         while let (curId, curPath, curDepth) = stack.popLast() {
+            if Task.isCancelled { break }
             visitedOrder.append(curId)
             let scan = Self.scanSingleDirectory(
                 dirPath: curPath,
@@ -1665,8 +1705,11 @@ public struct VolumeDiskIndex: Sendable {
         config: VolumeIndexConfig,
         buffer: UnsafeMutableRawPointer,
         bufferSize: Int,
-        hardlinkDeduper: (@Sendable (HardlinkKey) -> Bool)? = nil
+        hardlinkDeduper: (@Sendable (HardlinkKey) -> Bool)? = nil,
+        isCancelled: @Sendable () -> Bool = { Task.isCancelled }
     ) -> SingleDirScanResult {
+        let pacer = config.repairPriority == nil ? nil : RepairPacer.liveUpdate
+        pacer?.waitIfNeeded(cancelled: isCancelled)
         var result = SingleDirScanResult()
         let fd = open(dirPath, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
         if fd < 0 {
@@ -1683,7 +1726,15 @@ public struct VolumeDiskIndex: Sendable {
         let largeThreshold = config.largeFileThresholdBytes
         let dupThreshold = config.duplicateMinBytes
 
+        // A flat directory can span thousands of reads. Keep cancellation
+        // and the scan priority responsive even without another directory.
+        var firstBatch = true
         while true {
+            if !firstBatch {
+                if isCancelled() { break }
+                pacer?.waitIfNeeded(cancelled: isCancelled)
+            }
+            firstBatch = false
             var al = attrTemplate
             let count = getattrlistbulk(fd, &al, buffer, bufferSize, 0)
             if count <= 0 { break }
@@ -1856,7 +1907,8 @@ public struct VolumeDiskIndex: Sendable {
                     let nameStr = String(cString: raw.advanced(by: nameStart).assumingMemoryBound(to: CChar.self))
                     guard !nameStr.isEmpty else { continue }
                     let childPath = joinPath(dirPath, nameStr)
-                    if shouldSkipDirectory(path: childPath, scanRoot: scanRoot, purpose: config.purpose) {
+                    if config.excludesTemporaryDirectory(childPath, root: scanRoot)
+                        || shouldSkipDirectory(path: childPath, scanRoot: scanRoot, purpose: config.purpose) {
                         continue
                     }
                     result.subdirs.append(SubdirRef(
@@ -1991,6 +2043,27 @@ public struct VolumeDiskIndex: Sendable {
         findRolledUpLeafCovering(Self.canonicalizePath(rawPath))?.path
     }
 
+    /// Newly created trees have no indexed descendants yet. Reconcile their
+    /// first missing component once, even for out-of-order child events.
+    func recursiveTarget(forCanonicalPath path: String) -> String? {
+        guard let components = relativeComponents(forCanonicalPath: path), !nodes.isEmpty else { return nil }
+        var parent: DirId = 0
+        var target = rootPath
+        for name in components {
+            if nodes[Int(parent)].isRolledUpLeaf { return target }
+            target = Self.joinPath(target, name)
+            guard let child = findChild(of: parent, named: name) else {
+                // A stale event or symlink does not establish a new tree.
+                var info = stat()
+                guard lstat(target, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR,
+                      info.st_dev == rootDev else { return nil }
+                return target
+            }
+            parent = child
+        }
+        return nodes[Int(parent)].isRolledUpLeaf ? target : nil
+    }
+
     private func findRolledUpLeafCovering(_ canonical: String) -> (id: DirId, path: String)? {
         guard !nodes.isEmpty, let comps = relativeComponents(forCanonicalPath: canonical) else { return nil }
         var cur: DirId = 0
@@ -2041,13 +2114,16 @@ public struct VolumeDiskIndex: Sendable {
         config: VolumeIndexConfig,
         buffer: UnsafeMutableRawPointer,
         bufferSize: Int,
-        hardlinkDeduper: (@Sendable (HardlinkKey) -> Bool)? = nil
+        hardlinkDeduper: (@Sendable (HardlinkKey) -> Bool)? = nil,
+        isCancelled: @Sendable () -> Bool = { Task.isCancelled },
+        didVisit: (SingleDirScanResult) -> Void = { _ in }
     ) -> RolledUpSubtreeResult {
         var out = RolledUpSubtreeResult()
         var stack: [(String, String)] = [(rootDirPath, "")]
         stack.reserveCapacity(64)
 
         while let (curPath, relPrefix) = stack.popLast() {
+            if isCancelled() { break }
             let scan = scanSingleDirectory(
                 dirPath: curPath,
                 scanRoot: scanRoot,
@@ -2055,8 +2131,10 @@ public struct VolumeDiskIndex: Sendable {
                 config: config,
                 buffer: buffer,
                 bufferSize: bufferSize,
-                hardlinkDeduper: hardlinkDeduper
+                hardlinkDeduper: hardlinkDeduper,
+                isCancelled: isCancelled
             )
+            didVisit(scan)
             out.totalBytes = saturatingAdd(out.totalBytes, scan.directBytes)
             out.totalFiles += scan.directFiles
             if scan.isRestricted {
@@ -2234,6 +2312,14 @@ public struct VolumeDiskIndex: Sendable {
             ]
         }
 
+        private func progress(at now: CFAbsoluteTime) -> VolumeIndexBuildProgress {
+            VolumeIndexBuildProgress(
+                dirsScanned: scannedDirs, filesScanned: scannedFiles,
+                bytesScanned: scannedBytes, restrictedDirs: restrictedDirs,
+                elapsedSeconds: now - startTime
+            )
+        }
+
         func run() -> BuildOutput? {
             let queue = WorkQueue()
             queue.pushMany([(0, rootPath, 0)])
@@ -2253,7 +2339,7 @@ public struct VolumeDiskIndex: Sendable {
 
             for _ in 0..<workers {
                 group.enter()
-                DispatchQueue.global(qos: .utility).async { [weak self] in
+                DispatchQueue.global(qos: config.repairPriority == .low ? .background : .utility).async { [weak self] in
                     defer { group.leave() }
                     guard let self else { return }
                     let buf = UnsafeMutableRawPointer.allocate(byteCount: VolumeDiskIndex.bufferByteSize, alignment: 8)
@@ -2263,6 +2349,34 @@ public struct VolumeDiskIndex: Sendable {
                     var localFiles: Int64 = 0
                     var localBytes: Int64 = 0
                     var localRestricted: Int32 = 0
+
+                    // Count each completed visit once, including inside a summarized tree.
+                    func flushVisits() {
+                        guard localDirs > 0 else { return }
+                        let update: VolumeIndexBuildProgress? = self.stateLock.withLock {
+                            self.scannedDirs += localDirs
+                            self.scannedFiles += localFiles
+                            self.scannedBytes = VolumeDiskIndex.saturatingAdd(self.scannedBytes, localBytes)
+                            self.restrictedDirs += localRestricted
+                            let now = CFAbsoluteTimeGetCurrent()
+                            guard self.onProgress != nil, now - self.lastProgressEmit >= 0.25 else { return nil }
+                            self.lastProgressEmit = now
+                            return self.progress(at: now)
+                        }
+                        localDirs = 0
+                        localFiles = 0
+                        localBytes = 0
+                        localRestricted = 0
+                        if let update { self.onProgress?(update) }
+                    }
+
+                    func recordVisit(_ scan: SingleDirScanResult) {
+                        localDirs += 1
+                        localFiles += scan.directFiles
+                        localBytes = VolumeDiskIndex.saturatingAdd(localBytes, scan.directBytes)
+                        if scan.isRestricted { localRestricted += 1 }
+                        if localDirs >= 128 { flushVisits() }
+                    }
 
                     while let (dirId, dirPath, depth) = queue.pop() {
                         if self.isCancelled() {
@@ -2281,12 +2395,10 @@ public struct VolumeDiskIndex: Sendable {
                                 config: self.config,
                                 buffer: buf,
                                 bufferSize: VolumeDiskIndex.bufferByteSize,
-                                hardlinkDeduper: deduper
+                                hardlinkDeduper: deduper,
+                                isCancelled: self.isCancelled,
+                                didVisit: recordVisit
                             )
-                            localDirs += 1 + rolled.innerDirCount
-                            localFiles += rolled.totalFiles
-                            localBytes = VolumeDiskIndex.saturatingAdd(localBytes, rolled.totalBytes)
-                            localRestricted += rolled.restrictedCount
 
                             self.stateLock.lock()
                             self.nodes[Int(dirId)].isRolledUpLeaf = true
@@ -2317,18 +2429,12 @@ public struct VolumeDiskIndex: Sendable {
                             config: self.config,
                             buffer: buf,
                             bufferSize: VolumeDiskIndex.bufferByteSize,
-                            hardlinkDeduper: deduper
+                            hardlinkDeduper: deduper,
+                            isCancelled: self.isCancelled
                         )
 
-                        localDirs += 1
-                        localFiles += scan.directFiles
-                        localBytes = VolumeDiskIndex.saturatingAdd(localBytes, scan.directBytes)
-                        if scan.isRestricted {
-                            localRestricted += 1
-                        }
-
+                        recordVisit(scan)
                         var newTasks: [(DirId, String, Int)] = []
-                        var emitProgress: VolumeIndexBuildProgress?
 
                         self.stateLock.lock()
                         self.nodes[Int(dirId)].directBytes = scan.directBytes
@@ -2385,55 +2491,22 @@ public struct VolumeDiskIndex: Sendable {
                             }
                         }
 
-                        if localDirs >= 256 || !newTasks.isEmpty {
-                            self.scannedDirs += localDirs
-                            self.scannedFiles += localFiles
-                            self.scannedBytes = VolumeDiskIndex.saturatingAdd(self.scannedBytes, localBytes)
-                            self.restrictedDirs += localRestricted
-                            localDirs = 0
-                            localFiles = 0
-                            localBytes = 0
-                            localRestricted = 0
-
-                            if self.onProgress != nil {
-                                let now = CFAbsoluteTimeGetCurrent()
-                                if now - self.lastProgressEmit >= 0.25 {
-                                    self.lastProgressEmit = now
-                                    emitProgress = VolumeIndexBuildProgress(
-                                        dirsScanned: self.scannedDirs,
-                                        filesScanned: self.scannedFiles,
-                                        bytesScanned: self.scannedBytes,
-                                        restrictedDirs: self.restrictedDirs,
-                                        elapsedSeconds: now - self.startTime
-                                    )
-                                }
-                            }
-                        }
                         self.stateLock.unlock()
-
-                        if let prog = emitProgress, let cb = self.onProgress {
-                            cb(prog)
-                        }
+                        if dirId == 0 { flushVisits() }
                         if !newTasks.isEmpty {
                             queue.pushMany(newTasks)
                         }
                         queue.done()
                     }
 
-                    if localDirs > 0 || localFiles > 0 || localBytes > 0 || localRestricted > 0 {
-                        self.stateLock.lock()
-                        self.scannedDirs += localDirs
-                        self.scannedFiles += localFiles
-                        self.scannedBytes = VolumeDiskIndex.saturatingAdd(self.scannedBytes, localBytes)
-                        self.restrictedDirs += localRestricted
-                        self.stateLock.unlock()
-                    }
+                    flushVisits()
                 }
             }
 
             group.wait()
             seenHardlinks.removeAll(keepingCapacity: false)
             if isCancelled() { return nil }
+            onProgress?(progress(at: CFAbsoluteTimeGetCurrent()))
 
             // Parents are always allocated before children, so reverse order gives exact bottom-up rollups in O(N).
             for id in stride(from: nodes.count - 1, through: 0, by: -1) {
@@ -2548,7 +2621,7 @@ public struct VolumeDiskIndex: Sendable {
         return rel.split(separator: "/").contains { $0.hasPrefix(".") }
     }
 
-    private static func fnv1a64<S: Sequence>(_ bytes: S) -> UInt64 where S.Element == UInt8 {
+    fileprivate static func fnv1a64<S: Sequence>(_ bytes: S) -> UInt64 where S.Element == UInt8 {
         var hash: UInt64 = 0xcbf2_9ce4_8422_2325
         for b in bytes {
             hash ^= UInt64(b)

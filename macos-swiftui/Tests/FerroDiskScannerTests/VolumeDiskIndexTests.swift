@@ -1,7 +1,8 @@
 import Darwin
-import FerroDiskScanner
+@testable import FerroDiskScanner
 import Foundation
 import XCTest
+import os
 
 final class VolumeDiskIndexTests: XCTestCase {
     private func makeTempDir(_ prefix: String) throws -> URL {
@@ -9,6 +10,52 @@ final class VolumeDiskIndexTests: XCTestCase {
             .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         return base
+    }
+
+    func testFlatDirectoryChecksForCancellationBetweenReadBatches() throws {
+        let root = try makeTempDir("ferro-flat")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let prefix = String(repeating: "x", count: 200)
+        for i in 0..<2000 {
+            try Data().write(to: root.appendingPathComponent(prefix + String(i)))
+        }
+        let checks = OSAllocatedUnfairLock(initialState: 0)
+        let index = VolumeDiskIndex.buildFull(rootPath: root.path, maxConcurrency: 1, isCancelled: {
+            checks.withLock { count in
+                count += 1
+                return count >= 4
+            }
+        })
+        XCTAssertTrue(index == nil, "A multi-batch directory must respond to cancellation during enumeration")
+    }
+
+    func testLargeSummarizedTreeReportsProgressBeforeCompletion() throws {
+        let root = try makeTempDir("ferro-progress")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let tree = root.appendingPathComponent("node_modules")
+        for i in 0..<300 {
+            let directory = tree.appendingPathComponent("dep-\(i)")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try Data([1]).write(to: directory.appendingPathComponent("item"))
+        }
+        let updates = OSAllocatedUnfairLock(initialState: [VolumeIndexBuildProgress]())
+        let visited = OSAllocatedUnfairLock(initialState: 0)
+        let result = try XCTUnwrap(VolumeDiskIndex.buildFull(
+            rootPath: root.path, maxConcurrency: 1,
+            isCancelled: {
+                let count = visited.withLock { $0 += 1; return $0 }
+                if count == 50 { Thread.sleep(forTimeInterval: 0.3) }
+                return false
+            },
+            onProgress: { report in updates.withLock { $0.append(report) } }
+        ))
+        let reports = updates.withLock { $0 }
+        XCTAssertTrue(reports.contains { $0.filesScanned > 0 && $0.filesScanned < 300 })
+        let final = try XCTUnwrap(reports.last)
+        let stats = result.stats(isBuilding: false, isCatchingUp: false, isWatchingLive: false)
+        XCTAssertEqual(final.filesScanned, stats.totalFiles)
+        XCTAssertEqual(final.dirsScanned, stats.totalDirs + 1)
+        XCTAssertEqual(final.bytesScanned, stats.totalBytes)
     }
 
     func testFullBuildCompletenessHardlinksAndRestrictedAccounting() throws {
@@ -87,6 +134,41 @@ final class VolumeDiskIndexTests: XCTestCase {
         if !isRoot {
             XCTAssertTrue(listing.children.contains { $0.name == "locked" && $0.restrictedCount == 1 })
         }
+    }
+
+    func testSnapshotNamesSeparateLookalikesAndLeaveSpaceForStaging() throws {
+        let base = try makeTempDir("snapshot-names")
+        defer { try? FileManager.default.removeItem(at: base) }
+        func location(_ root: String) -> URL {
+            VolumeIndexSnapshotStore.snapshotURL(forRootPath: root, baseDirectory: base)
+        }
+        XCTAssertEqual(location("/").lastPathComponent, "root.ferroidx")
+        XCTAssertNotEqual(location("/"), location("/root"))
+        XCTAssertNotEqual(location("/Volumes/Build Data"), location("/Volumes/Build_Data"))
+        XCTAssertNotEqual(location("/Volumes/日本"), location("/Volumes/한국"))
+        let nested = base.appendingPathComponent(String(repeating: "directory/", count: 22))
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        let url = location(nested.path)
+        XCTAssertLessThanOrEqual(url.appendingPathExtension(UUID().uuidString).lastPathComponent.utf8.count, 255)
+        let index = try XCTUnwrap(VolumeDiskIndex.buildFull(rootPath: nested.path, maxConcurrency: 1))
+        try index.save(to: url)
+        XCTAssertEqual(VolumeDiskIndex.load(from: url)?.rootPath, index.rootPath)
+    }
+
+    func testExistingNonBootCheckpointCanStillBeOpened() async throws {
+        let base = try makeTempDir("snapshot-compatibility")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let root = base.appendingPathComponent("Test Volume")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let index = try XCTUnwrap(VolumeDiskIndex.buildFull(rootPath: root.path, maxConcurrency: 1))
+        let oldName = index.rootPath.replacingOccurrences(of: "[^A-Za-z0-9_-]", with: "_",
+            options: .regularExpression).trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+        try index.save(to: base.appendingPathComponent(oldName + ".ferroidx"))
+        let coordinator = DiskIndexCoordinator(baseDirectory: base, startLiveWatcher: false)
+        await coordinator.enableVolume(rootPath: root.path)
+        let stats = await coordinator.stats(forRoot: root.path)
+        XCTAssertEqual(stats?.lastEventId, index.lastEventId)
+        await coordinator.disableVolume(rootPath: root.path)
     }
 
     func testBinarySnapshotRoundTripAndCorruptionDetection() throws {
