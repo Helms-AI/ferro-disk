@@ -34,6 +34,23 @@ final class FerroDiskMcpServerTests: XCTestCase {
         "ferro_unaccounted_space_detective",
     ]
 
+    func testDisconnectedReaderEndsServerCleanly() throws {
+        let server = Process()
+        server.executableURL = try locateMcpBinary()
+        let input = Pipe()
+        let output = Pipe()
+        server.standardInput = input
+        server.standardOutput = output
+        server.standardError = FileHandle.nullDevice
+        try server.run()
+        try output.fileHandleForReading.close()
+        try input.fileHandleForWriting.write(contentsOf: Data("{\"id\":1,\"method\":\"ping\"}\n".utf8))
+        try input.fileHandleForWriting.close()
+        server.waitUntilExit()
+        XCTAssertEqual(server.terminationReason, .exit)
+        XCTAssertEqual(server.terminationStatus, 0)
+    }
+
     private func locateMcpBinary() throws -> URL {
         let testFile = URL(fileURLWithPath: #filePath)
         let pkgRoot = testFile
