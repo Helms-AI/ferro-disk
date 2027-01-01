@@ -1,16 +1,19 @@
-/** The line between the cold wall and the heated one. The slider moves it, and so does a mouse or pen over the picture. */
+/** The lamp follows a mouse or pen, and warms the pieces it passes. The button lights the whole wall, for touch and keyboard. */
 export function startWall(): void {
   const wall = document.querySelector<HTMLElement>('#wall');
-  const pull = document.querySelector<HTMLInputElement>('#pull');
-  if (!wall || !pull) return;
-  const draw = (): void => wall.style.setProperty('--at', `${pull.value}%`);
-  pull.addEventListener('input', draw);
+  const heat = wall?.querySelector<HTMLElement>('.heat');
+  const lamp = document.querySelector<HTMLButtonElement>('#lamp');
+  if (!wall || !heat || !lamp) return;
   wall.addEventListener('pointermove', event => {
-    // A finger on the picture scrolls the page. The slider below is for touch.
+    // A finger on the picture scrolls the page.
     if (event.pointerType === 'touch') return;
-    const box = wall.getBoundingClientRect();
-    pull.value = String(Math.round(((event.clientX - box.left) / box.width) * 100));
-    draw();
+    const box = heat.getBoundingClientRect();
+    heat.style.setProperty('--x', `${Math.round(event.clientX - box.left)}px`);
+    heat.style.setProperty('--y', `${Math.round(event.clientY - box.top)}px`);
+  }, { passive: true });
+  lamp.addEventListener('click', () => {
+    const all = lamp.getAttribute('aria-pressed') !== 'true';
+    lamp.setAttribute('aria-pressed', String(all));
+    wall.toggleAttribute('data-lit', all);
   });
-  draw();
 }

@@ -18,6 +18,19 @@
       <nav aria-label="Page"><a href="#app">The app</a><a href="#agents">Agents</a><a href="docs/install/">Docs</a></nav>
     </header>
     <main id="main">
+      <section class="keeper" id="wall" data-theme="dark">
+        <div class="scene">
+          <img src="/images/wall-cold.avif" alt="A small worker with a steel ring for a head lights a wall packed with steel blocks. They all look alike." width="1664" height="936" fetchpriority="high" />
+          <img class="heat" src="/images/wall-hot.avif" alt="" width="1664" height="936" />
+        </div>
+        <div class="opening">
+          <h1>Your disk is full. Of what?</h1>
+          <p class="lead">FerroDisk shows every piece, and cuts loose only the ones you pick.</p>
+          <p class="actions"><a class="button" href="#install">Install it</a><a class="plain" href="docs/first-cleanup/">See a first cleanup</a></p>
+        </div>
+        <div class="lamp"><button id="lamp" type="button" aria-pressed="false">Light the whole wall</button><p>Red pieces can be made again.</p></div>
+      </section>
+
       <section class="cut" data-scene>
         <div class="hold" data-pin>
           <div class="platter">
@@ -37,9 +50,8 @@
             <li><span>Downloads</span><span class="track" style="--size: 47"></span><span>47 GB</span></li>
           </ul>
           <div class="beat first">
-            <h1>Your disk is full. Of what?</h1>
-            <p class="lead">FerroDisk shows every piece, and cuts loose only the ones you pick.</p>
-            <p class="actions"><a class="button" href="#install">Install it</a><a class="plain" href="docs/first-cleanup/">See a first cleanup</a></p>
+            <h2>Take one disk apart</h2>
+            <p class="lead">From outside it is one grey mass. Scroll, and it sorts into folders.</p>
           </div>
           <div class="beat second">
             <h2>Some of it was never yours</h2>
@@ -53,20 +65,7 @@
         </div>
       </section>
 
-      <section class="see" data-theme="dark">
-        <div class="intro">
-          <h2>It all looks the same from outside</h2>
-          <p>Files you care about sit beside files a tool can make again. Pull the line across to heat the second kind.</p>
-        </div>
-        <div class="wall" id="wall">
-          <picture><source media="(max-width: 820px)" srcset="/images/packed-tall.avif" /><img src="/images/packed.avif" alt="A wall of cold steel blocks in many sizes, packed tight. They all look alike." width="1664" height="936" loading="lazy" /></picture>
-          <picture class="heat"><source media="(max-width: 820px)" srcset="/images/read-tall.avif" /><img src="/images/read.avif" alt="The same wall. About one block in six now glows red." width="1664" height="936" loading="lazy" /></picture>
-          <span class="edge" aria-hidden="true"></span>
-        </div>
-        <label class="pull"><span>How much of the wall is heated</span><input id="pull" type="range" min="0" max="100" value="38" /></label>
-      </section>
-
-      <section id="app" class="app" data-theme="light">
+      <section id="app" class="app" data-theme="dark">
         <div class="intro">
           <h2>Five ways to find the space</h2>
           <p>This is the real app, looking at a folder of sample files.</p>
@@ -106,8 +105,8 @@
         </div>
       </section>
 
-      <section class="tray" data-theme="light" data-scene>
-        <figure><img src="/images/tray.avif" alt="A cut steel wedge, still warm at its edges, set down whole in a steel tray." width="1264" height="843" loading="lazy" /></figure>
+      <section class="tray" data-theme="dark" data-scene>
+        <figure><img src="/images/tray.avif" alt="The FerroDisk character sets a glowing block down in a steel tray, beside two others." width="1536" height="1024" loading="lazy" /></figure>
         <div class="words">
           <h2>Set aside, not thrown away</h2>
           <p>Files you clean go to the Trash, so you can put them back. Each run leaves a receipt that says what moved and when.</p>
@@ -129,7 +128,7 @@
         <p><a href="docs/developer-files/">How you get each one back</a></p>
       </section>
 
-      <section id="speed" class="speed" data-theme="light">
+      <section id="speed" class="speed" data-theme="dark">
         <h2><span class="count">1.36 million</span> files in 6.86 seconds</h2>
         <dl>
           <div><dt>Mapping a disk</dt><dd>2.11 million files in 12.58 seconds</dd></div>
@@ -146,6 +145,7 @@
             <p>Tell it to check with you before it confirms.</p>
             <p><a href="docs/agents/">Set up an agent</a></p>
           </div>
+          <img class="ask" src="/images/ask.avif" alt="The FerroDisk character holds up a hand in front of a vault door. Claude and Codex wait, and Claude carries a steel block." width="1536" height="1024" loading="lazy" />
           <pre tabindex="0"><span>agent</span> ferro_plan_cleanup
       node_modules, Weather-abc,
       /System/Library/Fonts
@@ -160,7 +160,7 @@
         </div>
       </section>
 
-      <section id="install" class="end" data-theme="light">
+      <section id="install" class="end" data-theme="dark">
         <h2>Build it on your Mac</h2>
         <p>You need macOS 14 and the Xcode command line tools. It takes about a minute.</p>
         <div class="line"><pre tabindex="0"><code>git clone https://github.com/Helms-AI/ferro-disk &amp;&amp; cd ferro-disk &amp;&amp; ./install.sh &amp;&amp; open dist/FerroDisk.app</code></pre><button type="button" data-copy>Copy</button></div>
@@ -173,6 +173,6 @@
         </nav>
       </section>
     </main>
-    <footer data-theme="light"><p>FerroDisk is made by Helms AI.</p><p><a href="https://github.com/Helms-AI/ferro-disk">Source</a><a href="docs/limits/">Known limits</a><a href="https://ferro.helms.ai">More from Ferro</a></p></footer>
+    <footer data-theme="dark"><p>FerroDisk is made by Helms AI. Other names and logos belong to their owners.</p><p><a href="https://github.com/Helms-AI/ferro-disk">Source</a><a href="docs/limits/">Known limits</a><a href="https://ferro.helms.ai">More from Ferro</a></p></footer>
   </body>
 </html>
