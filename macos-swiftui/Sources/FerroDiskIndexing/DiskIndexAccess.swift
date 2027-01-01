@@ -74,7 +74,11 @@ public actor DiskIndexAccess {
             serviceStatus?.volumes.forEach { onStats?($0) }
         case .needsFullDiskAccess, nil:
             // A silent service may still be working. Then it holds the lock.
-            guard host != .app, writerLock.acquire() else { return }
+            guard host != .app else { return }
+            guard writerLock.acquire() else {
+                host = .service
+                return
+            }
             host = .app
             loaded = [:]
             await coordinator.setScanPriority(priority)

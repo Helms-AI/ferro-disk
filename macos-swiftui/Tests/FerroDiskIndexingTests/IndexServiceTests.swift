@@ -237,4 +237,48 @@ final class IndexServiceTests: XCTestCase {
         run.cancel()
         XCTAssertTrue(stopped)
     }
+
+    /// On a busy Mac, one batch of file events can keep the index busy for long.
+    func testServiceAnswersWhileTheIndexIsBusy() async throws {
+        let fixture = try makeFixture()
+        let coordinator = DiskIndexCoordinator(baseDirectory: fixture.paths.indexes)
+        let service = IndexService(paths: fixture.paths, coordinator: coordinator, hasFullDiskAccess: { true })
+        let server = try serve(service, fixture.paths)
+        defer { server.stop() }
+        await service.refresh()
+        let client = IndexServiceClient(paths: fixture.paths)
+        let indexed = try await eventually { (try? await client.status())?.volumes.first?.totalFiles == 1 }
+        XCTAssertTrue(indexed)
+
+        let busy = Task.detached { await coordinator.stayBusy(seconds: 2) }
+        try await Task.sleep(for: .milliseconds(200))
+        let start = Date()
+        let status = try await client.status()
+        let paused = try await client.pause()
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1.5)
+        XCTAssertEqual(status.volumes.first?.totalFiles, 1)
+        XCTAssertEqual(paused.state, .paused)
+        await busy.value
+        await service.shutDown()
+    }
+
+    func testAppReadsTheSavedIndexWhileTheServiceIsSilent() async throws {
+        let fixture = try makeFixture()
+        let service = IndexService(paths: fixture.paths, hasFullDiskAccess: { true })
+        await service.refresh()
+        let saved = VolumeIndexSnapshotStore.snapshotURL(forRootPath: fixture.root, baseDirectory: fixture.paths.indexes)
+        let isSaved = try await eventually { FileManager.default.fileExists(atPath: saved.path) }
+        XCTAssertTrue(isSaved)
+        // No server: the service holds the index but does not answer.
+        let access = DiskIndexAccess(paths: fixture.paths, isServiceEnabled: { true })
+        await access.start(volumes: [fixture.root], priority: .high, maxConcurrency: 1, onStats: { _ in })
+        let listing = await access.directChildren(atPath: fixture.root)
+        XCTAssertEqual(listing?.fileCount, 1)
+        await access.stop()
+        await service.shutDown()
+    }
+}
+
+private extension DiskIndexCoordinator {
+    func stayBusy(seconds: Double) { Thread.sleep(forTimeInterval: seconds) }
 }

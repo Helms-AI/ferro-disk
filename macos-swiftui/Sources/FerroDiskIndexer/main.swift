@@ -18,7 +18,6 @@ ferrodisk-indexer: keeps FerroDisk's disk index up to date. It only reads your f
 """
 
 private func serve(_ paths: IndexServicePaths) async {
-    SentinelServiceController.applyResourceBudget()
     // A second copy must not take the first one's socket.
     if (try? await IndexServiceClient(paths: paths).status()) != nil {
         fputs("ferrodisk-indexer: the service is already running\n", stderr)

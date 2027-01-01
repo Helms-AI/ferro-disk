@@ -18,11 +18,8 @@
 		<key>SuccessfulExit</key>
 		<false/>
 	</dict>
+	<!-- The helper paces its own work. Background would starve it on a busy Mac. -->
 	<key>ProcessType</key>
-	<string>Background</string>
-	<key>LowPriorityIO</key>
-	<true/>
-	<key>LowPriorityBackgroundIO</key>
-	<true/>
+	<string>Standard</string>
 </dict>
 </plist>

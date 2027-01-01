@@ -18,14 +18,18 @@ public actor IndexService {
     private var settings: IndexServiceSettings
     private var state: IndexServiceState = .waitingForApp
     private var activeVolumes: Set<String> = []
+    private let latest = LatestStats()
+    private var needsApply = false
+    private var applying: Task<Void, Never>?
 
     public init(
         paths: IndexServicePaths = IndexServicePaths(),
+        coordinator: DiskIndexCoordinator? = nil,
         accessRetrySeconds: TimeInterval = 60,
         hasFullDiskAccess: @escaping @Sendable () -> Bool = { FerroSafetyPolicy.hasFullDiskAccess() }
     ) {
         self.paths = paths
-        self.coordinator = DiskIndexCoordinator(baseDirectory: paths.indexes)
+        self.coordinator = coordinator ?? DiskIndexCoordinator(baseDirectory: paths.indexes)
         self.writerLock = IndexWriterLock(url: paths.writerLock)
         self.accessRetrySeconds = accessRetrySeconds
         self.hasFullDiskAccess = hasFullDiskAccess
@@ -35,6 +39,11 @@ public actor IndexService {
 
     /// Bring the work in line with the settings, access and lock. Safe to repeat.
     public func refresh() async {
+        decideState()
+        await applyState().value
+    }
+
+    private func decideState() {
         let next: IndexServiceState
         if settings.isPaused {
             next = .paused
@@ -45,21 +54,47 @@ public actor IndexService {
         } else {
             next = .indexing
         }
-        if next != state {
-            Self.log.notice("Index service: \(next.rawValue, privacy: .public)")
-            state = next
+        guard next != state else { return }
+        Self.log.notice("Index service: \(next.rawValue, privacy: .public)")
+        state = next
+    }
+
+    /// The index can be busy for a while, so this runs apart from requests, one
+    /// pass at a time.
+    @discardableResult
+    private func applyState() -> Task<Void, Never> {
+        needsApply = true
+        if let applying { return applying }
+        let task = Task {
+            while needsApply {
+                needsApply = false
+                await applyOnce()
+            }
+            applying = nil
         }
-        guard next == .indexing else {
+        applying = task
+        return task
+    }
+
+    private func applyOnce() async {
+        guard state == .indexing else {
             await stopIndexing()
             // While paused, keep the lock so the app does not index instead.
-            if next == .paused { _ = writerLock.acquire() } else { writerLock.release() }
+            switch state {
+            case .paused: _ = writerLock.acquire()
+            case .needsFullDiskAccess, .waitingForApp: writerLock.release()
+            case .indexing: break
+            }
             return
         }
         await coordinator.setScanPriority(settings.priority)
         let wanted = Set(settings.volumes.filter { FileManager.default.fileExists(atPath: $0) })
-        for volume in activeVolumes.subtracting(wanted) { await coordinator.disableVolume(rootPath: volume) }
+        for volume in activeVolumes.subtracting(wanted) {
+            await coordinator.disableVolume(rootPath: volume)
+            latest.remove(volume)
+        }
         for volume in wanted.subtracting(activeVolumes) {
-            await coordinator.enableVolume(rootPath: volume, maxConcurrency: workers)
+            await coordinator.enableVolume(rootPath: volume, maxConcurrency: workers) { [latest] in latest.store($0) }
         }
         activeVolumes = wanted
     }
@@ -86,6 +121,8 @@ public actor IndexService {
     }
 
     public func shutDown() async {
+        needsApply = false
+        await applying?.value
         await stopIndexing()
         writerLock.release()
     }
@@ -96,17 +133,15 @@ public actor IndexService {
         }
         do {
             try await perform(method, parameters: request.params ?? [:])
-            return .success(id: request.id, encodable: await status())
+            return .success(id: request.id, encodable: status())
         } catch {
             return .error(id: request.id, code: -32000, message: error.localizedDescription)
         }
     }
 
-    public func status() async -> IndexServiceStatus {
-        var volumes: [VolumeIndexStats] = []
-        for volume in settings.volumes {
-            if let stats = await coordinator.stats(forRoot: volume) { volumes.append(stats) }
-        }
+    /// Uses the last reported numbers, so it never waits for the index.
+    public func status() -> IndexServiceStatus {
+        let volumes = settings.volumes.compactMap { latest.stats(for: $0) }
         var usage = rusage()
         getrusage(RUSAGE_SELF, &usage)
         let cpu = Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec)
@@ -132,16 +167,16 @@ public actor IndexService {
         case .status:
             return
         case .pause, .resume:
-            try await update { $0.isPaused = method == .pause }
+            try update { $0.isPaused = method == .pause }
         case .setPriority:
             guard let priority = parameters["priority"].flatMap(ScanPriority.init(rawValue:)) else {
                 throw IndexServiceError.invalidPriority
             }
-            try await update { $0.priority = priority }
+            try update { $0.priority = priority }
         case .setVolumes:
             let volumes = try parameters["volumes"].map { try JSONDecoder().decode([String].self, from: Data($0.utf8)) } ?? []
             guard !volumes.isEmpty, volumes.allSatisfy({ $0.hasPrefix("/") }) else { throw IndexServiceError.invalidVolumes }
-            try await update { $0.volumes = volumes.map(VolumeDiskIndex.canonicalizePath) }
+            try update { $0.volumes = volumes.map(VolumeDiskIndex.canonicalizePath) }
         case .rebuild:
             guard state == .indexing else { throw IndexServiceError.notIndexing(state) }
             let volume = VolumeDiskIndex.canonicalizePath(parameters["volume"] ?? settings.volumes.first ?? "/")
@@ -152,7 +187,7 @@ public actor IndexService {
         }
     }
 
-    private func update(_ change: (inout IndexServiceSettings) -> Void) async throws {
+    private func update(_ change: (inout IndexServiceSettings) -> Void) throws {
         var next = settings
         change(&next)
         if next != settings {
@@ -160,8 +195,19 @@ public actor IndexService {
             try JSONEncoder().encode(next).write(to: paths.settings, options: .atomic)
             settings = next
         }
-        await refresh()
+        decideState()
+        applyState()
     }
+}
+
+/// The last numbers each volume reported.
+private final class LatestStats: @unchecked Sendable {
+    private let lock = NSLock()
+    private var byVolume: [String: VolumeIndexStats] = [:]
+
+    func store(_ stats: VolumeIndexStats) { lock.withLock { byVolume[stats.rootPath] = stats } }
+    func remove(_ volume: String) { lock.withLock { byVolume[volume] = nil } }
+    func stats(for volume: String) -> VolumeIndexStats? { lock.withLock { byVolume[volume] } }
 }
 
 public enum IndexServiceError: LocalizedError, Equatable {
