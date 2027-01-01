@@ -838,7 +838,7 @@ actor LiveSystemEngine {
         alTemplate.forkattr = 0
         let attrTemplateCopy = alTemplate
 
-        let workerCount = max(2, min(maxConcurrency, hardMaxConcurrency))
+        let workerCount = max(1, min(maxConcurrency, hardMaxConcurrency))
         let hasExcludes = !excludedPatterns.isEmpty
         let group = DispatchGroup()
 

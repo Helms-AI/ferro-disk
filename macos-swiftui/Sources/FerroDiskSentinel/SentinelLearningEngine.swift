@@ -425,7 +425,9 @@ public actor SentinelLearningEngine {
         for profile in existingProfiles {
             for trigger in profile.triggers {
                 if let glob = trigger.pathGlob,
-                   SentinelGlobMatcher.matches(path: std, glob: glob, homeDirectory: homeDirectory) {
+                   SentinelGlobMatcher.matches(path: std, glob: glob, homeDirectory: homeDirectory)
+                    // `folder/**` covers everything in the folder, so it covers the folder.
+                    || SentinelGlobMatcher.matches(path: std + "/_", glob: glob, homeDirectory: homeDirectory) {
                     return true
                 }
             }

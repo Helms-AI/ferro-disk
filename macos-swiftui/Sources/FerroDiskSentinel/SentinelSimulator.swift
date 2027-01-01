@@ -155,6 +155,16 @@ public struct SentinelDryRunSimulator: Sendable {
         maxCandidates: Int = 150,
         deadline: CFAbsoluteTime = CFAbsoluteTimeGetCurrent() + 3.0
     ) -> [SentinelCandidate] {
+        if profile.action.kind == .pruneGitWorktrees {
+            return LinkedWorktreeDiscovery(homeDirectory: homeDirectory).candidates(
+                for: profile, limit: maxCandidates, deadline: deadline
+            ) { path in
+                let totals = DarwinBulkScanner.measureTree(
+                    atPath: path, purpose: .cleanup, isCancelled: { CFAbsoluteTimeGetCurrent() >= deadline })
+                return IndexedSubtreeTotals(
+                    bytes: totals.bytes, fileCount: totals.fileCount, dirCount: 0, restrictedCount: 0)
+            }
+        }
         let fm = FileManager.default
         var results: [SentinelCandidate] = []
         var seen = Set<String>()
@@ -279,6 +289,7 @@ public struct SentinelDryRunSimulator: Sendable {
 private struct NoOpDryRunExecutor: SentinelFileExecutor {
     func trashItem(atPath path: String) throws {}
     func unlinkCacheItem(atPath path: String) throws {}
+    func removeLinkedWorktree(atPath path: String) throws {}
     func runToolAdapter(_ adapter: SentinelToolAdapter, dryRun: Bool) throws -> String {
         "dry-run:\(adapter.rawValue)"
     }

@@ -287,6 +287,27 @@ public actor SentinelObserver {
         )
     }
 
+    /// Sweeps whole worktrees for profiles that prune them. Sizes come from the
+    /// saved index, so this does not walk worktree contents.
+    public func sweepWorktrees(for profiles: [SentinelJobProfile]) -> [SentinelCandidate] {
+        let pruning = profiles.filter { $0.enabled && $0.action.kind == .pruneGitWorktrees }
+        guard !pruning.isEmpty else { return [] }
+        let index = VolumeDiskIndex.load(from: indexSnapshotURL)
+        let discovery = LinkedWorktreeDiscovery(homeDirectory: homeDirectory)
+        var seen: Set<String> = []
+        return pruning
+            .flatMap { discovery.candidates(for: $0) { index?.subtreeTotals(atPath: $0) } }
+            .filter { seen.insert($0.path).inserted }
+    }
+
+    /// Facts for a playbook, sized from the saved index.
+    public func playbookItems(for playbook: SentinelPlaybook) -> [SentinelPlaybookItem] {
+        let index = VolumeDiskIndex.load(from: indexSnapshotURL)
+        return WorktreeFactCollector(homeDirectory: homeDirectory).collect(roots: playbook.roots) {
+            index?.subtreeTotals(atPath: $0)
+        }
+    }
+
     /// Pure slice-diffing entry point (used both by `observeLiveIndex` and deterministic tests).
     public func observeSlices(
         _ slices: [IndexedFolderSlice],

@@ -23,6 +23,8 @@ private actor SentinelDaemonRuntime {
     private var profiles: [SentinelJobProfile] = []
     private var latestHeadroom: SentinelHeadroomStatus?
     private var pausedReason: String?
+    private var lastWorktreeSweep: Date?
+    private static let worktreeSweepInterval: TimeInterval = 6 * 3_600
 
     init(homeDirectory: String = NSHomeDirectory()) {
         self.profileStore = SentinelProfileStore(homeDirectory: homeDirectory)
@@ -102,9 +104,14 @@ private actor SentinelDaemonRuntime {
         let report = await observer.observeLiveIndex()
         latestHeadroom = report.headroom ?? latestHeadroom
 
-        if config.isEnabled && !report.candidates.isEmpty {
+        var candidates = report.candidates
+        if config.isEnabled, lastWorktreeSweep.map({ Date().timeIntervalSince($0) >= Self.worktreeSweepInterval }) ?? true {
+            lastWorktreeSweep = Date()
+            candidates += await observer.sweepWorktrees(for: profiles)
+        }
+        if config.isEnabled && !candidates.isEmpty {
             _ = await pipeline.evaluate(
-                candidates: report.candidates,
+                candidates: candidates,
                 profiles: profiles,
                 globalMode: config.globalMode,
                 dryRun: false

@@ -19,6 +19,7 @@ final class FerroDiskMcpServerTests: XCTestCase {
         "ferro_maintenance_action",
         "ferro_memory_manage",
         "ferro_sentinel_status",
+        "ferro_sentinel_playbooks",
         "ferro_sentinel_profiles",
         "ferro_sentinel_simulate",
         "ferro_sentinel_generate_profile",
@@ -33,6 +34,23 @@ final class FerroDiskMcpServerTests: XCTestCase {
         "ferro_system_health_audit",
         "ferro_unaccounted_space_detective",
     ]
+
+    func testDisconnectedReaderEndsServerCleanly() throws {
+        let server = Process()
+        server.executableURL = try locateMcpBinary()
+        let input = Pipe()
+        let output = Pipe()
+        server.standardInput = input
+        server.standardOutput = output
+        server.standardError = FileHandle.nullDevice
+        try server.run()
+        try output.fileHandleForReading.close()
+        try input.fileHandleForWriting.write(contentsOf: Data("{\"id\":1,\"method\":\"ping\"}\n".utf8))
+        try input.fileHandleForWriting.close()
+        server.waitUntilExit()
+        XCTAssertEqual(server.terminationReason, .exit)
+        XCTAssertEqual(server.terminationStatus, 0)
+    }
 
     private func locateMcpBinary() throws -> URL {
         let testFile = URL(fileURLWithPath: #filePath)
@@ -135,7 +153,7 @@ final class FerroDiskMcpServerTests: XCTestCase {
         XCTAssertNotNil(byId[2]?["result"])
 
         let tools = (byId[3]?["result"] as? [String: Any])?["tools"] as? [[String: Any]] ?? []
-        XCTAssertEqual(tools.count, 21)
+        XCTAssertEqual(tools.count, 22)
         XCTAssertEqual(Set(tools.compactMap { $0["name"] as? String }), Self.expectedTools)
         let execTool = tools.first { ($0["name"] as? String) == "ferro_execute_cleanup" }
         XCTAssertEqual((execTool?["annotations"] as? [String: Any])?["destructiveHint"] as? Bool, true)

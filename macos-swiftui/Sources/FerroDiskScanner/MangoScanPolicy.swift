@@ -90,6 +90,41 @@ public enum MangoScanPolicy {
         return false
     }
 
+    private static let bootInfrastructure = [
+        "/dev", "/Volumes", "/System/Volumes", "/private/var/vm", "/var/vm",
+        "/private/var/run", "/var/run"
+    ]
+
+    static func excludesFromBackgroundIndex(_ path: String, root: String) -> Bool {
+        if root == "/" {
+            if isTemporaryStorage(path) || bootInfrastructure.contains(where: { matchesRoot(path, root: $0) }) {
+                return true
+            }
+        } else if !root.hasPrefix("/Volumes/") || root.dropFirst(9).contains("/") {
+            return false
+        }
+        let prefix = root == "/" ? "/" : root + "/"
+        guard path.hasPrefix(prefix + ".") else { return false }
+        let name = path.dropFirst(prefix.count).prefix { $0 != "/" }
+        return name == ".TemporaryItems" || name == ".DocumentRevisions-V100"
+            || name == ".fseventsd" || name == ".Spotlight-V100"
+    }
+
+    /// Match macOS scratch locations independently of the app creating them.
+    static func isTemporaryStorage(_ path: String) -> Bool {
+        if matchesRoot(path, root: "/tmp") || matchesRoot(path, root: "/private/tmp")
+            || matchesRoot(path, root: "/var/tmp") || matchesRoot(path, root: "/private/var/tmp") {
+            return true
+        }
+        guard path.hasPrefix("/private/var/folders/") || path.hasPrefix("/var/folders/") else {
+            return false
+        }
+        // /[private/]var/folders/<bucket>/<account>/{T,X}/...
+        let role = path.hasPrefix("/private/") ? 5 : 4
+        let components = path.split(separator: "/", maxSplits: role + 1)
+        return components.count > role && (components[role] == "T" || components[role] == "X")
+    }
+
     private static func matchesRoot(_ path: String, root: String) -> Bool {
         if path == root { return true }
         let prefix = root == "/" ? "/" : root + "/"
