@@ -20,6 +20,8 @@ public enum SentinelPlaybookFlag: String, Codable, Sendable, CaseIterable, Hasha
 public enum SentinelPlaybookMeasure: String, Codable, Sendable, CaseIterable, Hashable {
     case idleDays = "idle_days"
     case bytes
+    /// Derived from `bytes`, so thresholds and questions can use one readable unit.
+    case gigabytes
 }
 
 public enum SentinelPlaybookText: String, Codable, Sendable, CaseIterable, Hashable {
@@ -147,7 +149,8 @@ public indirect enum SentinelPlaybookCondition: Sendable, Equatable {
         case .flag(let flag):
             return item.flags[flag]
         case .atLeast(let measure, let threshold):
-            guard let value = item.measures[measure] else { return nil }
+            guard let value = measure == .gigabytes
+                ? item.measures[.bytes].map({ $0 / 1_000_000_000 }) : item.measures[measure] else { return nil }
             switch threshold {
             case .literal(let number): return value >= number
             case .answer(let id):
@@ -280,6 +283,24 @@ public enum SentinelPlaybookTreatment: String, Codable, Sendable, CaseIterable, 
         }
     }
 
+    /// Conditions that keep unsafe folders out of a group with this treatment,
+    /// so that they move on to the next group. Mirrors `blockReason`.
+    var requiredConditions: [SentinelPlaybookCondition] {
+        switch self {
+        case .keep, .remind, .ask:
+            return []
+        case .offerBuildCleanup:
+            return [.not(.flag(.inUse))]
+        case .suggestRemoval, .removeWorktree:
+            let clear: [SentinelPlaybookFlag] = [
+                .primaryBranch, .uncommittedChanges, .personalIgnoredFiles, .inUse, .locked,
+            ]
+            let finished: SentinelPlaybookCondition = self == .suggestRemoval
+                ? .any([.flag(.merged), .flag(.sameChangesInBase)]) : .flag(.merged)
+            return [.flag(.linkedWorktree), finished] + clear.map { .not(.flag($0)) }
+        }
+    }
+
     /// Checked against measured facts for every item, whatever the playbook
     /// says. An unknown fact counts as unsafe.
     public func blockReason(for item: SentinelPlaybookItem) -> String? {
@@ -368,6 +389,13 @@ public struct SentinelPlaybook: Identifiable, Codable, Sendable, Equatable {
     /// Decodes and validates. Keys outside the format are rejected, so text
     /// from an AI cannot carry an instruction that Sentinel silently drops.
     public static func decode(_ data: Data, homeDirectory: String = NSHomeDirectory()) throws -> SentinelPlaybook {
+        let playbook = try decodeUnchecked(data)
+        try playbook.validate(homeDirectory: homeDirectory)
+        return playbook
+    }
+
+    /// Strict about the format, but does not check the content.
+    static func decodeUnchecked(_ data: Data) throws -> SentinelPlaybook {
         guard data.count <= 262_144 else { throw SentinelPlaybookError.invalid("the file is too large.") }
         let playbook: SentinelPlaybook
         do {
@@ -378,7 +406,6 @@ public struct SentinelPlaybook: Identifiable, Codable, Sendable, Equatable {
         let original = try JSONSerialization.jsonObject(with: data) as? NSDictionary
         let understood = try JSONSerialization.jsonObject(with: JSONEncoder().encode(playbook)) as? NSDictionary
         guard original == understood else { throw SentinelPlaybookError.invalid("it contains unknown fields.") }
-        try playbook.validate(homeDirectory: homeDirectory)
         return playbook
     }
 
@@ -428,6 +455,96 @@ public struct SentinelPlaybook: Identifiable, Codable, Sendable, Equatable {
             }
         }
         try require(used == Set(kinds.keys), "a question has no effect.")
+    }
+}
+
+extension SentinelPlaybookCondition {
+    private enum Settled {
+        case always, never
+        case depends(SentinelPlaybookCondition)
+    }
+
+    /// The condition with these questions fixed at their answers. Nil means it
+    /// can no longer match anything.
+    func fixing(_ answers: [String: SentinelPlaybookAnswer]) -> SentinelPlaybookCondition? {
+        switch settled(answers) {
+        case .depends(let condition): return condition
+        case .never: return nil
+        case .always: return .any([.flag(.linkedWorktree), .not(.flag(.linkedWorktree))])
+        }
+    }
+
+    private func settled(_ answers: [String: SentinelPlaybookAnswer]) -> Settled {
+        switch self {
+        case .turnedOn(let id):
+            guard case .toggle(let on)? = answers[id] else { return .depends(self) }
+            return on ? .always : .never
+        case .atLeast(let measure, .answer(let id)):
+            guard case .number(let number)? = answers[id] else { return .depends(self) }
+            return .depends(.atLeast(measure, .literal(number)))
+        case .oneOf(let text, .answer(let id)):
+            guard case .list(let list)? = answers[id] else { return .depends(self) }
+            return list.isEmpty ? .never : .depends(.oneOf(text, .literal(list)))
+        case .not(let part):
+            switch part.settled(answers) {
+            case .always: return .never
+            case .never: return .always
+            case .depends(let condition): return .depends(.not(condition))
+            }
+        case .all(let parts):
+            var kept: [SentinelPlaybookCondition] = []
+            for part in parts {
+                switch part.settled(answers) {
+                case .never: return .never
+                case .always: continue
+                case .depends(let condition): kept.append(condition)
+                }
+            }
+            return kept.isEmpty ? .always : .depends(.all(kept))
+        case .any(let parts):
+            var kept: [SentinelPlaybookCondition] = []
+            for part in parts {
+                switch part.settled(answers) {
+                case .always: return .always
+                case .never: continue
+                case .depends(let condition): kept.append(condition)
+                }
+            }
+            return kept.isEmpty ? .never : .depends(.any(kept))
+        case .flag, .atLeast(_, .literal), .oneOf(_, .literal):
+            return .depends(self)
+        }
+    }
+}
+
+extension SentinelPlaybook {
+    /// The same playbook without these questions, which keep their standard answer.
+    func removingQuestions(_ ids: Set<String>) -> SentinelPlaybook {
+        let fixed = Dictionary(uniqueKeysWithValues: questions.filter { ids.contains($0.id) }.map { ($0.id, $0.standard) })
+        let groups = groups.compactMap { group in
+            group.when.fixing(fixed).map {
+                SentinelPlaybookGroup(id: group.id, title: group.title, reason: group.reason,
+                                      when: $0, treatment: group.treatment)
+            }
+        }
+        // Dropping a group can leave another question with no use.
+        let used = Set(groups.flatMap { $0.when.answerUses.map(\.id) })
+        return SentinelPlaybook(schemaVersion: schemaVersion, id: id, name: name, summary: summary, roots: roots,
+                                questions: questions.filter { used.contains($0.id) }, groups: groups)
+    }
+
+    /// The same playbook with each treatment's safety conditions written in.
+    func withRequiredConditions() -> SentinelPlaybook {
+        let safer = groups.map { group -> SentinelPlaybookGroup in
+            let own: [SentinelPlaybookCondition]
+            if case .all(let parts) = group.when { own = parts } else { own = [group.when] }
+            let missing = group.treatment.requiredConditions.filter { !own.contains($0) }
+            guard !missing.isEmpty else { return group }
+            return SentinelPlaybookGroup(id: group.id, title: group.title, reason: group.reason,
+                                         when: .all(missing + own), treatment: group.treatment)
+        }
+        return SentinelPlaybook(schemaVersion: schemaVersion, id: id, name: name, summary: summary,
+                                roots: roots, questions: questions, groups: safer)
     }
 }
 
@@ -616,11 +733,61 @@ public struct SentinelPlaybookStore: Sendable {
         }
         var all = answers(for: playbook)
         all[questionId] = answer
+        try write(all, to: answersURL(playbook.id))
+    }
+
+    // MARK: - Drafts
+
+    private var draftsDirectory: URL { directory.appendingPathComponent("drafts", isDirectory: true) }
+
+    /// A new ID for a draft, so it can never replace an existing playbook.
+    public func newDraftId() -> String {
+        let taken = Set(load().playbooks.map(\.id) + drafts().map(\.playbook.id))
+        return (1...).lazy.map { "ai-worktrees-\($0)" }.first { !taken.contains($0) } ?? "ai-worktrees"
+    }
+
+    public func save(_ draft: SentinelPlaybookDraft) throws {
+        try draft.playbook.validate(homeDirectory: homeDirectory)
+        try write(draft, to: draftsDirectory.appendingPathComponent("\(draft.playbook.id).json"))
+    }
+
+    public func drafts() -> [SentinelPlaybookDraft] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: draftsDirectory, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.pathExtension == "json" }.sorted { $0.path < $1.path }.compactMap { file in
+            guard let data = try? Data(contentsOf: file),
+                  let draft = try? JSONDecoder().decode(SentinelPlaybookDraft.self, from: data),
+                  draft.playbook.id == file.deletingPathExtension().lastPathComponent,
+                  (try? draft.playbook.validate(homeDirectory: homeDirectory)) != nil else { return nil }
+            return draft
+        }
+    }
+
+    /// Turns a draft into a playbook. It still only reports.
+    public func acceptDraft(id: String) throws {
+        guard let draft = drafts().first(where: { $0.playbook.id == id }) else {
+            throw SentinelPlaybookError.invalid("there is no draft \(id).")
+        }
+        let target = directory.appendingPathComponent("\(id).json")
+        guard !load().playbooks.contains(where: { $0.id == id }),
+              !FileManager.default.fileExists(atPath: target.path) else {
+            throw SentinelPlaybookError.invalid("a playbook named \(id) already exists.")
+        }
+        try write(draft.playbook, to: target)
+        try discardDraft(id: id)
+    }
+
+    public func discardDraft(id: String) throws {
+        guard drafts().contains(where: { $0.playbook.id == id }) else {
+            throw SentinelPlaybookError.invalid("there is no draft \(id).")
+        }
+        try FileManager.default.removeItem(at: draftsDirectory.appendingPathComponent("\(id).json"))
+    }
+
+    private func write(_ value: some Encodable, to url: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let url = answersURL(playbook.id)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try encoder.encode(all).write(to: url, options: .atomic)
+        try encoder.encode(value).write(to: url, options: .atomic)
     }
 
     private func answersURL(_ id: String) -> URL {
