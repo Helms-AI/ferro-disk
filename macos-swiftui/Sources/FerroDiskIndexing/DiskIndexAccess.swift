@@ -4,7 +4,7 @@ import Foundation
 
 /// The app's one way to the disk index. The service indexes when it can;
 /// otherwise the app does. The writer lock keeps them from doing both.
-public actor DiskIndexAccess {
+public actor DiskIndexAccess: DiskIndexReading {
     public static let shared = DiskIndexAccess()
     public static let servicePlistName = "ai.helms.ferrodisk.indexer.plist"
 
@@ -137,11 +137,23 @@ public actor DiskIndexAccess {
         return serviceStatus?.volumes.first { $0.rootPath == root }
     }
 
+    /// Numbers for the indexed volume that holds `path`.
+    public func stats(containing path: String) async -> VolumeIndexStats? {
+        guard host == .service else { return await coordinator.stats(containing: path) }
+        guard let root = volume(containing: path) else { return nil }
+        return serviceStatus?.volumes.first { $0.rootPath == root }
+    }
+
     public func directChildren(atPath path: String, excludedPatterns: [String] = []) async -> IndexedDirectoryListing? {
         guard host == .service else {
             return await coordinator.directChildren(atPath: path, excludedPatterns: excludedPatterns)
         }
         return await savedIndex(covering: path)?.directChildren(atPath: path, excludedPatterns: excludedPatterns)
+    }
+
+    public func subtreeBytes(atPath path: String) async -> Int64? {
+        guard host == .service else { return await coordinator.subtreeBytes(atPath: path) }
+        return await savedIndex(covering: path)?.subtreeTotals(atPath: path)?.bytes
     }
 
     public func largeFiles(
@@ -184,15 +196,19 @@ public actor DiskIndexAccess {
         if current.volumes != wanted, let status = try? await client.setVolumes(wanted) { serviceStatus = status }
     }
 
+    private func volume(containing path: String) -> String? {
+        let canonical = VolumeDiskIndex.canonicalizePath(path)
+        return volumes.map(VolumeDiskIndex.canonicalizePath).sorted { $0.count > $1.count }
+            .first { $0 == "/" || canonical == $0 || canonical.hasPrefix($0 + "/") }
+    }
+
     /// Results travel through the index file, not the socket: they can be large.
     private func savedIndex(covering path: String) async -> VolumeDiskIndex? {
         if Date().timeIntervalSince(lastSaveRequest) >= 10 {
             lastSaveRequest = Date()
             _ = try? await client.save()
         }
-        let canonical = VolumeDiskIndex.canonicalizePath(path)
-        let roots = volumes.map(VolumeDiskIndex.canonicalizePath).sorted { $0.count > $1.count }
-        guard let root = roots.first(where: { $0 == "/" || canonical == $0 || canonical.hasPrefix($0 + "/") }) else { return nil }
+        guard let root = volume(containing: path) else { return nil }
         let file = VolumeIndexSnapshotStore.snapshotURL(forRootPath: root, baseDirectory: paths.indexes)
         guard let modified = try? FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date else { return nil }
         if let cached = loaded[root], cached.modified == modified { return cached.index }

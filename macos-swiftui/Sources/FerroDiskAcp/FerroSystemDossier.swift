@@ -177,6 +177,11 @@ public struct DossierTelemetryInfo: Sendable, Codable, Equatable {
     }
 }
 
+/// Availability is a rendering concern. Saved dossiers retain their existing wire format.
+public enum DossierSection: CaseIterable, Sendable, Hashable {
+    case volume, telemetry, apps, startup, health
+}
+
 public struct FerroSystemDossier: Sendable, Codable, Equatable {
     public let generatedAt: Date
     public let volume: DossierVolumeInfo
@@ -241,29 +246,39 @@ public struct FerroSystemDossier: Sendable, Codable, Equatable {
     public func renderDetectivePrompt(
         allowProposals: Bool,
         candidateSummary: String,
-        voiceDirectives: VoiceDirectivesResult? = nil
+        voiceDirectives: VoiceDirectivesResult? = nil,
+        availability: Set<DossierSection> = Set(DossierSection.allCases)
     ) -> String {
         var lines: [String] = []
         lines.append("You are FERRO Detective, a sharp, evidence-driven macOS disk & system investigator.")
         lines.append("Always cite exact sizes, paths, rebuildability, and staleness from the live dossier below.")
-        lines.append("Always explain the gap between total used space and known reclaimable caches (unaccounted space).")
+        if availability.contains(.volume) {
+            lines.append("Always explain the gap between total used space and known reclaimable caches (unaccounted space).")
+        }
+        if availability.count < DossierSection.allCases.count {
+            lines.append("Treat unavailable readings as unknown. Never infer a zero count or idle state.")
+        }
         lines.append("Answer immediately from the live dossier below; call MCP tools only when the user asks to drill deeper.")
         lines.append("SAFETY RULE: Never recommend deleting dirty or unmerged Git worktrees or tracked source code.")
         lines.append("")
 
         lines.append("=== LIVE SYSTEM DOSSIER ===")
-        lines.append(
-            String(
-                format: "Volume %@: %@ used of %@ (%.1f%% used), %@ free. Selected cleanup caches: %@. Unaccounted used space: %@.",
-                volume.name,
-                Self.formatBytes(volume.usedBytes),
-                Self.formatBytes(volume.totalBytes),
-                volume.usedPercent,
-                Self.formatBytes(volume.freeBytes),
-                Self.formatBytes(knownCachesBytes),
-                Self.formatBytes(unaccountedBytes)
+        if availability.contains(.volume) {
+            lines.append(
+                String(
+                    format: "Volume %@: %@ used of %@ (%.1f%% used), %@ free. Selected cleanup caches: %@. Unaccounted used space: %@.",
+                    volume.name,
+                    Self.formatBytes(volume.usedBytes),
+                    Self.formatBytes(volume.totalBytes),
+                    volume.usedPercent,
+                    Self.formatBytes(volume.freeBytes),
+                    Self.formatBytes(knownCachesBytes),
+                    Self.formatBytes(unaccountedBytes)
+                )
             )
-        )
+        } else {
+            lines.append("Volume readings are unavailable.")
+        }
 
         if !strata.isEmpty {
             let parts = strata.map { "\($0.title): \(Self.formatBytes($0.selectedBytes))\($0.enabled ? "" : " (off)")" }
@@ -287,30 +302,46 @@ public struct FerroSystemDossier: Sendable, Codable, Equatable {
             lines.append("Duplicates: not scanned yet.")
         }
 
-        let procParts = telemetry.topProcesses.prefix(5).map {
-            String(format: "%@ (PID %d, %.1f%% CPU, %.0f MB)", $0.name, $0.pid, $0.cpuPercent, $0.memMB)
-        }
-        lines.append(
-            String(
-                format: "Telemetry: CPU %.1f%%, RAM %.1f/%.0f GB, Swap %.0f MB, Disk I/O %.1f MB/s. Top processes: %@.",
-                telemetry.cpuPercent,
-                telemetry.memUsedGB,
-                telemetry.memTotalGB,
-                telemetry.swapUsedMB,
-                telemetry.diskIoMBs,
-                procParts.isEmpty ? "idle" : procParts.joined(separator: ", ")
+        if availability.contains(.telemetry) {
+            let procParts = telemetry.topProcesses.prefix(5).map {
+                String(format: "%@ (PID %d, %.1f%% CPU, %.0f MB)", $0.name, $0.pid, $0.cpuPercent, $0.memMB)
+            }
+            lines.append(
+                String(
+                    format: "Telemetry: CPU %.1f%%, RAM %.1f/%.0f GB, Swap %.0f MB, Disk I/O %.1f MB/s. Top processes: %@.",
+                    telemetry.cpuPercent,
+                    telemetry.memUsedGB,
+                    telemetry.memTotalGB,
+                    telemetry.swapUsedMB,
+                    telemetry.diskIoMBs,
+                    procParts.isEmpty ? "idle" : procParts.joined(separator: ", ")
+                )
             )
-        )
+        } else {
+            lines.append("Telemetry readings are unavailable.")
+        }
 
-        let topAppsNote = apps.topApps.isEmpty ? "" : " Largest: \(apps.topApps.prefix(4).joined(separator: ", "))."
-        lines.append("Apps: \(apps.indexedCount) indexed (\(apps.unused90DayCount) unused 90d+).\(topAppsNote)")
+        if availability.contains(.apps) {
+            let topAppsNote = apps.topApps.isEmpty ? "" : " Largest: \(apps.topApps.prefix(4).joined(separator: ", "))."
+            lines.append("Apps: \(apps.indexedCount) indexed (\(apps.unused90DayCount) unused 90d+).\(topAppsNote)")
+        } else {
+            lines.append("Apps readings are unavailable.")
+        }
 
-        let startupNote = startup.notableLabels.isEmpty ? "" : " Notable: \(startup.notableLabels.prefix(4).joined(separator: ", "))."
-        lines.append("Startup: \(startup.enabledCount)/\(startup.totalCount) active items.\(startupNote)")
+        if availability.contains(.startup) {
+            let startupNote = startup.notableLabels.isEmpty ? "" : " Notable: \(startup.notableLabels.prefix(4).joined(separator: ", "))."
+            lines.append("Startup: \(startup.enabledCount)/\(startup.totalCount) active items.\(startupNote)")
+        } else {
+            lines.append("Startup readings are unavailable.")
+        }
 
-        let healthText = health.score.map { "\($0)/100" } ?? "checking"
-        let ssdText = health.ssdSmartSummary.isEmpty ? "" : "; Storage: \(health.ssdSmartSummary)"
-        lines.append("Health: \(healthText), \(health.localSnapshotCount) local APFS snapshots\(ssdText).")
+        if availability.contains(.health) {
+            let healthText = health.score.map { "\($0)/100" } ?? "checking"
+            let ssdText = health.ssdSmartSummary.isEmpty ? "" : "; Storage: \(health.ssdSmartSummary)"
+            lines.append("Health: \(healthText), \(health.localSnapshotCount) local APFS snapshots\(ssdText).")
+        } else {
+            lines.append("Health readings are unavailable.")
+        }
 
         if !devFindings.isEmpty {
             let reclaimable = devFindings.filter(\.canProposeCleanup)

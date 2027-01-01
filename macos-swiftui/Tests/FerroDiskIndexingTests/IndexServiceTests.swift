@@ -127,6 +127,17 @@ final class IndexServiceTests: XCTestCase {
         XCTAssertEqual(host, .service)
         // The app still answers, now from what the service saved.
         let answers = try await eventually { await access.directChildren(atPath: fixture.root)?.fileCount == 1 }
+        // Playbooks and growth alerts read the same index.
+        let reader: any DiskIndexReading = access
+        let bytes = await reader.subtreeBytes(atPath: fixture.root)
+        let listed = await access.directChildren(atPath: fixture.root)?.totalBytes
+        XCTAssertNotNil(bytes)
+        XCTAssertEqual(bytes, listed)
+        let reported = try await eventually {
+            await access.refresh()
+            return await access.stats(containing: fixture.root + "/inside")?.totalFiles == 1
+        }
+        XCTAssertTrue(reported)
         XCTAssertTrue(answers)
 
         server.stop()

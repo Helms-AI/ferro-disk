@@ -19,13 +19,14 @@ struct StrataScanResult: Identifiable, Codable, Sendable {
     var sizeLabel: String { ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
 }
 
-struct LargeFileItem: Identifiable, Codable, Sendable {
+struct LargeFileItem: Identifiable, Codable, Sendable, Equatable {
     let id: String
     let name: String
     let path: String
     let bytes: Int64
     let kind: String
     let modified: Date
+    var source: LargeFileSource? = nil
     var sizeLabel: String { ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
     var modifiedLabel: String {
         let fmt = RelativeDateTimeFormatter()
@@ -62,7 +63,7 @@ struct ScanProgressSnapshot: Codable, Sendable {
     }
 }
 
-struct DuplicateCopy: Identifiable, Codable, Sendable {
+struct DuplicateCopy: Identifiable, Codable, Sendable, Equatable {
     let id: String
     let path: String
     let modified: Date
@@ -80,12 +81,14 @@ struct DuplicateCluster: Identifiable, Codable, Sendable {
     let name: String
     let eachBytes: Int64
     let copies: [DuplicateCopy]
-    var wastedBytes: Int64 { eachBytes * Int64(max(0, copies.count - 1)) }
+    var savedCopyCount: Int? = nil
+    var copyCount: Int { savedCopyCount ?? copies.count }
+    var wastedBytes: Int64 { eachBytes * Int64(max(0, copyCount - 1)) }
     var wastedLabel: String { MangoByteFormat.format(wastedBytes) }
     var eachLabel: String { MangoByteFormat.format(eachBytes) }
 }
 
-struct FolderSlice: Identifiable, Codable, Sendable {
+struct FolderSlice: Identifiable, Codable, Sendable, Equatable {
     let id: String
     let name: String
     let path: String
@@ -124,15 +127,16 @@ struct SystemTelemetrySnapshot: Sendable {
     let processes: [LiveProcessRow]
 }
 
-struct AppFootprintItem: Identifiable, Codable, Sendable {
+struct AppFootprintItem: Identifiable, Codable, Sendable, Equatable {
     let id: String
     let label: String
     let path: String
     let bytes: Int64
+    var scanInode: UInt64? = nil
     var sizeLabel: String { ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
 }
 
-struct InstalledAppRecord: Identifiable, Codable, Sendable {
+struct InstalledAppRecord: Identifiable, Codable, Sendable, Equatable {
     let id: String
     let name: String
     let path: String
@@ -175,6 +179,34 @@ struct InstalledAppRecord: Identifiable, Codable, Sendable {
         guard let lastUsed else { return true }
         return Date().timeIntervalSince(lastUsed) >= 90 * 86_400
     }
+}
+
+enum SystemProbeResult: Sendable, Equatable {
+    case output(String)
+    case timedOut
+    case unavailable
+
+    var text: String {
+        if case let .output(value) = self { return value }
+        return ""
+    }
+
+    var issue: String? {
+        switch self {
+        case .output: nil
+        case .timedOut: "Timed out"
+        case .unavailable: "Unavailable"
+        }
+    }
+}
+
+typealias SystemProbe = @Sendable (String, [String]) async -> SystemProbeResult
+
+struct HealthReport: Sendable {
+    let score: Int
+    let tiles: [HealthDiagnosticTile]
+    let snapshots: [String]
+    let ssdSummary: String
 }
 
 struct HealthDiagnosticTile: Identifiable, Codable, Sendable {
@@ -538,7 +570,7 @@ actor LiveSystemEngine {
         if let snap = VolumeSpaceReader.read(atPath: path) {
             return VolumeStats(name: snap.name, totalBytes: snap.totalBytes, freeBytes: snap.availableBytes)
         }
-        return VolumeStats(name: "Macintosh HD", totalBytes: 1_000_000_000_000, freeBytes: 0)
+        return .unknown
     }
 
     // MARK: 2. Parallel Strata Cleanup Scanner & Declarative mangodisk-core TOML Rule Catalog (Nonisolated)
@@ -578,121 +610,14 @@ actor LiveSystemEngine {
         }
     }
 
-    nonisolated func scanCleanupStrata(maxConcurrency: Int = 4) async -> [StrataScanResult] {
-        defer { Self.reclaimAllocatorMemory() }
-        if Task.isCancelled { return [] }
-        let home = NSHomeDirectory()
-        let specs: [(id: String, icon: String, title: String, subtitle: String, paths: [String])] = [
-            (
-                "dev_caches",
-                "wrench.and.screwdriver",
-                "Developer & Build Caches",
-                "Xcode DerivedData, CoreSimulator, Cargo, Homebrew, npm/pnpm/uv/pip",
-                [
-                    "\(home)/Library/Developer/Xcode/DerivedData",
-                    "\(home)/Library/Developer/Xcode/Archives",
-                    "\(home)/Library/Developer/CoreSimulator/Caches",
-                    "\(home)/.cargo/registry/cache",
-                    "\(home)/.npm/_cacache",
-                    "\(home)/.cache",
-                    "\(home)/Library/Caches/Homebrew",
-                    "\(home)/Library/pnpm/store",
-                ]
-            ),
-            (
-                "sys_caches",
-                "square.stack.3d.up",
-                "System & App Caches",
-                "User application & browser temporary caches",
-                ["\(home)/Library/Caches"]
-            ),
-            (
-                "logs",
-                "doc.text.magnifyingglass",
-                "Diagnostic & Crash Logs",
-                "Rotated user service logs & crash reports",
-                [
-                    "\(home)/Library/Logs",
-                    "\(home)/Library/Logs/DiagnosticReports",
-                ]
-            ),
-            (
-                "trash",
-                "tray.full",
-                "Downloads & Trash Bins",
-                "Stale DMG/PKG/ZIP installers & Trash contents",
-                [
-                    "\(home)/.Trash",
-                    "\(home)/Downloads",
-                ]
-            ),
-        ]
-
-        let limit = max(1, min(maxConcurrency, Self.balancedMaxConcurrency))
-        return await withTaskGroup(of: (Int, StrataScanResult).self) { group in
-            var nextIndex = 0
-            let initialCount = min(limit, specs.count)
-
-            while nextIndex < initialCount {
-                let idx = nextIndex
-                let spec = specs[idx]
-                nextIndex += 1
-                group.addTask(priority: .utility) {
-                    (idx, Self.measureStratum(spec))
-                }
-            }
-
-            var ordered: [(Int, StrataScanResult)] = []
-            for await item in group {
-                ordered.append(item)
-                if Task.isCancelled {
-                    group.cancelAll()
-                    break
-                }
-                if nextIndex < specs.count {
-                    let idx = nextIndex
-                    let spec = specs[idx]
-                    nextIndex += 1
-                    group.addTask(priority: .utility) {
-                        (idx, Self.measureStratum(spec))
-                    }
-                }
-            }
-            return ordered.sorted { $0.0 < $1.0 }.map(\.1)
-        }
-    }
-
     nonisolated func measureDirectoryAllocated(atPath path: String) async -> (bytes: Int64, fileCount: Int) {
-        if Task.isCancelled { return (0, 0) }
-        return await Task.detached(priority: .utility) {
-            Self.fastDirectorySize(atPath: path, maxEntries: 500_000)
-        }.value
+        Self.fastDirectorySize(atPath: path, maxEntries: 500_000)
     }
 
-    private static func measureStratum(
-        _ spec: (id: String, icon: String, title: String, subtitle: String, paths: [String])
-    ) -> StrataScanResult {
-        let fm = FileManager.default
-        var totalBytes: Int64 = 0
-        var totalFiles = 0
-        var existingPaths: [String] = []
-        for p in spec.paths {
-            if Task.isCancelled { break }
-            guard fm.fileExists(atPath: p) else { continue }
-            existingPaths.append(p)
-            let (b, c) = Self.fastDirectorySize(atPath: p, maxEntries: 500_000)
-            totalBytes += b
-            totalFiles += c
-        }
-        return StrataScanResult(
-            id: spec.id,
-            icon: spec.icon,
-            title: spec.title,
-            subtitle: spec.subtitle,
-            paths: existingPaths,
-            bytes: totalBytes,
-            fileCount: totalFiles
-        )
+    nonisolated func measureCleanupTarget(atPath path: String) async -> DirectoryTotals? {
+        let totals = Self.bulkAllocatedTreeSize(atPath: path, scanRoot: path, purpose: .cleanup, maxEntries: .max)
+        guard totals.skippedCount == 0, !Task.isCancelled else { return nil }
+        return totals
     }
 
     // MARK: 3. Fast Disk Sunburst Analyzer (Parallel Work-Stealing Zero-Alloc getattrlistbulk + CancelSignal)
@@ -710,7 +635,7 @@ actor LiveSystemEngine {
         if Task.isCancelled { return [] }
         let cancelSignal = CancelSignal()
         let queue = WorkQueue<(Int, String)>()
-        let excludes = Self.normalizeExcludedPatterns(excludedPatterns)
+        let excludes = ScanExclusions(excludedPatterns)
 
         return await withTaskCancellationHandler {
             await Task.detached(priority: .utility) {
@@ -732,7 +657,7 @@ actor LiveSystemEngine {
     private static func runBulkAnalyzeDirectoryStreaming(
         rootPath: String,
         maxConcurrency: Int,
-        excludedPatterns: [String],
+        excludedPatterns: ScanExclusions,
         queue: WorkQueue<(Int, String)>,
         cancelSignal: CancelSignal,
         onSlice: @escaping @Sendable (FolderSlice) -> Void
@@ -768,7 +693,7 @@ actor LiveSystemEngine {
             let childPath = joinPath(root, e.name)
             if SafetyGuard.excludedRootSubtrees.contains(childPath)
                 || MangoScanPolicy.shouldSkip(path: childPath, scanRoot: root, purpose: .analysis)
-                || (!excludedPatterns.isEmpty && matchesExcludedPattern(path: childPath, name: e.name, patterns: excludedPatterns)) {
+                || (!excludedPatterns.isEmpty && excludedPatterns.contains(childPath)) {
                 continue
             }
             if e.device != rootDev || (e.mountStatus & UInt32(DIR_MNTSTATUS_MNTPOINT)) != 0 { continue }
@@ -996,7 +921,7 @@ actor LiveSystemEngine {
                                             let childPath = joinPath(curDir, nameStr)
                                             if SafetyGuard.excludedRootSubtrees.contains(childPath)
                                                 || MangoScanPolicy.shouldSkip(path: childPath, scanRoot: root, purpose: .analysis)
-                                                || (hasExcludes && matchesExcludedPattern(path: childPath, name: nameStr, patterns: excludedPatterns)) {
+                                                || (hasExcludes && excludedPatterns.contains(childPath)) {
                                                 continue
                                             }
                                             localDirs += 1
@@ -1112,11 +1037,12 @@ actor LiveSystemEngine {
         minBytes: Int64,
         includeHidden: Bool = true,
         excludedPatterns: [String] = [],
+        maxConcurrency: Int = 4,
         onProgress: @escaping @Sendable (ScanProgressSnapshot, [LargeFileItem]) -> Void
     ) async -> [LargeFileItem] {
         let cancelSignal = CancelSignal()
         let queue = WorkQueue<String>()
-        let excludes = Self.normalizeExcludedPatterns(excludedPatterns)
+        let excludes = ScanExclusions(excludedPatterns)
 
         return await withTaskCancellationHandler {
             await Task.detached(priority: .utility) {
@@ -1125,6 +1051,7 @@ actor LiveSystemEngine {
                     minBytes: minBytes,
                     includeHidden: includeHidden,
                     excludedPatterns: excludes,
+                    maxConcurrency: maxConcurrency,
                     queue: queue,
                     cancelSignal: cancelSignal,
                     onProgress: onProgress
@@ -1140,7 +1067,8 @@ actor LiveSystemEngine {
         rootPath: String,
         minBytes: Int64,
         includeHidden: Bool,
-        excludedPatterns: [String],
+        excludedPatterns: ScanExclusions,
+        maxConcurrency: Int,
         queue: WorkQueue<String>,
         cancelSignal: CancelSignal,
         onProgress: @escaping @Sendable (ScanProgressSnapshot, [LargeFileItem]) -> Void
@@ -1167,7 +1095,7 @@ actor LiveSystemEngine {
 
         let rootDev = rootSt.st_dev
         let maxReturnedItems = 2_000
-        let workerCount = min(balancedMaxConcurrency, max(2, ProcessInfo.processInfo.activeProcessorCount / 3))
+        let workerCount = max(1, min(maxConcurrency, hardMaxConcurrency))
         queue.push(root)
 
         let stateLock = NSLock()
@@ -1188,6 +1116,7 @@ actor LiveSystemEngine {
             | UInt32(ATTR_CMN_OBJTYPE)
             | UInt32(ATTR_CMN_MODTIME)
             | UInt32(ATTR_CMN_FLAGS)
+            | UInt32(ATTR_CMN_FILEID)
         alTemplate.volattr = 0
         alTemplate.dirattr = UInt32(ATTR_DIR_MOUNTSTATUS)
         alTemplate.fileattr = UInt32(ATTR_FILE_ALLOCSIZE) | UInt32(ATTR_FILE_DATALENGTH)
@@ -1340,6 +1269,12 @@ actor LiveSystemEngine {
                                         cursor += MemoryLayout<UInt32>.size
                                     }
 
+                                    var inode: UInt64 = 0
+                                    if (returned.commonattr & UInt32(ATTR_CMN_FILEID)) != 0 {
+                                        inode = readUnaligned(raw, offset: cursor, limit: recordEnd, as: UInt64.self) ?? 0
+                                        cursor += MemoryLayout<UInt64>.size
+                                    }
+
                                     var mountStatus: UInt32 = 0
                                     if (returned.dirattr & UInt32(ATTR_DIR_MOUNTSTATUS)) != 0 {
                                         if let v = readUnaligned(raw, offset: cursor, limit: recordEnd, as: UInt32.self) {
@@ -1405,7 +1340,7 @@ actor LiveSystemEngine {
                                         if realBytes >= minBytes {
                                             let nameStr = String(cString: raw.advanced(by: nameStart).assumingMemoryBound(to: CChar.self))
                                             let childPath = joinPath(curDir, nameStr)
-                                            if !excludedPatterns.isEmpty && matchesExcludedPattern(path: childPath, name: nameStr, patterns: excludedPatterns) {
+                                            if !excludedPatterns.isEmpty && excludedPatterns.contains(childPath) {
                                                 continue
                                             }
                                             let modDate = Date(timeIntervalSince1970: Double(modTs.tv_sec) + Double(modTs.tv_nsec) / 1_000_000_000.0)
@@ -1418,14 +1353,15 @@ actor LiveSystemEngine {
                                                 path: childPath,
                                                 bytes: realBytes,
                                                 kind: ext.isEmpty ? "File" : ext,
-                                                modified: modDate
+                                                modified: modDate,
+                                                source: .file(inode: inode, logicalBytes: hasDataLen ? dataLen : nil)
                                             ))
                                         }
                                     } else if objType == vnodeTypeDirectory {
                                         let nameStr = String(cString: raw.advanced(by: nameStart).assumingMemoryBound(to: CChar.self))
                                         guard !nameStr.isEmpty else { continue }
                                         let childPath = joinPath(curDir, nameStr)
-                                        if shouldSkipLargeScanDirectory(childPath: childPath, name: nameStr, scanRoot: root, excludedPatterns: excludedPatterns) {
+                                        if shouldSkipLargeScanDirectory(childPath: childPath, scanRoot: root, excludedPatterns: excludedPatterns) {
                                             continue
                                         }
 
@@ -1450,7 +1386,8 @@ actor LiveSystemEngine {
                                                     path: childPath,
                                                     bytes: tot.bytes,
                                                     kind: "Package",
-                                                    modified: modDate
+                                                    modified: modDate,
+                                                    source: .package(inode: inode)
                                                 ))
                                             }
                                         } else {
@@ -1532,6 +1469,8 @@ actor LiveSystemEngine {
 
     nonisolated func scanDuplicatesFromIndexedBuckets(
         buckets: [Int64: [IndexedDuplicateCandidate]],
+        maxConcurrency: Int = 4,
+        onPreview: (@Sendable ([DuplicateCluster]) -> Void)? = nil,
         onProgress: @escaping @Sendable (Int, String) -> Void
     ) async -> [DuplicateCluster] {
         if Task.isCancelled { return [] }
@@ -1560,6 +1499,8 @@ actor LiveSystemEngine {
                     checkedCount: totalCandidates,
                     totalCandidates: totalCandidates,
                     cancelSignal: cancelSignal,
+                    maxConcurrency: maxConcurrency,
+                    onPreview: onPreview,
                     onProgress: onProgress
                 )
                 guard !cancelSignal.isCancelled else { return [] }
@@ -1583,6 +1524,9 @@ actor LiveSystemEngine {
         rootPath: String,
         minBytes: Int64 = 200 * 1024,
         includeHidden: Bool = true,
+        excludedPatterns: [String] = [],
+        maxConcurrency: Int = 4,
+        onPreview: (@Sendable ([DuplicateCluster]) -> Void)? = nil,
         onProgress: @escaping @Sendable (Int, String) -> Void
     ) async -> [DuplicateCluster] {
         if Task.isCancelled { return [] }
@@ -1595,8 +1539,11 @@ actor LiveSystemEngine {
                     rootPath: rootPath,
                     minBytes: minBytes,
                     includeHidden: includeHidden,
+                    excludedPatterns: ScanExclusions(excludedPatterns),
+                    maxConcurrency: maxConcurrency,
                     phase1Queue: phase1Queue,
                     cancelSignal: cancelSignal,
+                    onPreview: onPreview,
                     onProgress: onProgress
                 )
             }.value
@@ -1612,6 +1559,8 @@ actor LiveSystemEngine {
         rootPath: String,
         minBytes: Int64,
         includeHidden: Bool,
+        excludedPatterns: ScanExclusions,
+        maxConcurrency: Int = 4,
         queue: WorkQueue<String>,
         cancelSignal: CancelSignal
     ) -> (checked: Int, buckets: [(size: Int64, files: [(path: String, modified: Date)])]) {
@@ -1644,7 +1593,7 @@ actor LiveSystemEngine {
         let mergeLock = NSLock()
         nonisolated(unsafe) var combinedBySize: [Int64: [(path: String, modified: Date)]] = [:]
         nonisolated(unsafe) var totalChecked = 0
-        let workerCount = min(hardMaxConcurrency, max(balancedMaxConcurrency, ProcessInfo.processInfo.activeProcessorCount / 3))
+        let workerCount = max(1, min(maxConcurrency, hardMaxConcurrency))
         let group = DispatchGroup()
 
         for _ in 0..<workerCount {
@@ -1777,7 +1726,8 @@ actor LiveSystemEngine {
                                         if dataLen >= minBytes {
                                             let nameStr = String(cString: raw.advanced(by: nameStart).assumingMemoryBound(to: CChar.self))
                                             let childPath = joinPath(curDir, nameStr)
-                                            if !MangoScanPolicy.shouldSkip(path: childPath, scanRoot: root, purpose: .duplicateFiles) {
+                                            if !excludedPatterns.contains(childPath)
+                                                && !MangoScanPolicy.shouldSkip(path: childPath, scanRoot: root, purpose: .duplicateFiles) {
                                                 let modDate = Date(timeIntervalSince1970: Double(modTs.tv_sec) + Double(modTs.tv_nsec) / 1_000_000_000.0)
                                                 localBySize[dataLen, default: []].append((path: childPath, modified: modDate))
                                             }
@@ -1787,6 +1737,7 @@ actor LiveSystemEngine {
                                         guard !nameStr.isEmpty else { continue }
                                         let childPath = joinPath(curDir, nameStr)
                                         if SafetyGuard.excludedRootSubtrees.contains(childPath)
+                                            || excludedPatterns.contains(childPath)
                                             || MangoScanPolicy.shouldSkip(path: childPath, scanRoot: root, purpose: .duplicateFiles) {
                                             continue
                                         }
@@ -1869,6 +1820,7 @@ actor LiveSystemEngine {
                         rootPath: rootPath,
                         minBytes: minBytes,
                         includeHidden: includeHidden,
+                        excludedPatterns: ScanExclusions([]),
                         queue: phase1Queue,
                         cancelSignal: cancelSignal
                     )
@@ -1912,11 +1864,78 @@ actor LiveSystemEngine {
         let modified: Date
     }
 
+    /// Tasks for a fingerprint group are contiguous. Workers finish out of order,
+    /// so only read their digest slots once the entire range has reported completion.
+    private struct DuplicatePreview {
+        private struct Completion {
+            var first: Int
+            var last: Int
+            var count = 0
+        }
+
+        private var inFlight: [Int: Completion] = [:]
+        private var rows: [DuplicateCluster] = []
+        private var completedGroups = 0
+        private(set) var sent = false
+
+        mutating func finished(_ index: Int, tasks: [FullHashTask]) -> Range<Int>? {
+            guard !sent else { return nil }
+            let id = tasks[index].groupId
+            var group = inFlight[id] ?? Completion(first: index, last: index)
+            group.first = min(group.first, index)
+            group.last = max(group.last, index)
+            group.count += 1
+            guard group.last - group.first + 1 == group.count,
+                  group.first == 0 || tasks[group.first - 1].groupId != id,
+                  group.last + 1 == tasks.count || tasks[group.last + 1].groupId != id else {
+                inFlight[id] = group
+                return nil
+            }
+            inFlight.removeValue(forKey: id)
+            return group.first..<(group.last + 1)
+        }
+
+        mutating func collect(_ groups: [DuplicateCluster], final: Bool = false) -> [DuplicateCluster]? {
+            guard !sent else { return nil }
+            completedGroups += 1
+            rows.append(contentsOf: groups.prefix(32 - rows.count))
+            // Sparse matches should still appear well before a lengthy scan finishes.
+            guard !rows.isEmpty, rows.count == 32 || completedGroups >= 64 || final else { return nil }
+            sent = true
+            inFlight.removeAll()
+            return rows
+        }
+    }
+
+    private static func confirmedClusters(
+        in indices: Range<Int>, tasks: [FullHashTask], digests: UnsafeMutableBufferPointer<SHA256.Digest?>,
+        cancelSignal: CancelSignal
+    ) -> [DuplicateCluster] {
+        var byHash: [SHA256.Digest: [DuplicateCopy]] = [:]
+        for index in indices {
+            if cancelSignal.isCancelled { return [] }
+            guard let digest = digests[index] else { continue }
+            let task = tasks[index]
+            byHash[digest, default: []].append(
+                DuplicateCopy(id: task.path, path: task.path, modified: task.modified, bytes: task.size)
+            )
+        }
+        var result: [DuplicateCluster] = []
+        for (digest, var copies) in byHash where copies.count >= 2 {
+            copies.sort { $0.path < $1.path }
+            let name = String(lastPathComponentSlice(of: copies[0].path))
+            result.append(DuplicateCluster(id: formatSha256Hex(digest), name: name, eachBytes: copies[0].bytes, copies: copies))
+        }
+        return result
+    }
+
     private static func hashCandidateBucketsPosix(
         candidateBuckets: [(size: Int64, files: [(path: String, modified: Date)])],
         checkedCount: Int,
         totalCandidates: Int,
         cancelSignal: CancelSignal,
+        maxConcurrency: Int = 4,
+        onPreview: (@Sendable ([DuplicateCluster]) -> Void)? = nil,
         onProgress: @escaping @Sendable (Int, String) -> Void
     ) -> [DuplicateCluster] {
         // Two-stage work-stealing Phase 2 over a fixed pool of .utility GCD workers:
@@ -1924,7 +1943,7 @@ actor LiveSystemEngine {
         //            small buckets (<= 256 KB) bypass pre-hashing to avoid redundant open/close.
         //  Stage 2b: flatten surviving files and sort largest-file-first so multi-copy huge files
         //            (e.g., 3x 437 MB archives) hash in parallel across cores instead of stalling 1 worker.
-        let targetWorkers = min(hardMaxConcurrency, max(balancedMaxConcurrency, ProcessInfo.processInfo.activeProcessorCount / 3))
+        let targetWorkers = max(1, min(maxConcurrency, hardMaxConcurrency))
         let stateLock = NSLock()
         nonisolated(unsafe) var processedCandidates = 0
         nonisolated(unsafe) var lastEmit = Date.distantPast
@@ -2020,7 +2039,8 @@ actor LiveSystemEngine {
         }
 
         // Longest Processing Time First (LPT) per-file ordering eliminates multi-copy tail stragglers.
-        fullHashTasks.sort { $0.size > $1.size }
+        fullHashTasks.sort { $0.size == $1.size ? $0.groupId < $1.groupId : $0.size > $1.size }
+        let preview = onPreview.map { _ in OSAllocatedUnfairLock(initialState: DuplicatePreview()) }
         let taskCount = fullHashTasks.count
         let groupCount = nextGroupId
         let tasksSnapshot = fullHashTasks
@@ -2066,6 +2086,15 @@ actor LiveSystemEngine {
 
                     if cancelSignal.isCancelled { break }
 
+                    if let preview, let onPreview,
+                       let range = preview.withLock({ $0.finished(idx, tasks: tasksSnapshot) }) {
+                        let groups = confirmedClusters(in: range, tasks: tasksSnapshot, digests: digestsBase,
+                                                       cancelSignal: cancelSignal)
+                        if let rows = preview.withLock({ $0.collect(groups) }), !cancelSignal.isCancelled {
+                            onPreview(rows)
+                        }
+                    }
+
                     var emitText: String?
                     stateLock.lock()
                     processedCandidates += 1
@@ -2086,33 +2115,22 @@ actor LiveSystemEngine {
         hashGroup.wait()
         if cancelSignal.isCancelled { return [] }
 
-        // Group completed digests by (groupId, SHA256.Digest) and format hex ONLY for confirmed >= 2 clusters.
-        var groupedById: [[(digest: SHA256.Digest, taskIndex: Int)]] = Array(repeating: [], count: groupCount)
-        for idx in 0..<taskCount {
-            if let digest = digestsBuf[idx] {
-                groupedById[tasksSnapshot[idx].groupId].append((digest, idx))
-            }
+        if let preview, let onPreview,
+           let rows = preview.withLock({ $0.collect([], final: true) }), !cancelSignal.isCancelled {
+            onPreview(rows)
         }
-
+        // Walk contiguous groups directly, avoiding another array of all digests and indices.
         var allClusters: [DuplicateCluster] = []
         allClusters.reserveCapacity(groupCount)
-        for entries in groupedById where entries.count >= 2 {
-            var byHash: [SHA256.Digest: [DuplicateCopy]] = [:]
-            byHash.reserveCapacity(entries.count)
-            for item in entries {
-                let t = tasksSnapshot[item.taskIndex]
-                byHash[item.digest, default: []].append(
-                    DuplicateCopy(id: t.path, path: t.path, modified: t.modified, bytes: t.size)
-                )
-            }
-            for (digest, var copies) in byHash where copies.count >= 2 {
-                copies.sort { $0.path < $1.path }
-                let hex = Self.formatSha256Hex(digest)
-                let name = String(Self.lastPathComponentSlice(of: copies[0].path))
-                allClusters.append(DuplicateCluster(id: hex, name: name, eachBytes: copies[0].bytes, copies: copies))
-            }
+        var start = 0
+        while start < taskCount {
+            guard !cancelSignal.isCancelled else { return [] }
+            var end = start + 1
+            while end < taskCount && tasksSnapshot[end].groupId == tasksSnapshot[start].groupId { end += 1 }
+            allClusters.append(contentsOf: confirmedClusters(in: start..<end, tasks: tasksSnapshot, digests: digestsBuf,
+                                                              cancelSignal: cancelSignal))
+            start = end
         }
-
         return allClusters
     }
 
@@ -2120,8 +2138,11 @@ actor LiveSystemEngine {
         rootPath: String,
         minBytes: Int64,
         includeHidden: Bool,
+        excludedPatterns: ScanExclusions,
+        maxConcurrency: Int,
         phase1Queue: WorkQueue<String>,
         cancelSignal: CancelSignal,
+        onPreview: (@Sendable ([DuplicateCluster]) -> Void)? = nil,
         onProgress: @escaping @Sendable (Int, String) -> Void
     ) -> [DuplicateCluster] {
         defer {
@@ -2138,6 +2159,8 @@ actor LiveSystemEngine {
             rootPath: rootPath,
             minBytes: minBytes,
             includeHidden: includeHidden,
+            excludedPatterns: excludedPatterns,
+            maxConcurrency: maxConcurrency,
             queue: phase1Queue,
             cancelSignal: cancelSignal
         )
@@ -2161,6 +2184,8 @@ actor LiveSystemEngine {
             checkedCount: checked,
             totalCandidates: totalCandidates,
             cancelSignal: cancelSignal,
+            maxConcurrency: maxConcurrency,
+            onPreview: onPreview,
             onProgress: onProgress
         )
         candidateBuckets.removeAll(keepingCapacity: false)
@@ -2273,13 +2298,8 @@ actor LiveSystemEngine {
             sampleAgeSec = .infinity
         }
 
-        let systemDiskMBs: Double
-        if sampleAgeSec <= 3.0 {
-            systemDiskMBs = max(latestSystemDiskIoMBs, selfDeltaMBs)
-        } else {
-            _ = sampleProcessList()
-            systemDiskMBs = max(latestSystemDiskIoMBs, selfDeltaMBs)
-        }
+        // The slower process sampler owns process enumeration, including the first sample.
+        let systemDiskMBs = sampleAgeSec <= 3 ? max(latestSystemDiskIoMBs, selfDeltaMBs) : selfDeltaMBs
 
         return (avgCpu, reusableCoreLoads, memUsed, memTotal, swapUsedMB, systemDiskMBs)
     }
@@ -2565,6 +2585,7 @@ actor LiveSystemEngine {
         let label: String
         let path: String
         let maxFiles: Int64
+        var scanInode: UInt64? = nil
     }
 
     private struct AppScanMeta: Sendable {
@@ -2572,7 +2593,7 @@ actor LiveSystemEngine {
         let name: String
         let bundleId: String
         let lastUsed: Date?
-        let footprints: [AppFootprintSpec]
+        var footprints: [AppFootprintSpec]
     }
 
     private struct AppDirWorkItem: Sendable {
@@ -2730,7 +2751,7 @@ actor LiveSystemEngine {
                 initialWork.reserveCapacity(appCount * 3)
 
                 for appIdx in 0..<appCount {
-                    guard let meta = appMetas[appIdx] else {
+                    guard var meta = appMetas[appIdx] else {
                         fpBytes.append([])
                         fpFiles.append([])
                         continue
@@ -2745,6 +2766,7 @@ actor LiveSystemEngine {
                         guard lstat(root, &st) == 0 else { continue }
                         let mode = st.st_mode & S_IFMT
                         if mode == S_IFLNK || MangoScanPolicy.isDataless(flags: st.st_flags) { continue }
+                        meta.footprints[fpIdx].scanInode = st.st_ino
                         if mode == S_IFREG {
                             bytesArr[fpIdx] = max(0, Int64(st.st_blocks) * 512)
                         } else if mode == S_IFDIR {
@@ -2758,6 +2780,7 @@ actor LiveSystemEngine {
                         }
                     }
 
+                    appMetas[appIdx] = meta
                     fpBytes.append(bytesArr)
                     fpFiles.append(filesArr)
                     pendingAppDirs[appIdx] = dirItemsForApp
@@ -3013,7 +3036,7 @@ actor LiveSystemEngine {
 
                 walkGroup.wait()
 
-                return completedRecords.sorted { $0.totalBytes > $1.totalBytes }
+                return FerroAppModel.sortInstalledApps(completedRecords)
     }
 
     private static func buildInstalledAppRecord(
@@ -3026,7 +3049,7 @@ actor LiveSystemEngine {
             let b = fpBytes[idx]
             if idx == 0 || b > 0 {
                 total += b
-                items.append(AppFootprintItem(id: fp.path, label: fp.label, path: fp.path, bytes: b))
+                items.append(AppFootprintItem(id: fp.path, label: fp.label, path: fp.path, bytes: b, scanInode: fp.scanInode))
             }
         }
         return InstalledAppRecord(
@@ -3065,42 +3088,49 @@ actor LiveSystemEngine {
             guard let files = try? fm.contentsOfDirectory(atPath: dir) else { continue }
             for f in files.filter({ $0.hasSuffix(".plist") }).sorted().prefix(24) {
                 let full = "\(dir)/\(f)"
-                var label = f.replacingOccurrences(of: ".plist", with: "")
-                var enabled = true
-                if let dict = NSDictionary(contentsOfFile: full) {
-                    if let l = dict["Label"] as? String, !l.isEmpty { label = l }
-                    if let d = dict["Disabled"] as? Bool, d { enabled = false }
-                }
-                cards.append(StartupAgentCard(
-                    id: full,
-                    name: label,
-                    detail: dir.replacingOccurrences(of: home, with: "~"),
-                    stage: stage,
-                    enabled: enabled,
-                    isProtected: isProt
-                ))
+                cards.append(Self.startupItem(path: full, stage: stage, isProtected: isProt))
             }
         }
         return cards
     }
 
+    static func startupItem(path: String, stage: String, isProtected: Bool) -> StartupAgentCard {
+        let url = URL(fileURLWithPath: path)
+        // Launchd accepts a Boolean or a conditions dictionary for KeepAlive.
+        // Validate each field at the plist boundary so malformed optional keys don't drop the label.
+        let plist = NSDictionary(contentsOfFile: path)
+        let label = plist?["Label"] as? String
+        let explicitProgram = plist?["Program"] as? String
+        let arguments = plist?["ProgramArguments"] as? [String]
+        let program = explicitProgram.flatMap { $0.isEmpty ? nil : $0 } ?? arguments?.first ?? ""
+        let atLogin = plist?["RunAtLoad"] as? Bool == true
+        let keepAlive = plist?["KeepAlive"] as? Bool ?? ((plist?["KeepAlive"] as? NSDictionary)?.count ?? 0 > 0)
+        let mode = atLogin ? "At Login" : (keepAlive ? "Keep Alive" : "On Demand")
+        let detail = program.isEmpty ? mode : URL(fileURLWithPath: program).lastPathComponent + " · " + mode
+        return StartupAgentCard(
+            id: path, name: label.flatMap { $0.isEmpty ? nil : $0 } ?? url.deletingPathExtension().lastPathComponent,
+            detail: detail, stage: stage, enabled: plist?["Disabled"] as? Bool != true, isProtected: isProtected,
+            program: program, runAtLoad: atLogin
+        )
+    }
+
     // MARK: 9. Real System Health Diagnostics, Read-Only Snapshots, SSD SMART & AI CLI Bridge (Nonisolated)
 
-    nonisolated func listLocalSnapshots() async -> [String] {
-        let out = await Self.runCommand("/usr/bin/tmutil", ["listlocalsnapshots", "/"])
-        return out
-            .split(whereSeparator: \.isNewline)
+    private static func snapshotNames(_ out: String) -> [String] {
+        out.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { $0.contains("com.apple.TimeMachine") }
     }
 
-    nonisolated func readSsdSmartSummary() async -> String {
-        let rootOut = await Self.runCommand("/usr/sbin/diskutil", ["info", "/"])
+    private static func readSsdSmartSummary(probe: SystemProbe) async -> SystemProbeResult {
+        let root = await probe("/usr/sbin/diskutil", ["info", "/"])
+        guard case let .output(rootOut) = root else { return root }
         let rootInfo = Self.parseColonKeyValues(rootOut)
 
         var wholeInfo: [String: String] = [:]
         if let wholeDisk = rootInfo["Part of Whole"], !wholeDisk.isEmpty {
-            let wholeOut = await Self.runCommand("/usr/sbin/diskutil", ["info", wholeDisk])
+            let whole = await probe("/usr/sbin/diskutil", ["info", wholeDisk])
+            guard case let .output(wholeOut) = whole else { return whole }
             wholeInfo = Self.parseColonKeyValues(wholeOut)
         }
 
@@ -3123,9 +3153,9 @@ actor LiveSystemEngine {
             parts.append("Hardware AES")
         }
         if parts.isEmpty {
-            return "APFS · Internal Volume"
+            return .unavailable
         }
-        return parts.joined(separator: " · ")
+        return .output(parts.joined(separator: " · "))
     }
 
     nonisolated func detectAvailableAiCli(preferredAgent: String = "auto") async -> String? {
@@ -3188,21 +3218,18 @@ actor LiveSystemEngine {
         return ""
     }
 
-    nonisolated func runHealthDiagnostics() async -> (Int, [HealthDiagnosticTile]) {
-        async let spotlight = Self.runCommand("/usr/bin/mdutil", ["-s", "/"])
-        async let snapLines = listLocalSnapshots()
-        async let filevault = Self.runCommand("/usr/bin/fdesetup", ["status"])
-        async let ssdSummary = readSsdSmartSummary()
+    nonisolated func runHealthDiagnostics(
+        fullDiskAccess: Bool,
+        probe: @escaping SystemProbe = { await LiveSystemEngine.systemProbe($0, $1) },
+        onProgress: @Sendable ([HealthDiagnosticTile]) async -> Void
+    ) async -> HealthReport {
+        enum Sample: Sendable {
+            case spotlight(SystemProbeResult)
+            case snapshots(SystemProbeResult)
+            case disk(SystemProbeResult, SystemProbeResult)
+        }
         let swapMB = Self.readSwapUsedMB()
-        let fdaGranted = FerroSafetyPolicy.hasFullDiskAccess()
-
-        let spOut = await spotlight
-        let spOk = spOut.contains("Indexing enabled")
-        let snaps = await snapLines
-        let fvOut = await filevault
-        let fvOk = fvOut.contains("FileVault is On")
-        let ssdText = await ssdSummary
-
+        let fdaGranted = fullDiskAccess
         let swapLabel: String
         if swapMB >= 1024.0 {
             swapLabel = MangoByteFormat.format(Int64((swapMB * 1_048_576.0).rounded()))
@@ -3210,17 +3237,53 @@ actor LiveSystemEngine {
             swapLabel = String(format: "%.0f MB", swapMB)
         }
 
-        let tiles: [HealthDiagnosticTile] = [
-            HealthDiagnosticTile(id: "spotlight", icon: "magnifyingglass", title: "Spotlight Index", value: spOk ? "Healthy" : "Disabled", detail: spOk ? "Indexing enabled on /" : "Spotlight indexing off", isOptimal: spOk, actionLabel: nil),
-            HealthDiagnosticTile(id: "snapshots", icon: "clock.arrow.circlepath", title: "APFS Snapshots", value: "\(snaps.count) Local", detail: snaps.isEmpty ? "No purgeable snapshots" : "Time Machine local snapshots", isOptimal: snaps.count <= 2, actionLabel: snaps.isEmpty ? nil : "Inspect"),
+        var tiles: [HealthDiagnosticTile] = [
             HealthDiagnosticTile(id: "dns", icon: "network", title: "DNS Resolver", value: "Ready", detail: "mDNSResponder local cache", isOptimal: true, actionLabel: "Flush Cache"),
-            HealthDiagnosticTile(id: "filevault", icon: "lock.shield", title: "FileVault & SSD", value: fvOk ? "Active" : "Off", detail: ssdText, isOptimal: fvOk, actionLabel: nil),
             HealthDiagnosticTile(id: "fda", icon: "checkmark.shield", title: "Full Disk Access", value: fdaGranted ? "Granted" : "Limited", detail: fdaGranted ? "Full system cache visibility" : "Grant in System Settings", isOptimal: fdaGranted, actionLabel: fdaGranted ? nil : "System Settings"),
             HealthDiagnosticTile(id: "swap", icon: "memorychip", title: "Memory Swap", value: swapLabel, detail: swapMB < 2048 ? "Memory pressure nominal" : "Elevated swap usage", isOptimal: swapMB < 2048, actionLabel: nil),
         ]
-        let okCount = tiles.filter(\.isOptimal).count
-        let score = Int((Double(okCount) / Double(tiles.count)) * 100.0)
-        return (score, tiles)
+        await onProgress(tiles)
+        var snapshots: [String] = []
+        var ssdSummary = ""
+        return await withTaskGroup(of: Sample.self) { group in
+            group.addTask { .spotlight(await probe("/usr/bin/mdutil", ["-s", "/"])) }
+            group.addTask { .snapshots(await probe("/usr/bin/tmutil", ["listlocalsnapshots", "/"])) }
+            group.addTask {
+                async let vault = probe("/usr/bin/fdesetup", ["status"])
+                async let smart = Self.readSsdSmartSummary(probe: probe)
+                return await .disk(vault, smart)
+            }
+            for await sample in group {
+                switch sample {
+                case .spotlight(let result):
+                    let ok = result.text.contains("Indexing enabled")
+                    tiles.append(HealthDiagnosticTile(
+                        id: "spotlight", icon: "magnifyingglass", title: "Spotlight Index",
+                        value: result.issue ?? (ok ? "Healthy" : "Disabled"),
+                        detail: result.issue == nil ? (ok ? "Indexing enabled on /" : "Spotlight indexing off") : "Could not verify indexing",
+                        isOptimal: ok, actionLabel: nil
+                    ))
+                case .snapshots(let result):
+                    snapshots = Self.snapshotNames(result.text)
+                    tiles.append(HealthDiagnosticTile(
+                        id: "snapshots", icon: "clock.arrow.circlepath", title: "APFS Snapshots",
+                        value: result.issue ?? "\(snapshots.count) Local", detail: "Time Machine local snapshots",
+                        isOptimal: result.issue == nil && snapshots.count <= 2, actionLabel: snapshots.isEmpty ? nil : "Inspect"
+                    ))
+                case .disk(let vault, let smart):
+                    let active = vault.text.contains("FileVault is On")
+                    ssdSummary = smart.issue.map { "SSD · " + $0 } ?? smart.text
+                    tiles.append(HealthDiagnosticTile(
+                        id: "filevault", icon: "lock.shield", title: "FileVault & SSD",
+                        value: vault.issue ?? (active ? "Active" : "Off"), detail: ssdSummary,
+                        isOptimal: active && smart.issue == nil, actionLabel: nil
+                    ))
+                }
+                await onProgress(tiles)
+            }
+            let score = tiles.filter(\.isOptimal).count * 100 / tiles.count
+            return HealthReport(score: score, tiles: tiles, snapshots: snapshots, ssdSummary: ssdSummary)
+        }
     }
 
     nonisolated func flushDnsCache() async -> Bool {
@@ -3243,13 +3306,34 @@ actor LiveSystemEngine {
     // MARK: 10. Safe Trash Execution & Persistent Audit Ledger (Nonisolated, Lock-Safe)
 
     nonisolated func movePathsToTrash(_ paths: [String], title: String, scope: String) async -> OperationRecord {
+        await trashValidatedPaths(paths, title: title, scope: scope, expected: nil, keeper: nil, measuredBytes: [:])
+    }
+
+    nonisolated func movePathsToTrash(
+        _ paths: [String], title: String, scope: String,
+        expected: [String: FileIdentity], keeper: String? = nil,
+        measuredBytes: [String: Int64] = [:]
+    ) async -> OperationRecord? {
+        guard !Task.isCancelled, FileIdentity.validate(paths, expected: expected, keeper: keeper) else { return nil }
+        return await trashValidatedPaths(
+            paths, title: title, scope: scope, expected: expected, keeper: keeper, measuredBytes: measuredBytes
+        )
+    }
+
+    private nonisolated func trashValidatedPaths(
+        _ paths: [String], title: String, scope: String,
+        expected: [String: FileIdentity]?, keeper: String?, measuredBytes: [String: Int64]
+    ) async -> OperationRecord {
         let fm = FileManager.default
         let before = Self.readVolumeStatsSync().freeBytes
         var reclaimed: Int64 = 0
         var trashedCount = 0
         for p in paths {
             guard !SafetyGuard.isProtectedPath(p), fm.fileExists(atPath: p) else { continue }
-            let sz = Self.fastDirectorySize(atPath: p, maxEntries: 30_000).0
+            let sz = measuredBytes[p] ?? Self.fastDirectorySize(atPath: p, maxEntries: 30_000).0
+            if let expected, Task.isCancelled || !FileIdentity.validate([p], expected: expected, keeper: keeper) {
+                break
+            }
             do {
                 try fm.trashItem(at: URL(fileURLWithPath: p), resultingItemURL: nil)
                 reclaimed += sz
@@ -3341,21 +3425,22 @@ actor LiveSystemEngine {
         scanRoot: String,
         purpose: MangoScanPurpose,
         maxEntries: Int,
-        excludedPatterns: [String] = [],
+        excludedPatterns: ScanExclusions = ScanExclusions([]),
         cancelSignal: CancelSignal? = nil
-    ) -> (bytes: Int64, fileCount: Int64, dirCount: Int64) {
-        if Task.isCancelled || (cancelSignal?.isCancelled == true) { return (0, 0, 0) }
+    ) -> DirectoryTotals {
+        if Task.isCancelled || (cancelSignal?.isCancelled == true) { return DirectoryTotals(skippedCount: 1) }
         let root = canonicalPath(path)
         var st = stat()
-        guard lstat(root, &st) == 0 else { return (0, 0, 0) }
+        guard lstat(root, &st) == 0 else { return DirectoryTotals(skippedCount: 1) }
         let mode = st.st_mode & S_IFMT
         if mode == S_IFLNK || MangoScanPolicy.isDataless(flags: st.st_flags) {
-            return (0, 0, 0)
+            return DirectoryTotals(skippedCount: 1)
         }
         if mode == S_IFREG {
-            return (max(0, Int64(st.st_blocks) * 512), 1, 0)
+            let bytes = purpose == .cleanup && st.st_nlink > 1 ? 0 : max(0, Int64(st.st_blocks) * 512)
+            return DirectoryTotals(bytes: bytes, fileCount: 1)
         }
-        guard mode == S_IFDIR else { return (0, 0, 0) }
+        guard mode == S_IFDIR else { return DirectoryTotals(skippedCount: 1) }
 
         let rootDev = st.st_dev
         let bufHandle = allocateAnonymousBuffer(byteCount: largeScanBufferByteSize)
@@ -3377,6 +3462,14 @@ actor LiveSystemEngine {
         al.fileattr = UInt32(ATTR_FILE_ALLOCSIZE) | UInt32(ATTR_FILE_DATALENGTH)
         al.forkattr = 0
 
+        if purpose == .cleanup {
+            al.commonattr |= UInt32(ATTR_CMN_FILEID)
+            al.fileattr |= UInt32(ATTR_FILE_LINKCOUNT)
+        }
+
+        // Linked files only contribute once every link is inside this one selectable target.
+        var linksSeen: [UInt64: UInt32] = [:]
+        var skipped: Int64 = 0
         let hasExcludes = !excludedPatterns.isEmpty
         var stack: [String] = [root]
         var totalBytes: Int64 = 0
@@ -3388,12 +3481,13 @@ actor LiveSystemEngine {
         while let dirPath = stack.popLast() {
             if Task.isCancelled || (cancelSignal?.isCancelled == true) || fileCount >= Int64(maxEntries) { break }
             let fd = open(dirPath, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
-            guard fd >= 0 else { continue }
+            guard fd >= 0 else { skipped += 1; continue }
 
             while !Task.isCancelled && (cancelSignal?.isCancelled != true) && fileCount < Int64(maxEntries) {
                 var list = al
                 let count = getattrlistbulk(fd, &list, buf, largeScanBufferByteSize, 0)
-                if count <= 0 { break }
+                if count < 0 { skipped += 1; break }
+                if count == 0 { break }
 
                 var offset = 0
                 for _ in 0..<Int(count) {
@@ -3450,11 +3544,23 @@ actor LiveSystemEngine {
                         cursor += MemoryLayout<UInt32>.size
                     }
 
+                    var inode: UInt64 = 0
+                    if (returned.commonattr & UInt32(ATTR_CMN_FILEID)) != 0 {
+                        inode = readUnaligned(raw, offset: cursor, limit: recordEnd, as: UInt64.self) ?? 0
+                        cursor += MemoryLayout<UInt64>.size
+                    }
+
                     var mountStatus: UInt32 = 0
                     if (returned.dirattr & UInt32(ATTR_DIR_MOUNTSTATUS)) != 0 {
                         if let v = readUnaligned(raw, offset: cursor, limit: recordEnd, as: UInt32.self) {
                             mountStatus = v
                         }
+                        cursor += MemoryLayout<UInt32>.size
+                    }
+
+                    var links: UInt32 = 1
+                    if (returned.fileattr & UInt32(ATTR_FILE_LINKCOUNT)) != 0 {
+                        links = readUnaligned(raw, offset: cursor, limit: recordEnd, as: UInt32.self) ?? 1
                         cursor += MemoryLayout<UInt32>.size
                     }
 
@@ -3479,12 +3585,19 @@ actor LiveSystemEngine {
 
                     offset = recordEnd
 
-                    guard attrErr == 0,
-                          dev == rootDev,
+                    guard attrErr == 0 else { skipped += 1; continue }
+                    guard dev == rootDev,
                           (mountStatus & UInt32(DIR_MNTSTATUS_MNTPOINT)) == 0,
                           !MangoScanPolicy.isDataless(flags: flags) else { continue }
 
                     if objType == vnodeTypeRegularFile {
+                        if links > 1 {
+                            linksSeen[inode, default: 0] += 1
+                            guard inode != 0, linksSeen[inode] == links else {
+                                fileCount += 1
+                                continue
+                            }
+                        }
                         if hasAllocSize && allocSize >= 0 && !(hasDataLen && dataLen > 0 && allocSize > dataLen + (dataLen / 10) + 65_536) {
                             totalBytes += allocSize
                         } else {
@@ -3512,7 +3625,7 @@ actor LiveSystemEngine {
                         let childPath = joinPath(dirPath, nameStr)
                         if SafetyGuard.excludedRootSubtrees.contains(childPath)
                             || MangoScanPolicy.shouldSkip(path: childPath, scanRoot: scanRoot, purpose: purpose)
-                            || (hasExcludes && matchesExcludedPattern(path: childPath, name: nameStr, patterns: excludedPatterns)) {
+                            || (hasExcludes && excludedPatterns.contains(childPath)) {
                             continue
                         }
                         dirCount += 1
@@ -3529,7 +3642,7 @@ actor LiveSystemEngine {
             close(fd)
         }
 
-        return (totalBytes, fileCount, dirCount)
+        return DirectoryTotals(bytes: totalBytes, fileCount: fileCount, dirCount: dirCount, skippedCount: skipped)
     }
 
     private static func readBulkAllocatedEntries(
@@ -3724,30 +3837,10 @@ actor LiveSystemEngine {
         return name[nextIdx...].uppercased()
     }
 
-    private static func normalizeExcludedPatterns(_ patterns: [String]) -> [String] {
-        patterns
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-    }
-
-    private static func matchesExcludedPattern(path: String, name: String, patterns: [String]) -> Bool {
-        for pattern in patterns {
-            if pattern.hasPrefix("/") {
-                if path == pattern || path.hasPrefix(pattern == "/" ? "/" : pattern + "/") {
-                    return true
-                }
-            } else if name == pattern {
-                return true
-            }
-        }
-        return false
-    }
-
     private static func shouldSkipLargeScanDirectory(
         childPath: String,
-        name: String,
         scanRoot: String,
-        excludedPatterns: [String]
+        excludedPatterns: ScanExclusions
     ) -> Bool {
         if SafetyGuard.excludedRootSubtrees.contains(childPath) {
             return true
@@ -3758,7 +3851,7 @@ actor LiveSystemEngine {
                 return true
             }
         }
-        if !excludedPatterns.isEmpty && matchesExcludedPattern(path: childPath, name: name, patterns: excludedPatterns) {
+        if !excludedPatterns.isEmpty && excludedPatterns.contains(childPath) {
             return true
         }
         return false
@@ -3827,6 +3920,29 @@ actor LiveSystemEngine {
             if n == 0 { return false }
             hasher.update(bufferPointer: UnsafeRawBufferPointer(start: base, count: n))
             return true
+        }
+    }
+
+    /// Only a live, unchanged group can proceed from confirmation to the Trash operation.
+    nonisolated func verifyDuplicateCopies(_ group: DuplicateCluster) async -> [String: FileIdentity]? {
+        let signal = CancelSignal()
+        return await withTaskCancellationHandler {
+            let handle = Self.allocateAnonymousBuffer(byteCount: 512 * 1024)
+            defer { Self.deallocateAnonymousBuffer(handle, byteCount: 512 * 1024) }
+            let buffer = UnsafeMutableRawBufferPointer(start: handle.ptr, count: 512 * 1024)
+            var identities: [String: FileIdentity] = [:]
+            for copy in group.copies {
+                guard !Task.isCancelled, identities[copy.path] == nil,
+                      let identity = FileIdentity.read(path: copy.path),
+                      identity.size == group.eachBytes, identity.matchesModifiedDate(copy.modified),
+                      let hash = Self.posixSha256Digest(path: copy.path, buffer: buffer, cancelSignal: signal),
+                      Self.formatSha256Hex(hash) == group.id,
+                      FileIdentity.read(path: copy.path) == identity else { return nil }
+                identities[copy.path] = identity
+            }
+            return identities.count > 1 ? identities : nil
+        } onCancel: {
+            signal.cancel()
         }
     }
 
@@ -4306,20 +4422,42 @@ actor LiveSystemEngine {
         return items
     }
 
-    private static func runCommand(_ exe: String, _ args: [String]) async -> String {
-        await Task.detached(priority: .utility) { runCommandSync(exe, args) }.value
-    }
-
-    private static func runCommandSync(_ exe: String, _ args: [String]) -> String {
-        let proc = Process()
-        let out = Pipe()
-        proc.executableURL = URL(fileURLWithPath: exe)
-        proc.arguments = args
-        proc.standardOutput = out
-        proc.standardError = FileHandle.nullDevice
-        guard (try? proc.run()) != nil else { return "" }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        proc.waitUntilExit()
-        return String(data: data, encoding: .utf8) ?? ""
+    static func systemProbe(_ executable: String, _ arguments: [String], timeout: Double = 3) async -> SystemProbeResult {
+        guard !Task.isCancelled else { return .unavailable }
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                let process = Process()
+                let output = Pipe()
+                process.executableURL = URL(fileURLWithPath: executable)
+                process.arguments = arguments
+                process.standardInput = FileHandle.nullDevice
+                process.standardOutput = output
+                process.standardError = FileHandle.nullDevice
+                do {
+                    try process.run()
+                } catch {
+                    continuation.resume(returning: .unavailable)
+                    return
+                }
+                let finished = OSAllocatedUnfairLock(initialState: false)
+                let finish: @Sendable (SystemProbeResult) -> Bool = { result in
+                    finished.withLock { done in
+                        guard !done else { return false }
+                        done = true
+                        continuation.resume(returning: result)
+                        return true
+                    }
+                }
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
+                    if finish(.timedOut), process.isRunning {
+                        process.terminate()
+                    }
+                }
+                let data = output.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                let text = String(decoding: data, as: UTF8.self)
+                _ = finish(process.terminationStatus == 0 ? .output(text) : .unavailable)
+            }
+        }
     }
 }

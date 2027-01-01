@@ -58,7 +58,7 @@ priv fn pillar_for_screen(screen: str) -> str {
     if screen == "storage_cleanup" || screen == "storage_sunburst" { return "storage" }
     if screen == "files_large" || screen == "files_duplicates" { return "files" }
     if screen == "system_processes" || screen == "system_apps" || screen == "system_startup" || screen == "system_health" { return "system" }
-    if screen == "sentinel_overview" || screen == "sentinel_profiles" || screen == "sentinel_proposals" || screen == "sentinel_activity" { return "sentinel" }
+    if screen == "sentinel_overview" || screen == "sentinel_profiles" || screen == "sentinel_proposals" || screen == "sentinel_playbooks" || screen == "sentinel_activity" { return "sentinel" }
     if screen == "activity_history" { return "activity" }
     if screen == "ai_core" { return "ai" }
     "settings"
@@ -77,6 +77,7 @@ priv fn title_for_screen(screen: str) -> str {
     if screen == "sentinel_overview" { return "FerroDisk · Sentinel Overview" }
     if screen == "sentinel_profiles" { return "FerroDisk · Sentinel Profiles" }
     if screen == "sentinel_proposals" { return "FerroDisk · Sentinel Proposals" }
+    if screen == "sentinel_playbooks" { return "FerroDisk · Sentinel Playbooks" }
     if screen == "sentinel_activity" { return "FerroDisk · Sentinel Activity" }
     if screen == "activity_history" { return "FerroDisk · Audit Timeline" }
     "FerroDisk · Settings"
@@ -243,7 +244,7 @@ priv fn build_screen_shell(mut st: AppState, mut shell: AppShellTemplate) {
     } else if st.screen == "system_health" {
         push_custom(mut shell.split.center, "health_matrix", "screen_system_health", "center", "{}", "System Health")
         push_progress(mut shell.split.center, "pr_health_score", "System Health", 100u32, 100u32, true, "Diagnostics")
-    } else if st.screen == "sentinel_overview" || st.screen == "sentinel_profiles" || st.screen == "sentinel_proposals" || st.screen == "sentinel_activity" {
+    } else if st.screen == "sentinel_overview" || st.screen == "sentinel_profiles" || st.screen == "sentinel_proposals" || st.screen == "sentinel_playbooks" || st.screen == "sentinel_activity" {
         let sp: str = "{\"enabled\":"
         sp.push(if st.sentinel_enabled { "true" } else { "false" })
         sp.push(",\"mode\":\"")

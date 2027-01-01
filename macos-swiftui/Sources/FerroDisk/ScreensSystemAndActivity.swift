@@ -69,7 +69,7 @@ struct TelemetryDeckScreen: View {
                 ) { userOnly = $0 }
 
                 Spacer()
-                Text("\(model.processes.count) live · \(model.updateIntervalMs >= 1000 ? "\(model.updateIntervalMs / 1000)s" : "\(model.updateIntervalMs)ms")")
+                Text(model.telemetryPaused ? "Paused" : "\(model.processes.count) processes · \(max(1000, model.updateIntervalMs * 4)) ms")
                     .font(theme.monoFont(11)).foregroundStyle(theme.textMuted)
                 SecondaryActionButton(
                     title: model.telemetryPaused ? "Resume" : "Pause",
@@ -459,6 +459,7 @@ private struct ProcessStreamSplitView: View {
             return proc.name.lowercased().contains(q) || "\(proc.id)".contains(q)
         }
 
+        if sortColumn == .cpu && !sortAscending { return base }
         return base.sorted { lhs, rhs in
             let ordered: Bool
             switch sortColumn {
@@ -489,8 +490,7 @@ private struct ProcessStreamSplitView: View {
         return leaf.isEmpty ? nil : leaf
     }
 
-    private var displayEntries: [ProcessDisplayEntry] {
-        let flat = sortedProcesses
+    private func displayEntries(from flat: [LiveProcessRow]) -> [ProcessDisplayEntry] {
         guard model.procTreeView else {
             return flat.map { ProcessDisplayEntry(process: $0, depth: 0, siblingCount: 0, groupKey: nil, isCollapsed: false) }
         }
@@ -548,15 +548,6 @@ private struct ProcessStreamSplitView: View {
         }
     }
 
-    private var maxRowCpu: Double {
-        max(10.0, sortedProcesses.map(\.cpu).max() ?? 100.0)
-    }
-
-    private var selectedProcess: LiveProcessRow? {
-        if let pid = selectedPid, let found = sortedProcesses.first(where: { $0.id == pid }) { return found }
-        return sortedProcesses.first
-    }
-
     private func toggleSort(_ column: ProcessSortColumn) {
         if sortColumn == column {
             sortAscending.toggle()
@@ -589,8 +580,10 @@ private struct ProcessStreamSplitView: View {
     }
 
     var body: some View {
-        let entries = displayEntries
-        let cpuPeak = maxRowCpu
+        let rows = sortedProcesses
+        let entries = displayEntries(from: rows)
+        let cpuPeak = max(10.0, rows.lazy.map(\.cpu).max() ?? 100.0)
+        let selectedProcess = selectedPid.flatMap { pid in rows.first { $0.id == pid } } ?? rows.first
 
         HStack(spacing: 14) {
             SurfacePanel(padding: 12) {
@@ -680,7 +673,7 @@ private struct ProcessStreamSplitView: View {
                         }
                     }
                 } else {
-                    Text("Sampling live processes…").font(theme.bodyFont(13)).foregroundStyle(theme.textMuted)
+                    Text(model.processes.isEmpty ? (model.telemetryPaused ? "Sampling paused" : "Sampling live processes…") : "No matching processes").font(theme.bodyFont(13)).foregroundStyle(theme.textMuted)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
@@ -696,24 +689,12 @@ struct AppVaultScreen: View {
     let model: FerroAppModel
     @State private var selectedAppId: String? = nil
     @State private var query: String = ""
-    @State private var confirmUninstall = false
 
     private static let sortOptions: [ThemedMenuOption<String>] = [
         ThemedMenuOption(value: "largest", label: "Largest"),
         ThemedMenuOption(value: "name", label: "Name"),
         ThemedMenuOption(value: "unused90", label: "Unused 90d+"),
     ]
-
-    private var filteredApps: [InstalledAppRecord] {
-        model.filteredApps(matching: query)
-    }
-
-    private var selectedApp: InstalledAppRecord? {
-        if let id = selectedAppId, let hit = filteredApps.first(where: { $0.id == id }) { return hit }
-        return filteredApps.first
-    }
-
-    private var maxBytes: Int64 { max(1, model.installedApps.map(\.totalBytes).max() ?? 1) }
 
     private func footprintSegmentColor(index: Int) -> Color {
         switch index % 5 {
@@ -737,7 +718,10 @@ struct AppVaultScreen: View {
     }
 
     var body: some View {
-        let apps = filteredApps
+        let snapshot = model.appSnapshot(query: query, selectedID: selectedAppId)
+        let apps = snapshot.rows
+        let selectedApp = snapshot.selected
+        let maxBytes = snapshot.maxBytes
 
         VStack(spacing: 12) {
             HStack(spacing: 10) {
@@ -765,12 +749,16 @@ struct AppVaultScreen: View {
                         Circle()
                             .fill(theme.accent)
                             .frame(width: 6, height: 6)
-                        Text("Calculating footprints…")
-                            .font(theme.monoFont(11))
-                            .foregroundStyle(theme.textMuted)
+                        if let date = model.screenCachedAt["system_apps"] {
+                            Text("Updating · \(date.formatted(date: .abbreviated, time: .shortened))")
+                                .font(theme.monoFont(11)).foregroundStyle(theme.textMuted)
+                        } else {
+                            Text("Calculating footprints…")
+                                .font(theme.monoFont(11)).foregroundStyle(theme.textMuted)
+                        }
                     }
                 } else if !model.installedApps.isEmpty {
-                    Text("\(apps.count) apps")
+                    Text(model.appsScanWasStopped ? "Indexing stopped" : "\(apps.count) apps")
                         .font(theme.monoFont(11))
                         .foregroundStyle(theme.textMuted)
                 }
@@ -823,8 +811,7 @@ struct AppVaultScreen: View {
                                 Button { selectedAppId = app.id } label: {
                                     SurfacePanel(elevated: active, highlighted: active, padding: 14) {
                                         VStack(spacing: 10) {
-                                            Image(nsImage: IconCache.icon(forPath: app.path))
-                                                .resizable()
+                                            FileIcon(path: app.path, size: 48)
                                                 .frame(width: 48, height: 48)
                                             Text(app.name)
                                                 .font(theme.bodyFont(13, weight: .semibold))
@@ -856,8 +843,7 @@ struct AppVaultScreen: View {
                     VStack(alignment: .leading, spacing: 14) {
                         if let app = selectedApp {
                             HStack(spacing: 12) {
-                                Image(nsImage: IconCache.icon(forPath: app.path))
-                                    .resizable()
+                                FileIcon(path: app.path, size: 48)
                                     .frame(width: 40, height: 40)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(app.name).font(theme.displayFont(17, weight: .bold)).foregroundStyle(theme.textPrimary).lineLimit(1)
@@ -941,44 +927,7 @@ struct AppVaultScreen: View {
                                 }
                             }
 
-                            HStack {
-                                SecondaryActionButton(title: "Reveal Bundle", icon: "folder") {
-                                    NSWorkspace.shared.selectFile(app.path, inFileViewerRootedAtPath: "/Applications")
-                                }
-                                Spacer()
-                                PrimaryActionButton(
-                                    title: model.isDryRunMode
-                                        ? "Preview Uninstall · \(model.formatBytes(app.totalBytes))"
-                                        : "Trash App · \(model.formatBytes(app.totalBytes))",
-                                    icon: model.isDryRunMode ? "eye" : "trash",
-                                    disabled: app.footprints.isEmpty
-                                ) {
-                                    confirmUninstall = true
-                                }
-                            }
-                            .confirmationDialog(
-                                model.isDryRunMode
-                                    ? "Run dry-run uninstall preview for \(app.name)?"
-                                    : "Move \(app.name) and \(max(0, app.footprints.count - 1)) related folders to Trash?",
-                                isPresented: $confirmUninstall
-                            ) {
-                                if model.isDryRunMode {
-                                    Button("Run Dry-Run Preview") {
-                                        model.uninstallApp(app, selectedPaths: app.footprints.map(\.path))
-                                    }
-                                } else {
-                                    Button("Move to Trash", role: .destructive) {
-                                        model.uninstallApp(app, selectedPaths: app.footprints.map(\.path))
-                                    }
-                                }
-                                Button("Cancel", role: .cancel) {}
-                            } message: {
-                                Text(
-                                    model.isDryRunMode
-                                        ? "Dry-Run Only mode is active. No app bundles or Library files will be moved; a preview receipt will be logged in Activity."
-                                        : "The app bundle and related Library support files will be moved safely to macOS Trash."
-                                )
-                            }
+                            AppRemovalActions(model: model, app: app)
                         } else {
                             Spacer()
                             Text("Select an app to inspect its full footprint.")
@@ -1005,6 +954,63 @@ struct AppVaultScreen: View {
     }
 }
 
+private struct AppRemovalActions: View {
+    @Environment(\.uiTheme) private var theme
+    let model: FerroAppModel
+    let app: InstalledAppRecord
+    @State private var verified: AppRemoval?
+    @State private var pending: AppRemoval?
+    @State private var checked: AppRemovalRequest?
+
+    var body: some View {
+        let request = model.appRemovalRequest(for: app)
+        let plan = request == checked ? verified : nil
+        if plan == nil {
+            Text(model.isRemovingApp ? "Moving app files to Trash…"
+                 : model.isScanningApps ? "Wait for indexing to finish."
+                 : request != checked ? "Checking app files…"
+                 : "Reindex to verify the app and its files.")
+                .font(theme.bodyFont(11.5))
+                .foregroundStyle(theme.textMuted)
+        }
+        HStack {
+            SecondaryActionButton(title: "Reveal Bundle", icon: "folder") {
+                NSWorkspace.shared.selectFile(app.path, inFileViewerRootedAtPath: "/Applications")
+            }
+            Spacer()
+            PrimaryActionButton(
+                title: model.isDryRunMode ? "Preview Uninstall" : "Trash App · \(model.formatBytes(app.totalBytes))",
+                icon: model.isDryRunMode ? "eye" : "trash", disabled: plan == nil
+            ) {
+                pending = plan
+            }
+        }
+        .task(id: request) {
+            verified = nil
+            pending = nil
+            checked = nil
+            guard let request else { return }
+            let result = await request.prepare()
+            guard !Task.isCancelled else { return }
+            checked = request
+            verified = result
+        }
+        .confirmationDialog(
+            pending?.request.preview == true ? "Preview uninstall?" : "Move app files to Trash?",
+            isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+            presenting: pending
+        ) { approval in
+            Button(approval.request.preview ? "Run Preview" : "Move to Trash",
+                   role: approval.request.preview ? nil : .destructive) {
+                model.uninstallApp(approval, selected: app)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { approval in
+            Text(approval.request.paths.joined(separator: "\n"))
+        }
+    }
+}
+
 // MARK: - Screen 08: System -> Startup (Real LaunchAgents & LaunchDaemons Swimlanes)
 
 struct BootTimelineScreen: View {
@@ -1021,7 +1027,7 @@ struct BootTimelineScreen: View {
                             .font(theme.bodyFont(11.5)).foregroundStyle(theme.textMuted)
                     }
                     Spacer()
-                    Text("\(model.launchAgents.count) items").font(theme.numericFont(22, weight: .bold)).foregroundStyle(theme.accent)
+                    Text(model.isScanningStartup && model.launchAgents.isEmpty ? "Reading items…" : "\(model.launchAgents.count) items").font(theme.numericFont(22, weight: .bold)).foregroundStyle(theme.accent)
                     SecondaryActionButton(
                         title: model.isScanningStartup ? "Scanning…" : "Rescan",
                         icon: "arrow.clockwise",
@@ -1070,7 +1076,7 @@ struct BootTimelineScreen: View {
                                 if item.isProtected {
                                     HStack(spacing: 4) {
                                         Image(systemName: "lock.fill").font(.system(size: 10))
-                                        Text("On · Protected").font(theme.monoFont(10))
+                                        Text(item.enabled ? "On · Protected" : "Off · Protected").font(theme.monoFont(10))
                                     }
                                     .foregroundStyle(theme.textMuted)
                                 } else {
@@ -1102,7 +1108,7 @@ struct HealthMatrixScreen: View {
     let model: FerroAppModel
 
     private var isHealthLoading: Bool {
-        model.healthTiles.isEmpty
+        model.isCheckingHealth || model.healthTiles.isEmpty
     }
 
     var body: some View {
@@ -1163,7 +1169,7 @@ struct HealthMatrixScreen: View {
                                     Text(t.detail).font(theme.bodyFont(11.5)).foregroundStyle(theme.textMuted)
                                     Spacer()
                                     if let act = t.actionLabel {
-                                        SecondaryActionButton(title: act, disabled: model.isCheckingHealth) {
+                                        SecondaryActionButton(title: act, disabled: model.isCheckingHealth && t.id == "snapshots") {
                                             model.applyHealthAction(for: t)
                                         }
                                     }
@@ -1201,6 +1207,7 @@ struct AuditTimelineScreen: View {
     }
 
     var body: some View {
+        let selection = selectedRecord
         let daily = thirtyDayTotals
         let dailyPeak = max(Int64(1), daily.max() ?? 1)
         let activeDays = daily.filter { $0 > 0 }.count
@@ -1295,7 +1302,7 @@ struct AuditTimelineScreen: View {
                         ScrollView {
                             LazyVStack(spacing: 0) {
                                 ForEach(Array(model.history.enumerated()), id: \.element.id) { idx, op in
-                                    let active = op.id == selectedRecord?.id
+                                    let active = op.id == selection?.id
                                     let isFirst = idx == 0
                                     let isLast = idx == model.history.count - 1
 
@@ -1354,7 +1361,7 @@ struct AuditTimelineScreen: View {
                 .frame(maxWidth: .infinity)
 
                 SurfacePanel(elevated: true, padding: 18) {
-                    if let cur = selectedRecord {
+                    if let cur = selection {
                         VStack(alignment: .leading, spacing: 14) {
                             HStack {
                                 Text(cur.title).font(theme.displayFont(15, weight: .bold)).foregroundStyle(theme.textPrimary)
@@ -1978,7 +1985,7 @@ struct PreferencesUtilitySheet: View {
                             Text("Full Disk Access")
                                 .font(theme.bodyFont(12.5, weight: .semibold))
                                 .foregroundStyle(theme.textPrimary)
-                            Text(model.fullDiskAccessGranted ? "Granted" : "Limited")
+                            Text(model.isCheckingDiskAccess ? "Checking…" : (model.fullDiskAccessGranted ? "Granted" : "Limited"))
                                 .font(theme.monoFont(11, weight: .medium))
                                 .foregroundStyle(model.fullDiskAccessGranted ? theme.textSecondary : theme.accent)
                         }
@@ -1989,7 +1996,7 @@ struct PreferencesUtilitySheet: View {
                             .foregroundStyle(theme.textMuted)
                     }
                     Spacer()
-                    SecondaryActionButton(title: "Re-check", icon: "arrow.clockwise") {
+                    SecondaryActionButton(title: "Re-check", icon: "arrow.clockwise", disabled: model.isCheckingDiskAccess) {
                         model.refreshFullDiskAccessStatus()
                     }
                     SecondaryActionButton(title: "System Settings", icon: "arrow.up.right") {
@@ -2167,6 +2174,7 @@ struct PreferencesUtilitySheet: View {
                             disabled: model.isLoadingVoiceProfiles
                         ) {
                             model.refreshVoiceProfiles()
+                            model.loadVoicePreview(for: model.inspectedVoiceSurface)
                         }
                     }
                 }
@@ -2350,11 +2358,7 @@ struct PreferencesUtilitySheet: View {
             }
         }
         .onAppear {
-            if model.voiceProfiles.isEmpty && !model.isLoadingVoiceProfiles {
-                model.refreshVoiceProfiles()
-            } else {
-                model.loadVoicePreview(for: model.inspectedVoiceSurface)
-            }
+            model.openVoiceSettings()
         }
     }
 

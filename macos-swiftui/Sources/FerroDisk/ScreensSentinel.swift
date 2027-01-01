@@ -283,12 +283,10 @@ private struct SentinelMasterProtectionStrip: View {
     ]
 
     private var statusTint: Color {
-        guard model.sentinelConfig.isEnabled else { return theme.textMuted }
-        switch model.sentinelServiceStatus {
-        case .enabled: return theme.success
-        case .requiresApproval: return theme.warning
-        case .notRegistered, .notFound: return theme.accent
-        }
+        guard model.sentinelPage.ready(.service), model.sentinelConfig.isEnabled else { return theme.textMuted }
+        guard model.sentinelPage.ready(.daemon), let daemon = model.sentinelDaemonStatus else { return theme.warning }
+        return daemon.isEnabled && daemon.pausedReason == nil && model.sentinelServiceStatus != .requiresApproval
+            ? theme.success : theme.warning
     }
 
     var body: some View {
@@ -296,11 +294,14 @@ private struct SentinelMasterProtectionStrip: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 14) {
                     HStack(spacing: 10) {
-                        ThemedSwitch(
-                            isOn: model.sentinelConfig.isEnabled,
-                            accessibilityLabel: "Enable FerroDisk Sentinel"
-                        ) {
-                            model.setSentinelEnabled(!model.sentinelConfig.isEnabled)
+                        if model.sentinelPage.hasValue(.service) {
+                            ThemedSwitch(
+                                isOn: model.sentinelConfig.isEnabled,
+                                accessibilityLabel: "Enable FerroDisk Sentinel"
+                            ) {
+                                model.setSentinelEnabled(!model.sentinelConfig.isEnabled)
+                            }
+                            .disabled(!model.sentinelCanEdit)
                         }
 
                         VStack(alignment: .leading, spacing: 2) {
@@ -309,9 +310,7 @@ private struct SentinelMasterProtectionStrip: View {
                                     .font(theme.displayFont(15, weight: .bold))
                                     .foregroundStyle(theme.textPrimary)
                                 SentinelStatusTag(
-                                    label: model.sentinelConfig.isEnabled
-                                        ? (model.sentinelServiceStatus == .requiresApproval ? "Approval Needed" : "Protected")
-                                        : "Off",
+                                    label: model.sentinelProtectionLabel,
                                     tint: statusTint
                                 )
                             }
@@ -325,24 +324,32 @@ private struct SentinelMasterProtectionStrip: View {
 
                     Spacer(minLength: 12)
 
-                    ThemedSegmentedControl(
-                        selection: model.sentinelConfig.globalMode,
-                        options: Self.globalModeOptions
-                    ) { nextMode in
-                        model.setSentinelGlobalMode(nextMode)
+                    if model.sentinelPage.hasValue(.service) {
+                        ThemedSegmentedControl(
+                            selection: model.sentinelConfig.globalMode, options: Self.globalModeOptions
+                        ) { nextMode in
+                            model.setSentinelGlobalMode(nextMode)
+                        }
+                        .disabled(!model.sentinelCanEdit)
                     }
 
-                    PrimaryActionButton(
-                        title: model.isSentinelSimulating ? "Simulating…" : "Simulate (Dry-Run)",
-                        icon: "play.circle",
-                        disabled: model.isSentinelSimulating
-                    ) {
-                        model.runSentinelSimulation()
+                    if model.sentinelPage.failed.contains(.service) {
+                        SecondaryActionButton(title: "Retry", icon: "arrow.clockwise", disabled: model.isSentinelRefreshing) {
+                            model.refreshSentinelState()
+                        }
+                    } else if model.sentinelCanEdit && model.sentinelPage.ready(.profiles) {
+                        PrimaryActionButton(
+                            title: model.isSentinelSimulating ? "Simulating…" : "Simulate (Dry-Run)",
+                            icon: "play.circle",
+                            disabled: model.isSentinelSimulating
+                        ) {
+                            model.runSentinelSimulation()
+                        }
                     }
                 }
 
                 // Inline permission/approval guidance when applicable (zero silent dead state)
-                if model.sentinelConfig.isEnabled && model.sentinelServiceStatus == .requiresApproval {
+                if model.sentinelPage.ready(.service) && model.sentinelConfig.isEnabled && model.sentinelServiceStatus == .requiresApproval {
                     HStack(spacing: 10) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 12))
@@ -385,7 +392,7 @@ private struct SentinelOverviewTabView: View {
     let onOpenProfiles: () -> Void
 
     private var headroomTierTint: Color {
-        guard let tier = model.sentinelHeadroom?.tier else { return theme.success }
+        guard let tier = model.sentinelHeadroom?.tier else { return theme.textMuted }
         switch tier {
         case .healthy: return theme.success
         case .warning: return theme.warning
@@ -400,46 +407,39 @@ private struct SentinelOverviewTabView: View {
                 HStack(alignment: .top, spacing: 12) {
                     SurfacePanel(padding: 16) {
                         VStack(alignment: .leading, spacing: 10) {
-                            let headroom = model.sentinelHeadroom
-                            let total = headroom?.totalBytes ?? model.volume.totalBytes
-                            let free = headroom?.availableBytes ?? model.volume.freeBytes
-                            let used = max(0, total - free)
-                            let usedFraction = total > 0 ? Double(used) / Double(total) : 0
-                            let freePct = headroom?.freePercent ?? (100.0 * (1.0 - usedFraction))
-
                             HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Disk Headroom")
-                                        .font(theme.displayFont(14.5, weight: .bold))
+                                Text("Disk Headroom")
+                                    .font(theme.displayFont(14.5, weight: .bold))
+                                    .foregroundStyle(theme.textPrimary)
+                                Spacer()
+                                if let headroom = model.sentinelHeadroom, model.sentinelPage.ready(.headroom) {
+                                    SentinelStatusTag(label: headroom.tier.displayLabel, tint: headroomTierTint)
+                                }
+                            }
+                            if let note = model.sentinelPage.note(.headroom) {
+                                Text(note).font(theme.bodyFont(12)).foregroundStyle(theme.textSecondary)
+                            }
+                            if let headroom = model.sentinelHeadroom {
+                                let used = max(0, headroom.totalBytes - headroom.availableBytes)
+                                Text("\(headroom.volumeName) · \(headroom.mountPoint)")
+                                    .font(theme.monoFont(11))
+                                    .foregroundStyle(theme.textMuted)
+                                ZStack(alignment: .leading) {
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(theme.meterTrack)
+                                    ProportionalBarShape(fraction: 1 - headroom.freePercent / 100, minWidth: 6, cornerRadius: 4)
+                                        .fill(model.sentinelPage.ready(.headroom) ? headroomTierTint : theme.textMuted)
+                                }
+                                .frame(height: 10)
+                                HStack {
+                                    Text("\(model.formatBytes(headroom.availableBytes)) free (\(String(format: "%.1f%%", headroom.freePercent)))")
+                                        .font(theme.numericFont(13, weight: .semibold))
                                         .foregroundStyle(theme.textPrimary)
-                                    Text("\(headroom?.volumeName ?? model.volume.name) · \(headroom?.mountPoint ?? "/")")
+                                    Spacer()
+                                    Text("Used \(model.formatBytes(used)) of \(model.formatBytes(headroom.totalBytes))")
                                         .font(theme.monoFont(11))
                                         .foregroundStyle(theme.textMuted)
                                 }
-                                Spacer()
-                                SentinelStatusTag(
-                                    label: headroom?.tier.displayLabel ?? "Healthy",
-                                    tint: headroomTierTint
-                                )
-                            }
-
-                            ZStack(alignment: .leading) {
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(theme.meterTrack)
-                                    .frame(height: 10)
-                                ProportionalBarShape(fraction: usedFraction, minWidth: 6, cornerRadius: 4)
-                                    .fill(headroomTierTint)
-                                    .frame(height: 10)
-                            }
-
-                            HStack {
-                                Text("\(model.formatBytes(free)) free (\(String(format: "%.1f%%", freePct)))")
-                                    .font(theme.numericFont(13, weight: .semibold))
-                                    .foregroundStyle(theme.textPrimary)
-                                Spacer()
-                                Text("Used \(model.formatBytes(used)) of \(model.formatBytes(total))")
-                                    .font(theme.monoFont(11))
-                                    .foregroundStyle(theme.textMuted)
                             }
                         }
                     }
@@ -459,32 +459,32 @@ private struct SentinelOverviewTabView: View {
                             let enabledCount = model.sentinelProfiles.filter(\.enabled).count
                             HStack(spacing: 18) {
                                 metricBlock(
-                                    value: "\(enabledCount) / \(model.sentinelProfiles.count)",
+                                    value: model.sentinelPage.ready(.profiles) ? "\(enabledCount) / \(model.sentinelProfiles.count)" : "—",
                                     label: "Active Profiles"
                                 )
                                 metricBlock(
-                                    value: "\(model.sentinelPendingProposalCount)",
+                                    value: model.sentinelPage.ready(.proposals) ? "\(model.sentinelPendingProposalCount)" : "—",
                                     label: "Pending Proposals"
                                 )
                                 metricBlock(
-                                    value: "\(model.sentinelAnomalies.count)",
+                                    value: model.sentinelPage.ready(.anomalies) ? "\(model.sentinelAnomalies.count)" : "—",
                                     label: "Active Anomalies"
                                 )
                             }
 
-                            Text(
-                                model.sentinelConfig.globalMode == .observeOnly
-                                    ? "Global ceiling is Observe & Alert — zero automatic deletions will run."
-                                    : "Global ceiling allows \(model.sentinelConfig.globalMode.displayLabel) for opted-in profiles through all 9 safety gates."
-                            )
-                            .font(theme.bodyFont(11.5))
-                            .foregroundStyle(theme.textMuted)
+                            if model.sentinelPage.ready(.service) {
+                                Text(model.sentinelConfig.globalMode == .observeOnly
+                                    ? "Observe & Alert prevents automatic deletion."
+                                    : "Opted-in profiles can use \(model.sentinelConfig.globalMode.displayLabel).")
+                                    .font(theme.bodyFont(11.5))
+                                    .foregroundStyle(theme.textMuted)
+                            }
                         }
                     }
                 }
 
                 // Pending Proposals Callout (only when proposals await explicit user approval)
-                if model.sentinelPendingProposalCount > 0 {
+                if model.sentinelPage.ready(.proposals) && model.sentinelPendingProposalCount > 0 {
                     SurfacePanel(elevated: true, highlighted: true, padding: 14) {
                         HStack(spacing: 12) {
                             Image(systemName: "sparkles")
@@ -568,8 +568,11 @@ private struct SentinelOverviewTabView: View {
                             }
                         }
 
-                        if model.sentinelAnomalies.isEmpty {
-                            Text("No abnormal byte velocity (> 1 GiB/hr) or inode storms detected across root.ferroidx.")
+                        if let note = model.sentinelPage.note(.anomalies) {
+                            Text("Growth analysis · " + note).font(theme.bodyFont(12)).foregroundStyle(theme.textSecondary)
+                        }
+                        if model.sentinelAnomalies.isEmpty && model.sentinelPage.ready(.anomalies) {
+                            Text("No unusual disk growth detected.")
                                 .font(theme.bodyFont(12.5))
                                 .foregroundStyle(theme.textSecondary)
                                 .padding(.vertical, 6)
@@ -689,6 +692,7 @@ private struct SentinelProfilesTabView: View {
                     model.importSentinelProfileFromFile()
                 }
             }
+            .disabled(!model.sentinelCanEdit || !model.sentinelPage.ready(.profiles))
 
             if !model.sentinelRejectedFiles.isEmpty {
                 SurfacePanel(padding: 12) {
@@ -706,7 +710,15 @@ private struct SentinelProfilesTabView: View {
                 }
             }
 
-            if filteredProfiles.isEmpty {
+            if let note = model.sentinelPage.note(.profiles) {
+                Text("Profiles · " + note)
+                    .font(theme.bodyFont(12.5))
+                    .foregroundStyle(theme.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if !model.sentinelPage.hasValue(.profiles) {
+                Spacer(minLength: 0)
+            } else if filteredProfiles.isEmpty {
                 SurfacePanel(padding: 24) {
                     VStack(spacing: 8) {
                         Text(model.sentinelProfiles.isEmpty ? "No Sentinel job profiles loaded yet" : "No profiles match '\(searchQuery)'")
@@ -733,6 +745,7 @@ private struct SentinelProfilesTabView: View {
                                 onDuplicate: { model.duplicateSentinelProfile(profile) },
                                 onRemove: { model.deleteSentinelProfile(profile) }
                             )
+                            .disabled(!model.sentinelCanEdit || !model.sentinelPage.ready(.profiles))
                         }
                     }
                 }
@@ -859,13 +872,21 @@ private struct SentinelProposalsTabView: View {
                 SecondaryActionButton(
                     title: model.isSentinelScanningProposals ? "Scanning…" : "Scan for Patterns",
                     icon: "wand.and.stars",
-                    disabled: model.isSentinelScanningProposals
+                    disabled: model.isSentinelScanningProposals || !model.sentinelCanEdit || !model.sentinelPage.ready(.proposals)
                 ) {
                     model.scanForSentinelProposals()
                 }
             }
 
-            if pendingProposals.isEmpty && resolvedProposals.isEmpty {
+            if let note = model.sentinelPage.note(.proposals) {
+                Text("Proposals · " + note)
+                    .font(theme.bodyFont(12.5))
+                    .foregroundStyle(theme.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if !model.sentinelPage.hasValue(.proposals) {
+                Spacer(minLength: 0)
+            } else if pendingProposals.isEmpty && resolvedProposals.isEmpty {
                 SurfacePanel(padding: 24) {
                     VStack(spacing: 6) {
                         Text("No pending proposals")
@@ -890,6 +911,7 @@ private struct SentinelProposalsTabView: View {
                                 onCustomize: { onCustomizeProposal(proposal) },
                                 onDismiss: { markKeep in model.dismissSentinelProposal(proposal, markKeep: markKeep) }
                             )
+                            .disabled(!model.sentinelCanEdit || !model.sentinelPage.ready(.proposals))
                         }
 
                         if !resolvedProposals.isEmpty {
@@ -1012,15 +1034,25 @@ private struct SentinelActivityTabView: View {
                     filterCategory = next
                 }
                 Spacer()
-                Text("\(visibleEvents.count) record\(visibleEvents.count == 1 ? "" : "s")")
-                    .font(theme.monoFont(11.5))
-                    .foregroundStyle(theme.textMuted)
-                SecondaryActionButton(title: "Refresh", icon: "arrow.clockwise") {
+                if model.sentinelPage.ready(.events) {
+                    Text("\(visibleEvents.count) record\(visibleEvents.count == 1 ? "" : "s")")
+                        .font(theme.monoFont(11.5))
+                        .foregroundStyle(theme.textMuted)
+                }
+                SecondaryActionButton(title: "Refresh", icon: "arrow.clockwise", disabled: model.isSentinelRefreshing) {
                     model.refreshSentinelState()
                 }
             }
 
-            if visibleEvents.isEmpty {
+            if let note = model.sentinelPage.note(.events) {
+                Text("Activity · " + note)
+                    .font(theme.bodyFont(12.5))
+                    .foregroundStyle(theme.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if !model.sentinelPage.hasValue(.events) {
+                Spacer(minLength: 0)
+            } else if visibleEvents.isEmpty {
                 SurfacePanel(padding: 24) {
                     Text("No Sentinel activity recorded yet. Run Simulate (Dry-Run) to test your profiles safely against all 9 guard stages.")
                         .font(theme.bodyFont(12.5))

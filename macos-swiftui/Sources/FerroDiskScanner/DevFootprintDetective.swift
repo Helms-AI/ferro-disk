@@ -229,6 +229,14 @@ public enum DevFootprintDetective {
         options: DevFootprintScanOptions = DevFootprintScanOptions(),
         onProgress: (@Sendable (DevFootprintReport) -> Void)? = nil
     ) -> DevFootprintReport {
+        scan(options: options, isCancelled: { false }, onProgress: onProgress)
+    }
+
+    public static func scan(
+        options: DevFootprintScanOptions,
+        isCancelled: @escaping @Sendable () -> Bool,
+        onProgress: (@Sendable (DevFootprintReport) -> Void)? = nil
+    ) -> DevFootprintReport {
         let start = CFAbsoluteTimeGetCurrent()
         let deadline = options.maxScanSeconds.map { start + $0 }
         let now = Date()
@@ -236,10 +244,14 @@ public enum DevFootprintDetective {
         let fm = FileManager.default
 
         let deadlineReached: @Sendable () -> Bool = {
+            if Task.isCancelled || isCancelled() { return true }
             guard let deadline else { return false }
             return CFAbsoluteTimeGetCurrent() >= deadline
         }
 
+        guard !deadlineReached() else {
+            return DevFootprintReport(scannedAt: now, durationMs: 0, rootsScanned: [], findings: [])
+        }
         var rootsScanned: [String] = []
         var seenRoots = Set<String>()
         func addRoot(_ raw: String) {
@@ -291,6 +303,7 @@ public enum DevFootprintDetective {
         }
 
         let record: @Sendable (DevFootprintFinding, Bool) -> Void = { finding, emitIfDue in
+            guard !deadlineReached() else { return }
             let std = URL(fileURLWithPath: finding.path).standardizedFileURL.path
             let snapshot: DevFootprintReport? = accBox.withLock { state in
                 if let existing = state.findingsByPath[std] {
@@ -314,7 +327,7 @@ public enum DevFootprintDetective {
         }
 
         let emitNow: @Sendable () -> Void = {
-            guard let onProgress else { return }
+            guard !isCancelled(), let onProgress else { return }
             let snapshot = accBox.withLock { state -> DevFootprintReport in
                 state.lastEmitTime = CFAbsoluteTimeGetCurrent()
                 return makeSortedReport(state.findingsByPath)
@@ -349,7 +362,7 @@ public enum DevFootprintDetective {
                     let spec = wellKnown[idx]
                     let fullPath = (home as NSString).appendingPathComponent(spec.relPath)
                     guard dirExists(fullPath) else { continue }
-                    let (bytes, latestMod) = measureAllocatedDirectory(atPath: fullPath)
+                    let (bytes, latestMod) = measureAllocatedDirectory(atPath: fullPath, shouldStop: deadlineReached)
                     guard bytes >= options.minBytes else { continue }
                     let finding = makeFinding(
                         label: spec.label,
@@ -373,13 +386,15 @@ public enum DevFootprintDetective {
         var worktreeTargets: [WorktreeTarget] = []
         var seenWorktrees = Set<String>()
 
-        if options.scanDefaultRoots && dirExists(canonicalWorktreesRoot) {
+        if !deadlineReached() && options.scanDefaultRoots && dirExists(canonicalWorktreesRoot) {
             if let repoDirs = try? fm.contentsOfDirectory(atPath: canonicalWorktreesRoot) {
                 for repoName in repoDirs.sorted() where !repoName.hasPrefix(".") {
+                    if deadlineReached() { break }
                     let repoDir = (canonicalWorktreesRoot as NSString).appendingPathComponent(repoName)
                     guard dirExists(repoDir),
                           let wtNames = try? fm.contentsOfDirectory(atPath: repoDir) else { continue }
                     for wtName in wtNames.sorted() where !wtName.hasPrefix(".") {
+                        if deadlineReached() { break }
                         let wtPath = (repoDir as NSString).appendingPathComponent(wtName)
                         guard dirExists(wtPath), seenWorktrees.insert(wtPath).inserted else { continue }
                         worktreeTargets.append(WorktreeTarget(path: wtPath, label: "\(repoName)/\(wtName)"))
@@ -392,6 +407,7 @@ public enum DevFootprintDetective {
             if Task.isCancelled || deadlineReached() { break }
             collectDevRootCandidates(
                 root: root,
+                shouldStop: deadlineReached,
                 options: options,
                 seenWorktrees: &seenWorktrees,
                 artifactCandidates: &artifactCandidates,
@@ -410,7 +426,7 @@ public enum DevFootprintDetective {
                     let idx = artCursor.withLock { v -> Int in let cur = v; v += 1; return cur }
                     guard idx < artifactsSnapshot.count else { return }
                     let cand = artifactsSnapshot[idx]
-                    let (bytes, latestMod) = measureAllocatedDirectory(atPath: cand.path)
+                    let (bytes, latestMod) = measureAllocatedDirectory(atPath: cand.path, shouldStop: deadlineReached)
                     guard bytes >= options.minBytes else { continue }
                     let finding = makeFinding(
                         label: cand.label,
@@ -442,6 +458,7 @@ public enum DevFootprintDetective {
                     let target = worktreesSnapshot[idx]
                     if let finding = inspectWorktree(
                         at: target.path,
+                        shouldStop: deadlineReached,
                         labelPrefix: target.label,
                         options: options,
                         now: now
@@ -459,6 +476,7 @@ public enum DevFootprintDetective {
 
     private static func collectDevRootCandidates(
         root: String,
+        shouldStop: @Sendable () -> Bool,
         options: DevFootprintScanOptions,
         seenWorktrees: inout Set<String>,
         artifactCandidates: inout [ArtifactCandidate],
@@ -471,7 +489,7 @@ public enum DevFootprintDetective {
         let rootDevice = rootStat.st_dev
 
         while let current = stack.popLast() {
-            if Task.isCancelled { return }
+            if shouldStop() { return }
             let dirPath = current.path
             let depth = current.depth
 
@@ -502,7 +520,7 @@ public enum DevFootprintDetective {
             let childSet = Set(children)
 
             for child in children {
-                if Task.isCancelled { return }
+                if shouldStop() { return }
                 let childPath = (dirPath as NSString).appendingPathComponent(child)
 
                 if let spec = artifactMarkers[child] {
@@ -533,6 +551,7 @@ public enum DevFootprintDetective {
 
     private static func inspectWorktree(
         at path: String,
+        shouldStop: @Sendable () -> Bool,
         labelPrefix: String,
         options: DevFootprintScanOptions,
         now: Date
@@ -545,7 +564,7 @@ public enum DevFootprintDetective {
             ["-C", path, "--no-optional-locks", "status", "--porcelain=v1", "-b"],
             timeoutSeconds: options.gitTimeoutSeconds
         ) else {
-            let (bytes, latestMod) = measureAllocatedDirectory(atPath: path)
+            let (bytes, latestMod) = measureAllocatedDirectory(atPath: path, shouldStop: shouldStop)
             return makeFinding(
                 label: labelPrefix,
                 path: path,
@@ -578,7 +597,7 @@ public enum DevFootprintDetective {
             }
         }
 
-        let (bytes, latestMod) = measureAllocatedDirectory(atPath: path)
+        let (bytes, latestMod) = measureAllocatedDirectory(atPath: path, shouldStop: shouldStop)
         let staleDays = daysSince(latestMod, now: now)
 
         if isDirty {
@@ -615,6 +634,7 @@ public enum DevFootprintDetective {
             return nil
         }
 
+        guard !shouldStop() else { return nil }
         let mergedRefsOut = runGitReadOnly(
             [
                 "-C", path, "--no-optional-locks",
@@ -737,6 +757,12 @@ public enum DevFootprintDetective {
     /// avoiding per-file `lstat` syscalls, symlinks, `SF_DATALESS` cloud placeholders,
     /// and cross-device mount points.
     public static func measureAllocatedDirectory(atPath rootPath: String) -> (bytes: Int64, latestModified: Date) {
+        measureAllocatedDirectory(atPath: rootPath, shouldStop: { Task.isCancelled })
+    }
+
+    private static func measureAllocatedDirectory(
+        atPath rootPath: String, shouldStop: @Sendable () -> Bool
+    ) -> (bytes: Int64, latestModified: Date) {
         var rootStat = stat()
         guard lstat(rootPath, &rootStat) == 0 else {
             return (0, Date(timeIntervalSince1970: 0))
@@ -775,12 +801,12 @@ public enum DevFootprintDetective {
         var stack: [String] = [rootPath]
 
         while let dirPath = stack.popLast() {
-            if Task.isCancelled { break }
+            if shouldStop() { break }
             let fd = open(dirPath, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
             guard fd >= 0 else { continue }
             defer { close(fd) }
 
-            while true {
+            while !shouldStop() {
                 let count = getattrlistbulk(fd, &al, buffer, bulkBufferSize, 0)
                 if count <= 0 { break }
                 let raw = UnsafeRawPointer(buffer)

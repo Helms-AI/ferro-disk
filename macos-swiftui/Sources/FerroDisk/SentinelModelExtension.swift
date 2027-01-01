@@ -8,44 +8,8 @@ import UniformTypeIdentifiers
 // MARK: - FerroAppModel Sentinel Controller Extension
 
 extension FerroAppModel {
-    func refreshSentinelState() {
-        sentinelRefreshTask?.cancel()
-        isSentinelRefreshing = true
-        refreshFullDiskAccessStatus()
-
-        let store = sentinelProfileStore
-        let observer = sentinelObserver
-        let ipc = sentinelIpcClient
-        let learning = sentinelLearningEngine
-
-        sentinelRefreshTask = Task { [weak self] in
-            guard let self else { return }
-            let controller = SentinelServiceController(profileStore: store)
-            let config = store.loadConfig()
-            let serviceStatus = controller.status()
-            let loadResult = store.loadAll()
-            let events = SentinelEventLogStore.readRecentEvents(limit: 200)
-            let proposals = await learning.listProposals()
-            let obsReport = await observer.observeLiveIndex()
-            let daemonStatus: SentinelDaemonStatus? = try? await ipc.call(method: "sentinel.status")
-
-            guard !Task.isCancelled else { return }
-            self.sentinelConfig = config
-            self.sentinelServiceStatus = serviceStatus
-            self.sentinelProfiles = loadResult.profiles
-            self.sentinelRejectedFiles = loadResult.rejectedFiles
-            self.sentinelProposals = proposals
-            self.sentinelEvents = events
-            self.sentinelHeadroom = daemonStatus?.headroom ?? obsReport.headroom
-            self.sentinelAnomalies = (daemonStatus?.recentAnomalies.isEmpty == false)
-                ? (daemonStatus?.recentAnomalies ?? obsReport.anomalies)
-                : obsReport.anomalies
-            self.sentinelDaemonStatus = daemonStatus
-            self.isSentinelRefreshing = false
-        }
-    }
-
     func setSentinelEnabled(_ enabled: Bool) {
+        guard sentinelCanEdit else { return }
         let store = sentinelProfileStore
         let ipc = sentinelIpcClient
         Task { [weak self] in
@@ -93,6 +57,7 @@ extension FerroAppModel {
     }
 
     func setSentinelGlobalMode(_ mode: SentinelGlobalMode) {
+        guard sentinelCanEdit else { return }
         var updated = sentinelConfig
         updated.globalMode = mode
         do {
@@ -110,6 +75,7 @@ extension FerroAppModel {
     }
 
     func runSentinelSimulation(profileIds: [String]? = nil) {
+        guard sentinelCanEdit else { return }
         sentinelSimulationTask?.cancel()
         isSentinelSimulating = true
 
@@ -135,7 +101,10 @@ extension FerroAppModel {
             )
             guard !Task.isCancelled else { return }
             self.sentinelLastSimulation = summary
-            self.sentinelEvents = SentinelEventLogStore.readRecentEvents(limit: 200)
+            let events = await Task.detached(priority: .utility) { try? SentinelEventLogStore.loadRecentEvents() }.value
+            guard !Task.isCancelled else { return }
+            self.sentinelPage.received(.events, success: events != nil)
+            if let events { self.sentinelEvents = events }
             self.isSentinelSimulating = false
             let matchCount = summary.outcome.matched.count
             let bytesLabel = self.formatBytes(summary.outcome.totalMatchedBytes)
@@ -154,6 +123,7 @@ extension FerroAppModel {
     }
 
     func saveSentinelProfile(_ profile: SentinelJobProfile, toastMessage: String? = nil) {
+        guard sentinelCanEdit else { return }
         do {
             _ = try sentinelProfileStore.saveUserProfile(profile)
             let ipc = sentinelIpcClient
@@ -185,6 +155,7 @@ extension FerroAppModel {
     }
 
     func deleteSentinelProfile(_ profile: SentinelJobProfile) {
+        guard sentinelCanEdit, sentinelPage.ready(.profiles), sentinelProfiles.contains(profile) else { return }
         do {
             let deleted = try sentinelProfileStore.deleteUserProfile(id: profile.id)
             let ipc = sentinelIpcClient
@@ -233,6 +204,7 @@ extension FerroAppModel {
     }
 
     func scanForSentinelProposals() {
+        guard sentinelCanEdit, sentinelPage.ready(.proposals) else { return }
         sentinelProposalScanTask?.cancel()
         isSentinelScanningProposals = true
 
@@ -270,6 +242,7 @@ extension FerroAppModel {
         _ proposal: SentinelLearnedProposal,
         overrideProfile: SentinelJobProfile? = nil
     ) {
+        guard sentinelCanEdit, sentinelPage.ready(.proposals), sentinelProposals.contains(proposal) else { return }
         let learning = sentinelLearningEngine
         let ipc = sentinelIpcClient
         Task { [weak self] in
@@ -290,6 +263,7 @@ extension FerroAppModel {
     }
 
     func dismissSentinelProposal(_ proposal: SentinelLearnedProposal, markKeep: Bool) {
+        guard sentinelCanEdit, sentinelPage.ready(.proposals), sentinelProposals.contains(proposal) else { return }
         let learning = sentinelLearningEngine
         Task { [weak self] in
             guard let self else { return }
@@ -364,26 +338,13 @@ extension FerroAppModel {
     }
 
     var sentinelDaemonStatusLine: String {
-        let rev = sentinelDaemonStatus?.indexRevision ?? bootIndexStats?.revision ?? 0
-        if let status = sentinelDaemonStatus {
-            let rssMB = Double(status.rssBytes) / 1_048_576.0
-            let cpuStr = String(format: "%.1f%%", status.cpuPercent)
-            let rssStr = String(format: "%.1f MB", rssMB)
-            let pauseNote = status.pausedReason.map { " · Paused (\($0))" } ?? ""
-            return "PID \(status.pid) · \(cpuStr) CPU · \(rssStr) · root.ferroidx rev #\(rev)\(pauseNote)"
-        }
-        if sentinelConfig.isEnabled {
-            switch sentinelServiceStatus {
-            case .requiresApproval:
-                return "Waiting for Login Items approval · root.ferroidx rev #\(rev)"
-            case .notFound:
-                return "In-app watch active (bundle app for background daemon) · root.ferroidx rev #\(rev)"
-            case .enabled:
-                return "Login Item active · root.ferroidx rev #\(rev)"
-            case .notRegistered:
-                return "Background agent not registered · root.ferroidx rev #\(rev)"
-            }
-        }
-        return "Sentinel Off · \(sentinelProfiles.count) profile\(sentinelProfiles.count == 1 ? "" : "s") ready · root.ferroidx rev #\(rev)"
+        if let note = sentinelPage.note(.service) { return note }
+        if isSentinelRefreshing && !sentinelPage.pending.contains(.daemon) { return "Updating Sentinel data…" }
+        if !sentinelConfig.isEnabled { return "Background protection is off" }
+        if sentinelServiceStatus == .requiresApproval { return "Waiting for Login Items approval" }
+        if sentinelPage.pending.contains(.daemon) { return "Checking background protection…" }
+        guard sentinelPage.ready(.daemon), let status = sentinelDaemonStatus else { return "Background protection could not be verified" }
+        if let reason = status.pausedReason { return "Paused · " + reason }
+        return status.isEnabled ? "Background protection is running" : "Background protection is paused"
     }
 }

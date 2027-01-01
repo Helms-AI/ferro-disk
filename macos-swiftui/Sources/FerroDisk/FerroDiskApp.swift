@@ -37,7 +37,7 @@ struct FerroRootShell: View {
             FerroDiskHeader(
                 activePillar: model.activePillar,
                 volumeName: model.volume.name,
-                freeSpace: model.formatBytes(model.volume.freeBytes),
+                freeSpace: model.volume.isKnown ? model.formatBytes(model.volume.freeBytes) : nil,
                 scanSummary: model.isAnyScanRunning ? model.activeScanSummary : nil,
                 navigate: model.navigate
             )
@@ -108,6 +108,8 @@ struct FerroRootShell: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onAppear { [screen = model.activeScreen] in model.performance.appear(screen) }
+            .onChange(of: model.activeScreen) { _, screen in model.performance.selectionChanged(screen) }
             .background(theme.canvas)
             .ferroScreenProgressOverlay(model.activeScreenProgress)
             .overlay(alignment: .bottomTrailing) {
@@ -130,6 +132,7 @@ struct FerroRootShell: View {
         .ignoresSafeArea(.container, edges: .top)
         .sheet(isPresented: $model.showPreferencesSheet) {
             PreferencesUtilitySheet(model: model)
+                .onAppear { model.performance.appear("settings") }
                 .environment(\.uiTheme, model.theme)
                 .preferredColorScheme(model.theme.isDark ? .dark : .light)
         }
@@ -150,7 +153,7 @@ struct FerroDiskHeader: View {
     @Environment(\.uiTheme) private var theme
     let activePillar: String
     let volumeName: String
-    let freeSpace: String
+    let freeSpace: String?
     let scanSummary: String?
     let navigate: (String) -> Void
 
@@ -244,20 +247,22 @@ struct FerroDiskHeader: View {
     }
 
     private var status: some View {
-        let volumeDescription = "\(volumeName) · \(freeSpace) free"
+        let volumeDescription = freeSpace.map { "\(volumeName) · \($0) free" } ?? "Disk space unavailable"
         return HStack(spacing: 6) {
             Circle()
-                .fill(scanSummary == nil ? theme.success : theme.accent)
+                .fill(scanSummary != nil ? theme.accent : (freeSpace == nil ? theme.textMuted : theme.success))
                 .frame(width: 7, height: 7)
             if let scanSummary {
                 Text(scanSummary.isEmpty ? "Scanning…" : scanSummary)
-            } else {
+            } else if let freeSpace {
                 HStack(spacing: 0) {
                     Text(volumeName).truncationMode(.middle)
                     Text(" · \(freeSpace) free").fixedSize()
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(volumeDescription)
+            } else {
+                Text(volumeDescription)
             }
         }
         .font(theme.bodyFont(11.5, weight: .medium))

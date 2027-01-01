@@ -823,7 +823,6 @@ public struct AdaptiveBurstCoalescer: Sendable {
 /// Manages zero-daemon live `VolumeDiskIndex` instances backed by `FSEvents` journal replay
 /// and atomic binary checkpoints (`index.ferroidx`).
 public actor DiskIndexCoordinator {
-    public static let shared = DiskIndexCoordinator()
 
     public typealias StatsHandler = @Sendable (VolumeIndexStats) -> Void
 
@@ -1221,6 +1220,11 @@ public actor DiskIndexCoordinator {
             isCatchingUp: slot.isCatchingUp,
             isWatchingLive: slot.isWatchingLive
         )
+    }
+
+    public func stats(containing path: String) -> VolumeIndexStats? {
+        guard let key = bestSlotKey(forPath: path) else { return nil }
+        return stats(forRoot: key)
     }
 
     public func isReady(forPath path: String) -> Bool {
