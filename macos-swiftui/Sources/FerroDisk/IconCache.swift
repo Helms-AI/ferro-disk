@@ -1,76 +1,57 @@
 import AppKit
-import Foundation
+import SwiftUI
 
-// MARK: - Bounded Retina Icon Bitmap Cache (@MainActor, Swift 6 Strict Concurrency)
+/// Serialize icon reads and keep NSWorkspace's multi-resolution images out of the view graph.
+private actor IconCache {
+    static let shared = IconCache()
+    private let bitmaps = NSCache<NSString, CGImage>()
 
-@MainActor
-enum IconCache {
-    private static let cache: NSCache<NSString, NSImage> = {
-        let storage = NSCache<NSString, NSImage>()
-        storage.countLimit = 256
-        storage.totalCostLimit = 16 * 1024 * 1024
-        return storage
-    }()
-
-    /// Returns a cached, single-representation downscaled bitmap icon for `path` at `size × size` points.
-    /// Avoids retaining multi-rep 1024×1024 `NSWorkspace` icons during fast scrolling.
-    static func icon(forPath path: String, size: CGFloat = 48) -> NSImage {
-        let clampedSize = max(16, size)
-        let key = "\(path)#\(Int(clampedSize.rounded()))" as NSString
-        if let cached = cache.object(forKey: key) {
-            return cached
-        }
-
-        let rawIcon = NSWorkspace.shared.icon(forFile: path)
-        let (rendered, byteCost) = rasterizeDownscaled(rawIcon, pointSize: clampedSize)
-        cache.setObject(rendered, forKey: key, cost: byteCost)
-        return rendered
+    init() {
+        bitmaps.countLimit = 256
+        bitmaps.totalCostLimit = 16 * 1024 * 1024
     }
 
-    static func clear() {
-        cache.removeAllObjects()
+    func bitmap(path: String, pixels: Int) -> CGImage? {
+        guard !Task.isCancelled else { return nil }
+        let key = "\(pixels):\(path)" as NSString
+        if let cached = bitmaps.object(forKey: key) { return cached }
+        let icon = NSWorkspace.shared.icon(forFile: path)
+        var rect = CGRect(x: 0, y: 0, width: pixels, height: pixels)
+        guard let source = icon.cgImage(forProposedRect: &rect, context: nil, hints: nil),
+              let context = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(source, in: CGRect(x: 0, y: 0, width: pixels, height: pixels))
+        guard let image = context.makeImage() else { return nil }
+        bitmaps.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
+        return image
     }
+}
 
-    private static func rasterizeDownscaled(_ source: NSImage, pointSize: CGFloat) -> (NSImage, Int) {
-        let scale = max(1.0, min(3.0, NSScreen.main?.backingScaleFactor ?? 2.0))
-        let pixelDim = max(16, Int((pointSize * scale).rounded()))
-        let targetSize = NSSize(width: pointSize, height: pointSize)
-        let targetRect = NSRect(origin: .zero, size: targetSize)
-        let byteCost = pixelDim * pixelDim * 4
+struct FileIcon: View {
+    let path: String
+    let size: CGFloat
+    @Environment(\.displayScale) private var scale
+    @State private var bitmap: CGImage?
+    @State private var renderedPath: String?
 
-        guard let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: pixelDim,
-            pixelsHigh: pixelDim,
-            bitsPerSample: 8,
-            samplesPerPixel: 4,
-            hasAlpha: true,
-            isPlanar: false,
-            colorSpaceName: .deviceRGB,
-            bytesPerRow: 0,
-            bitsPerPixel: 0
-        ) else {
-            let fallback = NSImage(size: targetSize)
-            fallback.lockFocus()
-            NSGraphicsContext.current?.imageInterpolation = .high
-            source.draw(in: targetRect, from: .zero, operation: .sourceOver, fraction: 1.0)
-            fallback.unlockFocus()
-            return (fallback, byteCost)
+    var body: some View {
+        let pixels = max(16, Int((size * scale).rounded()))
+        Group {
+            if let bitmap, renderedPath == path {
+                Image(decorative: bitmap, scale: scale).resizable()
+            } else {
+                Image(systemName: path.hasSuffix(".app") ? "app" : "doc")
+                    .resizable().scaledToFit().foregroundStyle(.secondary)
+            }
         }
-
-        rep.size = targetSize
-        NSGraphicsContext.saveGraphicsState()
-        if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
-            NSGraphicsContext.current = ctx
-            ctx.imageInterpolation = .high
-            NSColor.clear.set()
-            targetRect.fill()
-            source.draw(in: targetRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+        .accessibilityHidden(true)
+        .task(id: "\(pixels):\(path)") {
+            let result = await IconCache.shared.bitmap(path: path, pixels: pixels)
+            guard !Task.isCancelled else { return }
+            renderedPath = path
+            bitmap = result
         }
-        NSGraphicsContext.restoreGraphicsState()
-
-        let image = NSImage(size: targetSize)
-        image.addRepresentation(rep)
-        return (image, byteCost)
     }
 }

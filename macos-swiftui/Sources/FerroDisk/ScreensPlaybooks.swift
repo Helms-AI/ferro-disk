@@ -30,10 +30,7 @@ struct SentinelPlaybooksTabView: View {
                     .frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .onAppear {
-            session.reload()
-            session.measureIfNeeded()
-        }
+        .task { await session.open() }
         .sheet(isPresented: $showsGoalSheet) {
             PlaybookGoalSheet(onClose: { showsGoalSheet = false }) { goal in
                 showsGoalSheet = false
@@ -59,7 +56,9 @@ private struct PlaybookToolbar: View {
 
     private var status: String {
         if session.isWriting { return "Writing a draft. This usually takes one to two minutes." }
-        if session.isMeasuring { return "Checking folders…" }
+        if session.isMeasuring {
+            return session.folderCount == 0 ? "Finding folders…" : "\(session.checkedCount) of \(session.folderCount) folders checked"
+        }
         guard let date = session.measuredAt else { return "Not checked yet" }
         return "\(session.itemCount) folders checked at \(date.formatted(date: .omitted, time: .shortened))"
     }
@@ -74,12 +73,14 @@ private struct PlaybookToolbar: View {
                 .foregroundStyle(theme.textMuted)
                 .lineLimit(1)
             Spacer(minLength: 8)
-            SecondaryActionButton(title: "Check Again", icon: "arrow.clockwise", disabled: session.isMeasuring) {
-                session.measure()
+            if session.isMeasuring {
+                SecondaryActionButton(title: "Stop", icon: "stop.circle", action: session.stopMeasurement)
+            } else if !session.isWriting {
+                SecondaryActionButton(title: "Check Again", icon: "arrow.clockwise", action: session.measure)
             }
             if session.isWriting {
                 SecondaryActionButton(title: "Stop Writing", icon: "stop.circle") { session.cancelWriting() }
-            } else {
+            } else if !session.isMeasuring {
                 SecondaryActionButton(title: "Write with AI…", icon: "wand.and.stars", action: onWrite)
             }
         }
@@ -208,7 +209,11 @@ private struct PlaybookGroupList: View {
     @State private var openId: String?
 
     var body: some View {
-        if let report = session.report {
+        if let report = session.report, report.groups.isEmpty && !session.isMeasuring {
+            Text("No folders matched this playbook.")
+                .font(theme.bodyFont(12.5))
+                .foregroundStyle(theme.textSecondary)
+        } else if let report = session.report {
             ScrollView {
                 LazyVStack(spacing: 8) {
                     ForEach(report.groups) { group in
@@ -221,7 +226,7 @@ private struct PlaybookGroupList: View {
             .opacity(session.isMeasuring ? 0.6 : 1)
         } else {
             SurfacePanel(padding: 24) {
-                Text(session.isMeasuring ? "Checking folders. This takes about 15 seconds." : "Check your folders to see how they are sorted.")
+                Text(session.isMeasuring ? "Checking folder sizes and Git status…" : "Check your folders to see how they are sorted.")
                     .font(theme.bodyFont(12.5))
                     .foregroundStyle(theme.textSecondary)
                     .frame(maxWidth: .infinity)

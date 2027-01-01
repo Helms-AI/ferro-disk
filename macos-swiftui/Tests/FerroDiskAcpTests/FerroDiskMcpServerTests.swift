@@ -85,7 +85,6 @@ final class FerroDiskMcpServerTests: XCTestCase {
         let proc = Process()
         let inPipe = Pipe()
         let outPipe = Pipe()
-        let errPipe = Pipe()
         proc.executableURL = binary
         if !extraEnv.isEmpty {
             var env = ProcessInfo.processInfo.environment
@@ -94,16 +93,23 @@ final class FerroDiskMcpServerTests: XCTestCase {
         }
         proc.standardInput = inPipe
         proc.standardOutput = outPipe
-        proc.standardError = errPipe
+        proc.standardError = FileHandle.nullDevice
+        let input = try messages.reduce(into: Data()) { data, message in
+            data.append(try JSONSerialization.data(withJSONObject: message))
+            data.append(0x0A)
+        }
         try proc.run()
 
-        let inHandle = inPipe.fileHandleForWriting
-        for msg in messages {
-            try writeMessage(msg, to: inHandle)
+        // Drain replies concurrently. Either pipe can fill during the tools/list exchange.
+        let writer = DispatchGroup()
+        DispatchQueue.global(qos: .userInitiated).async(group: writer) {
+            let handle = inPipe.fileHandleForWriting
+            defer { try? handle.close() }
+            do { try handle.write(contentsOf: input) }
+            catch { XCTFail("Cannot send MCP requests: \(error)") }
         }
-        try inHandle.close()
-
         let stdoutData = outPipe.fileHandleForReading.readDataToEndOfFile()
+        writer.wait()
         proc.waitUntilExit()
         XCTAssertEqual(proc.terminationStatus, 0, "ferrodisk-mcp should exit 0 cleanly on EOF")
 

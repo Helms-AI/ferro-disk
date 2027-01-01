@@ -42,6 +42,8 @@ struct FerroRenderEnvelopeDTO: Decodable, Sendable {
 // MARK: - Core View Models
 
 struct VolumeStats: Codable, Sendable {
+    static let unknown = VolumeStats(name: "Disk", totalBytes: 0, freeBytes: 0)
+    var isKnown: Bool { totalBytes > 0 }
     let name: String
     let totalBytes: Int64
     let freeBytes: Int64
@@ -49,7 +51,13 @@ struct VolumeStats: Codable, Sendable {
     var usedFraction: Double { totalBytes > 0 ? Double(usedBytes) / Double(totalBytes) : 0 }
     var freeLabel: String { MangoByteFormat.format(freeBytes) }
     var totalLabel: String { MangoByteFormat.format(totalBytes) }
-    var percentLabel: String { String(format: "%.1f%%", usedFraction * 100.0) }
+    var percentLabel: String { isKnown ? String(format: "%.1f%%", usedFraction * 100.0) : "—" }
+}
+
+struct AppVaultSnapshot {
+    let rows: [InstalledAppRecord]
+    let selected: InstalledAppRecord?
+    let maxBytes: Int64
 }
 
 struct LiveProcessRow: Identifiable, Equatable, Sendable {
@@ -243,6 +251,8 @@ private enum SettingsKey {
 @MainActor
 @Observable
 final class FerroAppModel {
+    let performance = PagePerformance()
+    private var selectedPage: String { showPreferencesSheet ? "settings" : activeScreen }
     var activeScreen: String = "storage_cleanup"
     var activePillar: String = "storage"
     var theme: UiThemeStyle = UiThemeStyle(from: .defaultFerro)
@@ -263,39 +273,40 @@ final class FerroAppModel {
 
     // User-Configurable Settings (Persisted in UserDefaults)
     var updateIntervalMs: Int = FerroAppModel.loadPositiveInt(SettingsKey.updateIntervalMs, defaultValue: 200) {
-        didSet { UserDefaults.standard.set(updateIntervalMs, forKey: SettingsKey.updateIntervalMs) }
+        didSet { settingsWriter?.set(updateIntervalMs, forKey: SettingsKey.updateIntervalMs) }
     }
     var includeHiddenInScans: Bool = (UserDefaults.standard.object(forKey: SettingsKey.includeHiddenInScans) as? Bool) ?? true {
-        didSet { UserDefaults.standard.set(includeHiddenInScans, forKey: SettingsKey.includeHiddenInScans) }
+        didSet { settingsWriter?.set(includeHiddenInScans, forKey: SettingsKey.includeHiddenInScans) }
     }
     var defaultScanScope: String = FerroAppModel.loadNonEmptyString(SettingsKey.defaultScanScope, defaultValue: NSHomeDirectory()) {
-        didSet { UserDefaults.standard.set(defaultScanScope, forKey: SettingsKey.defaultScanScope) }
+        didSet { settingsWriter?.set(defaultScanScope, forKey: SettingsKey.defaultScanScope) }
     }
     var duplicateMinKB: Int = FerroAppModel.loadPositiveInt(SettingsKey.duplicateMinKB, defaultValue: 200) {
-        didSet { UserDefaults.standard.set(duplicateMinKB, forKey: SettingsKey.duplicateMinKB) }
+        didSet { settingsWriter?.set(duplicateMinKB, forKey: SettingsKey.duplicateMinKB) }
     }
     var scanConcurrency: Int = min(16, max(1, FerroAppModel.loadPositiveInt(SettingsKey.scanConcurrency, defaultValue: 6))) {
-        didSet { UserDefaults.standard.set(scanConcurrency, forKey: SettingsKey.scanConcurrency) }
+        didSet { settingsWriter?.set(scanConcurrency, forKey: SettingsKey.scanConcurrency) }
     }
     var scanPriority = ScanPriority.load(from: .standard) {
         didSet {
-            UserDefaults.standard.set(scanPriority.rawValue, forKey: ScanPriority.preferenceKey)
+            guard let settingsWriter else { return }
+            settingsWriter.set(scanPriority.rawValue, forKey: ScanPriority.preferenceKey)
             Task { await DiskIndexCoordinator.shared.setScanPriority(scanPriority) }
         }
     }
     var useBinaryUnits: Bool = UserDefaults.standard.bool(forKey: SettingsKey.useBinaryUnits) {
-        didSet { UserDefaults.standard.set(useBinaryUnits, forKey: SettingsKey.useBinaryUnits) }
+        didSet { settingsWriter?.set(useBinaryUnits, forKey: SettingsKey.useBinaryUnits) }
     }
     var excludedPathsText: String = UserDefaults.standard.string(forKey: SettingsKey.excludedPathsText) ?? "/System, /Volumes, .git" {
-        didSet { UserDefaults.standard.set(excludedPathsText, forKey: SettingsKey.excludedPathsText) }
+        didSet { settingsWriter?.set(excludedPathsText, forKey: SettingsKey.excludedPathsText) }
     }
     var deletionMode: String = FerroAppModel.normalizeDeletionMode(
         FerroAppModel.loadNonEmptyString(SettingsKey.deletionMode, defaultValue: "trash")
     ) {
-        didSet { UserDefaults.standard.set(deletionMode, forKey: SettingsKey.deletionMode) }
+        didSet { settingsWriter?.set(deletionMode, forKey: SettingsKey.deletionMode) }
     }
     var aiUseLocalCli: Bool = (UserDefaults.standard.object(forKey: SettingsKey.aiUseLocalCli) as? Bool) ?? true {
-        didSet { UserDefaults.standard.set(aiUseLocalCli, forKey: SettingsKey.aiUseLocalCli) }
+        didSet { settingsWriter?.set(aiUseLocalCli, forKey: SettingsKey.aiUseLocalCli) }
     }
 
     // Mounted Volumes & Active Scan Scopes
@@ -304,32 +315,46 @@ final class FerroAppModel {
     var duplicateScanRoot: String = NSHomeDirectory()
 
     // Live Data State (Populated asynchronously by LiveSystemEngine)
-    var volume: VolumeStats = VolumeStats(name: "Macintosh HD", totalBytes: 1_000_000_000_000, freeBytes: 0)
+    var volume: VolumeStats = .unknown
     var strata: [StrataScanResult] = []
     var strataTargets: [String: [CleanupTargetItem]] = [:]
     var cleanupRuleCatalog: [CleanupRuleDescriptor] = []
     var cleanupRulesByStratum: [String: [CleanupRuleDescriptor]] = [:]
-    var isScanningStrata: Bool = false
-    var isScanningStrataTargets: Bool = false
+    private(set) var cleanupState: CleanupState = .idle
+    private var cleanupIdentities: [String: FileIdentity] = [:]
+    var isScanningStrata: Bool {
+        if case .scanning = cleanupState { return true }
+        return false
+    }
 
     var sunburstRoot: String = NSHomeDirectory()
     var sunburstSlices: [FolderSlice] = []
     var isAnalyzingSunburst: Bool = false
     var sunburstWasStopped: Bool = false
-    var stagedSunburstPaths: Set<String> = []
+    private var stagedSlices: [String: StagedSlice] = [:]
+    private var stagingRevision = 0
+    private var completedSunburstScope: FileScanScope?
+    private(set) var isStagingSunburst = false
+    private var sunburstRemovalTask: Task<Void, Never>?
+    var isMovingSunburst: Bool { sunburstRemovalTask != nil }
+    var stagedSunburstPaths: Dictionary<String, StagedSlice>.Keys { stagedSlices.keys }
     var sunburstRestrictedCount: Int = 0
     var sunburstBackedByLiveIndex: Bool = false
 
     // Real-time FSEvents Disk Index & TCC Status
     var bootIndexStats: VolumeIndexStats? = nil
-    var fullDiskAccessGranted: Bool = FerroSafetyPolicy.hasFullDiskAccess()
+    var fullDiskAccessGranted = false
+    private var accessTask: Task<Bool, Never>?
+    var isCheckingDiskAccess: Bool { accessTask != nil }
     var indexedExternalVolumes: Set<String> = Set(
         (UserDefaults.standard.array(forKey: SettingsKey.indexedExternalVolumes) as? [String]) ?? []
     ) {
         didSet {
-            UserDefaults.standard.set(Array(indexedExternalVolumes).sorted(), forKey: SettingsKey.indexedExternalVolumes)
+            settingsWriter?.set(Array(indexedExternalVolumes).sorted(), forKey: SettingsKey.indexedExternalVolumes)
         }
     }
+    private var liveListing: IndexListingRequest?
+    private var liveListingTask: Task<Void, Never>?
     var liveIndexLastRefreshAt: Date = .distantPast
     @ObservationIgnored private var indexWatchdog: Task<Void, Never>?
     var terminateObserver: NSObjectProtocol? = nil
@@ -361,14 +386,37 @@ final class FerroAppModel {
     var selectedLargeFileId: String? = nil
     var largeScanProgress: ScanProgressSnapshot = ScanProgressSnapshot(filesChecked: 0, bytesScanned: 0, elapsedSeconds: 0, currentPath: "", isRunning: false)
 
-    var duplicateClusters: [DuplicateCluster] = []
+    var duplicateClusters: [DuplicateCluster] = [] {
+        didSet { totalDuplicateWastedBytes = duplicateClusters.reduce(0) { $0 + $1.wastedBytes } }
+    }
     var isScanningDuplicates: Bool = false
     var duplicateScanWasStopped: Bool = false
     var duplicateScanProgressText: String = ""
     var selectedDuplicateClusterId: String? = nil
 
-    var totalDuplicateWastedBytes: Int64 {
-        duplicateClusters.reduce(0) { $0 + $1.wastedBytes }
+    private(set) var totalDuplicateWastedBytes: Int64 = 0
+    private var verifiedDuplicateScope: FileScanScope?
+    private(set) var largeScanFailed = false
+    private(set) var duplicateScanFailed = false
+    private var verifiedLargeFileScope: FileScanScope?
+    private var duplicateScope: FileScanScope {
+        FileScanScope(root: duplicateScanRoot, threshold: duplicateMinKB, hidden: includeHiddenInScans, exclusions: excludedPaths)
+    }
+    private var largeFileScope: FileScanScope {
+        FileScanScope(root: largeScanRoot, threshold: largeFileMinMB, hidden: includeHiddenInScans, exclusions: excludedPaths)
+    }
+
+    private var duplicateRemovalTask: Task<Void, Never>?
+    private(set) var isVerifyingRemoval = false
+    var duplicatePageBusy: Bool { isRestoringDuplicates || isScanningDuplicates }
+    var hasCurrentDuplicateResult: Bool { verifiedDuplicateScope == duplicateScope }
+
+    var canRemoveDuplicates: Bool {
+        !isVerifyingRemoval && !duplicatePageBusy && !duplicateScanWasStopped && verifiedDuplicateScope == duplicateScope
+    }
+
+    var largeFilesAreCurrent: Bool {
+        !largeScanProgress.isRunning && !largeScanWasStopped && verifiedLargeFileScope == largeFileScope
     }
 
     var totalDuplicateClusterCount: Int {
@@ -385,7 +433,7 @@ final class FerroAppModel {
     var processes: [LiveProcessRow] = []
     var processSortMode: String = "cpu"
     var ioHistory: [Double] = Array(repeating: 12.0, count: 60)
-    var lastTelemetryTick: Date = Date()
+    var lastTelemetryTick: Date = .distantPast
     var telemetryPaused: Bool = false
 
     var totalProcessCount: Int {
@@ -426,16 +474,28 @@ final class FerroAppModel {
     var sentinelHeadroom: SentinelHeadroomStatus? = nil
     var sentinelLastSimulation: SentinelSimulationSummary? = nil
     var isSentinelSimulating: Bool = false
-    var isSentinelRefreshing: Bool = false
+    var isSentinelRefreshing: Bool = false {
+        didSet {
+            if isSentinelRefreshing {
+                performance.start(.sentinel)
+            } else if sentinelPage.completedAt == nil {
+                performance.end(.sentinel, .cancelled)
+            } else {
+                performance.complete(.sentinel, selected: selectedPage)
+            }
+        }
+    }
     var isSentinelScanningProposals: Bool = false
     var sentinelRefreshTask: Task<Void, Never>? = nil
     var sentinelSimulationTask: Task<Void, Never>? = nil
     var sentinelProposalScanTask: Task<Void, Never>? = nil
     let sentinelProfileStore = SentinelProfileStore()
-    let sentinelObserver = SentinelObserver()
+    var sentinelPage = SentinelPageState()
+    @ObservationIgnored var sentinelReader: SentinelPageReader?
+    @ObservationIgnored lazy var sentinelObserver = Task.detached(priority: .utility) { SentinelObserver() }
     let sentinelIpcClient = SentinelIpcClient()
     let sentinelLearningEngine = SentinelLearningEngine()
-    let sentinelPlaybooks = SentinelPlaybookSession(observer: SentinelObserver())
+    let sentinelPlaybooks = SentinelPlaybookSession(coordinator: .shared)
 
     var sentinelPendingProposalCount: Int {
         sentinelProposals.filter { $0.state == .pendingApproval }.count
@@ -446,13 +506,22 @@ final class FerroAppModel {
     private let memoryStore = MachineMemoryStore()
     private let voicePort = VoiceProfilePort()
     private let voicePrefsStore = FerroVoicePreferencesPersistence()
+    private let settingsWriter: UserDefaults?
     private let screenCache: ScreenStateCacheStore
+    private let duplicateArchive: DuplicateArchive
+    private var savedDuplicateTotals: SavedDuplicateTotals?
+    private var displayedDuplicateScope: FileScanScope?
+    private var duplicatePausedAt: Date?
+
     var voiceProfiles: [VoiceProfileEntry] = []
     var voicePreferences: FerroVoiceProfilePreferences = FerroVoiceProfilePreferences()
     var isLoadingVoiceProfiles: Bool = false
     var inspectedVoiceSurface: FerroVoiceSurface = .detectiveChat
     var voicePreviews: [String: VoiceProfilePreview] = [:]
     var isLoadingVoicePreview: Bool = false
+    private var pendingVoicePreview: FerroVoiceSurface?
+    private var activePreviewKey: String?
+    private var didLoadVoiceCatalog = false
     private var cachedDirectivesBySurface: [FerroVoiceSurface: VoiceDirectivesResult] = [:]
     var screenCachedAt: [String: Date] = [:]
     var isRefreshingHistory: Bool = false
@@ -473,7 +542,7 @@ final class FerroAppModel {
     var aiMessages: [AiChatMessage] = []
     var isAiThinking: Bool = false
     var selectedAiAgent: String = UserDefaults.standard.string(forKey: SettingsKey.selectedAiAgentId) ?? "claude" {
-        didSet { UserDefaults.standard.set(selectedAiAgent, forKey: SettingsKey.selectedAiAgentId) }
+        didSet { settingsWriter?.set(selectedAiAgent, forKey: SettingsKey.selectedAiAgentId) }
     }
     var availableAiProviders: [AcpProbedProvider] = AcpProviderCatalog.defaultProviders().map {
         AcpProbedProvider(descriptor: $0, isAvailable: $0.transport == .localTelemetry, version: $0.transport == .localTelemetry ? "Built-in" : nil)
@@ -527,7 +596,6 @@ final class FerroAppModel {
 
     var isAnyScanRunning: Bool {
         isScanningStrata
-            || isScanningStrataTargets
             || isAnalyzingSunburst
             || largeScanProgress.isRunning
             || isScanningDuplicates
@@ -543,7 +611,7 @@ final class FerroAppModel {
         if largeScanProgress.isRunning { return "Scanning Large Files" }
         if isScanningDuplicates { return "Scanning Duplicates" }
         if isAnalyzingSunburst { return "Analyzing Disk" }
-        if isScanningStrata || isScanningStrataTargets { return "Scanning Caches" }
+        if isScanningStrata { return "Scanning Caches" }
         if isScanningDevFootprints { return "Scanning Dev Footprints" }
         if isSentinelSimulating { return "Simulating Sentinel" }
         if isSentinelScanningProposals { return "Detecting Patterns" }
@@ -556,18 +624,14 @@ final class FerroAppModel {
     var activeScreenProgress: ScreenProgressState {
         switch activeScreen {
         case "storage_cleanup":
-            guard isScanningStrata || isScanningStrataTargets else { return .idle }
-            if !strata.isEmpty && isScanningStrataTargets && strataTargets.count > 0 {
-                let frac = min(0.95, Double(strataTargets.count) / Double(max(1, strata.count)))
-                return ScreenProgressState(isActive: true, fraction: frac)
-            }
-            return ScreenProgressState(isActive: true, fraction: nil)
+            guard case .scanning(let progress) = cleanupState else { return .idle }
+            return ScreenProgressState(isActive: true, fraction: progress > 0 ? progress : nil)
         case "storage_sunburst":
             return isAnalyzingSunburst ? ScreenProgressState(isActive: true, fraction: nil) : .idle
         case "files_large":
             return largeScanProgress.isRunning ? ScreenProgressState(isActive: true, fraction: nil) : .idle
         case "files_duplicates":
-            return isScanningDuplicates ? ScreenProgressState(isActive: true, fraction: nil) : .idle
+            return isScanningDuplicates || isRestoringDuplicates ? ScreenProgressState(isActive: true, fraction: nil) : .idle
         case "system_apps":
             guard isScanningApps else { return .idle }
             if !installedApps.isEmpty {
@@ -606,16 +670,22 @@ final class FerroAppModel {
     private var stdinPipe: Pipe?
     private var readerTask: Task<Void, Never>?
     private var strataTask: Task<Void, Never>?
-    private var strataTargetsTask: Task<Void, Never>?
     private var sunburstTask: Task<Void, Never>?
     private var sunburstFlushTask: Task<Void, Never>?
     private var largeScanTask: Task<Void, Never>?
+    private var largeRemovalTask: Task<Void, Never>?
+    private var duplicateRestoreTask: Task<Void, Never>?
+    private var automaticDuplicateScan = false
+    private var restoredDuplicateCache = false
+    private(set) var isRestoringDuplicates = false
     private var duplicateScanTask: Task<Void, Never>?
     private var appsTask: Task<Void, Never>?
     private var appsFlushTask: Task<Void, Never>?
     private var startupTask: Task<Void, Never>?
     private var healthTask: Task<Void, Never>?
     private var devFootprintTask: Task<Void, Never>?
+    private var isOpportunisticScan = false
+    private var previousFootprintReport: DevFootprintReport?
     private var historyTask: Task<Void, Never>?
     var lastDryRunTask: Task<Void, Never>?
     var historyPersistenceURLOverride: URL? = nil
@@ -628,29 +698,56 @@ final class FerroAppModel {
     private var sunburstGeneration: Int = 0
     private var pendingSunburstSlices: [FolderSlice] = []
     private var appsGeneration: Int = 0
-    private var pendingApps: [String: InstalledAppRecord] = [:]
+    private var completedAppsGeneration: Int?
+    private(set) var isRemovingApp = false
+    private var pendingApps = OSAllocatedUnfairLock(initialState: [String: InstalledAppRecord]())
     private var largeScanGeneration: Int = 0
     private var duplicateGeneration: Int = 0
     private var devFootprintGeneration: Int = 0
+    private var completedDevFootprintGeneration: Int?
 
-    init(screenCache: ScreenStateCacheStore = .shared) {
+    init(screenCache: ScreenStateCacheStore = .shared, startServices: Bool = true) {
+        self.settingsWriter = startServices ? .standard : nil
         self.screenCache = screenCache
+        self.duplicateArchive = DuplicateArchive(store: screenCache)
         self.voicePreferences = voicePrefsStore.load()
         let initialScope = Self.resolveScanScope(defaultScanScope)
-        largeScanRoot = "/"
+        largeScanRoot = initialScope
         duplicateScanRoot = initialScope
         sunburstRoot = initialScope
 
         ThemeFonts.registerBundledFonts()
+        guard startServices else { return }
         startFerroCore()
         bootstrapLiveData()
     }
 
     func navigate(_ screen: String) {
+        performance.request(screen)
         if screen == "settings" {
             refreshFullDiskAccessStatus()
             showPreferencesSheet = true
             return
+        }
+        if activeScreen == "ai_core", screen != activeScreen { cancelOpportunisticDevScan() }
+        if activeScreen == "storage_sunburst", screen != activeScreen {
+            sunburstRemovalTask?.cancel()
+            resetSunburstStaging()
+        }
+        if activeScreen == "files_large", screen != activeScreen { largeRemovalTask?.cancel() }
+        if activeScreen == "files_duplicates", screen != activeScreen {
+            duplicateRemovalTask?.cancel()
+            if automaticDuplicateScan {
+                cancelDuplicateScan()
+                duplicateScanWasStopped = false
+                duplicateScanProgressText = "Scan paused · Scan to refresh"
+                duplicatePausedAt = Date()
+            }
+        }
+        if activeScreen != screen {
+            liveListingTask?.cancel()
+            liveListing = nil
+            liveIndexLastRefreshAt = .distantPast
         }
         activeScreen = screen
         activePillar = Self.pillarFor(screen)
@@ -787,9 +884,9 @@ final class FerroAppModel {
 
     func filteredLargeFiles(matching query: String = "") -> [LargeFileItem] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let activeExclusions = Self.effectiveExcludedPaths(excludedPaths, forRoot: largeScanRoot)
+        let exclusions = ScanExclusions(Self.effectiveExcludedPaths(excludedPaths, forRoot: largeScanRoot), resolvingAliases: false)
         return largeFiles.filter { item in
-            if !activeExclusions.isEmpty && Self.isPathExcluded(item.path, excludedEntries: activeExclusions) {
+            if exclusions.contains(item.path) {
                 return false
             }
             if !Self.matchesLargeFileCategory(item, category: largeFileCategory) {
@@ -802,6 +899,12 @@ final class FerroAppModel {
             }
             return true
         }
+    }
+
+    func appSnapshot(query: String, selectedID: String?) -> AppVaultSnapshot {
+        let rows = filteredApps(matching: query)
+        let selected = selectedID.flatMap { id in rows.first { $0.id == id } } ?? rows.first
+        return AppVaultSnapshot(rows: rows, selected: selected, maxBytes: max(1, installedApps.first?.totalBytes ?? 0))
     }
 
     func filteredApps(matching query: String = "") -> [InstalledAppRecord] {
@@ -822,7 +925,7 @@ final class FerroAppModel {
                 return lhs.totalBytes > rhs.totalBytes
             }
         default:
-            list = Self.sortInstalledApps(list)
+            break // Published batches already have descending footprint order.
         }
         return list
     }
@@ -882,16 +985,22 @@ final class FerroAppModel {
     }
 
     func shutdown() {
+        performance.cancelAll()
         strataTask?.cancel()
-        strataTargetsTask?.cancel()
         sunburstTask?.cancel()
+        sunburstRemovalTask?.cancel()
         sunburstFlushTask?.cancel()
+        liveListingTask?.cancel()
         largeScanTask?.cancel()
+        largeRemovalTask?.cancel()
+        duplicateRemovalTask?.cancel()
+        duplicateRestoreTask?.cancel()
         duplicateScanTask?.cancel()
         appsTask?.cancel()
         appsFlushTask?.cancel()
         startupTask?.cancel()
         healthTask?.cancel()
+        accessTask?.cancel()
         devFootprintTask?.cancel()
         historyTask?.cancel()
         sentinelRefreshTask?.cancel()
@@ -978,7 +1087,15 @@ final class FerroAppModel {
             clusters: duplicateClusters,
             progressText: duplicateScanProgressText
         )
-        persistScreen(ScreenCacheRegistry.duplicates, payload: payload, scopeKey: duplicateScanRoot)
+        guard let scope = verifiedDuplicateScope, scope == duplicateScope else { return }
+        let now = Date()
+        screenCachedAt["files_duplicates"] = now
+        let totals = SavedDuplicateTotals(scope: scope, summary: currentDuplicateSummary)
+        savedDuplicateTotals = totals
+        persistScreen(ScreenCacheRegistry.duplicateTotals, payload: totals, scopeKey: scope.root)
+        Task(priority: .utility) { [duplicateArchive] in
+            await duplicateArchive.save(payload, scope: scope, at: now)
+        }
     }
 
     private func persistAppVaultCache() {
@@ -1017,28 +1134,10 @@ final class FerroAppModel {
         persistScreen(ScreenCacheRegistry.aiStudio, payload: payload)
     }
 
-    private func hydrateAllCachedScreens() async {
+    func hydrateStartupCaches() async {
         let store = screenCache
-        async let cleanupTask = store.load(ScreenCacheRegistry.storageCleanup)
-        async let sunburstTask = store.load(ScreenCacheRegistry.diskSunburst)
-        async let radarTask = store.load(ScreenCacheRegistry.fileRadar)
-        async let dupTask = store.load(ScreenCacheRegistry.duplicates)
-        async let appsTask = store.load(ScreenCacheRegistry.appVault)
-        async let bootTask = store.load(ScreenCacheRegistry.bootTimeline)
-        async let healthTask = store.load(ScreenCacheRegistry.healthMatrix)
-        async let aiTask = store.load(ScreenCacheRegistry.aiStudio)
-        async let telemTask = store.load(ScreenCacheRegistry.telemetryBaseline)
-        async let voiceTask = store.load(ScreenCacheRegistry.voiceCatalog)
-
-        let (cleanup, sunburst, radar, dup, apps, boot, health, ai, telem, voice) = await (
-            cleanupTask, sunburstTask, radarTask, dupTask, appsTask, bootTask, healthTask, aiTask, telemTask, voiceTask
-        )
-        let fm = FileManager.default
-
-        if let entry = cleanup, strata.isEmpty {
-            if volume.freeBytes == 0 && entry.payload.volume.totalBytes > 0 {
-                volume = entry.payload.volume
-            }
+        let cleanup = await store.load(ScreenCacheRegistry.storageCleanup)
+        if let entry = cleanup, strata.isEmpty, cleanupState == .idle {
             strata = entry.payload.strata
             if strataTargets.isEmpty {
                 strataTargets = entry.payload.strataTargets
@@ -1050,13 +1149,29 @@ final class FerroAppModel {
             screenCachedAt[entry.screenId] = entry.cachedAt
         }
 
-        if let entry = sunburst, sunburstSlices.isEmpty, fm.fileExists(atPath: entry.payload.rootPath) {
+        async let totalsTask = store.load(ScreenCacheRegistry.duplicateTotals)
+        async let sunburstTask = store.load(ScreenCacheRegistry.diskSunburst)
+        async let radarTask = store.load(ScreenCacheRegistry.fileRadar)
+        async let appsTask = store.load(ScreenCacheRegistry.appVault)
+        async let bootTask = store.load(ScreenCacheRegistry.bootTimeline)
+        async let healthTask = store.load(ScreenCacheRegistry.healthMatrix)
+        async let aiTask = store.load(ScreenCacheRegistry.aiStudio)
+        async let telemTask = store.load(ScreenCacheRegistry.telemetryBaseline)
+        async let voiceTask = store.load(ScreenCacheRegistry.voiceCatalog)
+
+        let (sunburst, radar, apps, boot, health, ai, telem, voice) = await (
+            sunburstTask, radarTask, appsTask, bootTask, healthTask, aiTask, telemTask, voiceTask
+        )
+        if let totals = await totalsTask, duplicateGeneration == 0 {
+            savedDuplicateTotals = totals.payload
+        }
+        if let entry = sunburst, sunburstGeneration == 0, sunburstSlices.isEmpty, entry.payload.rootPath == sunburstRoot {
             sunburstRoot = entry.payload.rootPath
             sunburstSlices = Self.sortFolderSlices(entry.payload.slices)
             screenCachedAt[entry.screenId] = entry.cachedAt
         }
 
-        if let entry = radar, largeFiles.isEmpty, fm.fileExists(atPath: entry.payload.rootPath) {
+        if let entry = radar, largeScanGeneration == 0, largeFiles.isEmpty, entry.payload.rootPath == largeScanRoot {
             largeScanRoot = entry.payload.rootPath
             largeFileMinMB = entry.payload.minMB
             largeFiles = entry.payload.items
@@ -1072,16 +1187,7 @@ final class FerroAppModel {
             screenCachedAt[entry.screenId] = entry.cachedAt
         }
 
-        if let entry = dup, duplicateClusters.isEmpty, fm.fileExists(atPath: entry.payload.rootPath) {
-            duplicateScanRoot = entry.payload.rootPath
-            duplicateMinKB = entry.payload.minKB
-            duplicateClusters = Self.sortDuplicateClusters(entry.payload.clusters)
-            selectedDuplicateClusterId = duplicateClusters.first?.id
-            duplicateScanProgressText = entry.payload.progressText
-            screenCachedAt[entry.screenId] = entry.cachedAt
-        }
-
-        if let entry = apps, installedApps.isEmpty {
+        if let entry = apps, appsGeneration == 0, installedApps.isEmpty {
             installedApps = Self.sortInstalledApps(entry.payload.apps)
             screenCachedAt[entry.screenId] = entry.cachedAt
         }
@@ -1110,6 +1216,10 @@ final class FerroAppModel {
                 aiMessages = entry.payload.messages.map { msg in
                     var clean = msg
                     clean.isStreaming = false
+                    // A saved conversation cannot authorize actions against a new filesystem snapshot.
+                    for index in clean.proposals.indices where clean.proposals[index].status == .pending {
+                        clean.proposals[index].status = .blocked
+                    }
                     return clean
                 }
             }
@@ -1117,9 +1227,6 @@ final class FerroAppModel {
         }
 
         if let entry = telem {
-            if volume.freeBytes == 0 && entry.payload.volume.totalBytes > 0 {
-                volume = entry.payload.volume
-            }
             if entry.payload.memTotalGB > 0 && memUsedGB == 0 {
                 memTotalGB = entry.payload.memTotalGB
             }
@@ -1203,6 +1310,15 @@ final class FerroAppModel {
         persistScreen(ScreenCacheRegistry.voiceCatalog, payload: payload)
     }
 
+    func openVoiceSettings() {
+        if !didLoadVoiceCatalog && voiceProfiles.isEmpty {
+            pendingVoicePreview = inspectedVoiceSurface
+            refreshVoiceProfiles()
+        } else {
+            loadVoicePreview(for: inspectedVoiceSurface)
+        }
+    }
+
     func refreshVoiceProfiles() {
         guard !isLoadingVoiceProfiles else { return }
         isLoadingVoiceProfiles = true
@@ -1230,12 +1346,16 @@ final class FerroAppModel {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.voiceProfiles = profiles
-                self.cachedDirectivesBySurface = resolvedDirectives
+                self.didLoadVoiceCatalog = true
+                self.cachedDirectivesBySurface = resolvedDirectives.filter { surface, _ in
+                    self.voicePreferences.binding(for: surface) == prefs.binding(for: surface)
+                }
                 self.voicePreviews.removeAll()
                 self.isLoadingVoiceProfiles = false
                 self.persistVoiceCatalogCache()
-                if self.showPreferencesSheet {
-                    self.loadVoicePreview(for: self.inspectedVoiceSurface)
+                if let surface = self.pendingVoicePreview {
+                    self.pendingVoicePreview = nil
+                    self.loadVoicePreview(for: surface)
                 }
             }
         }
@@ -1246,10 +1366,10 @@ final class FerroAppModel {
         updated.setBinding(binding, for: surface)
         guard updated != voicePreferences else { return }
         voicePreferences = updated
+        cachedDirectivesBySurface.removeValue(forKey: surface)
         voicePrefsStore.save(updated)
 
         if binding == .disabled {
-            cachedDirectivesBySurface.removeValue(forKey: surface)
             persistVoiceCatalogCache()
             showToast("\(surface.title) voice directives turned off")
             return
@@ -1265,6 +1385,7 @@ final class FerroAppModel {
         voicePreferences = reset
         voicePrefsStore.save(reset)
         voicePreviews.removeAll()
+        pendingVoicePreview = inspectedVoiceSurface
         refreshVoiceProfiles()
         showToast("Voice profiles reset to system default")
     }
@@ -1273,16 +1394,25 @@ final class FerroAppModel {
         let binding = voicePreferences.binding(for: surface)
         guard binding != .disabled else { return }
         let key = voicePreviewKey(surface: surface, binding: binding)
-        if !forceRefreshDirectives && voicePreviews[key] != nil {
+        if isLoadingVoiceProfiles {
+            pendingVoicePreview = surface
             return
         }
+        if !forceRefreshDirectives && voicePreviews[key] != nil { return }
+        if activePreviewKey == key { return }
+        if isLoadingVoicePreview {
+            pendingVoicePreview = surface
+            return
+        }
+        activePreviewKey = key
 
         isLoadingVoicePreview = true
         let port = voicePort
         let targetProviderId = binding.explicitProviderID ?? systemDefaultVoiceProfile?.providerId
+        let cached = forceRefreshDirectives ? nil : cachedDirectivesBySurface[surface]
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let directives = port.renderDirectives(
+            let directives = cached ?? port.renderDirectives(
                 audience: surface.defaultAudience,
                 channel: surface.defaultChannel,
                 providerID: targetProviderId
@@ -1302,6 +1432,11 @@ final class FerroAppModel {
                     self.persistVoiceCatalogCache()
                 }
                 self.isLoadingVoicePreview = false
+                self.activePreviewKey = nil
+                if let next = self.pendingVoicePreview {
+                    self.pendingVoicePreview = nil
+                    self.loadVoicePreview(for: next)
+                }
             }
         }
     }
@@ -1309,30 +1444,31 @@ final class FerroAppModel {
     private func bootstrapLiveData() {
         let store = memoryStore
         Task { [weak self] in
+            let volume = await LiveSystemEngine.shared.readVolumeStats()
+            if self?.volume.isKnown == false { self?.volume = volume }
+        }
+        Task { [weak self] in
             guard let self else { return }
-            await self.hydrateAllCachedScreens()
-            if !self.isScanningStrata {
+            await self.hydrateStartupCaches()
+            if self.cleanupState == .idle {
                 self.runStrataScan()
             }
             self.refreshVoiceProfiles()
             self.syncUniversalMcpHarnesses(forceInstall: false)
             self.startLiveDiskIndex()
             async let volsTask = LiveSystemEngine.shared.listMountedVolumes()
-            async let volTask = LiveSystemEngine.shared.readVolumeStats()
-            async let histTask = LiveSystemEngine.shared.loadHistory()
+            self.refreshHistory()
             async let memTask = store.load()
-            let (vols, vol, hist, memSnap) = await (volsTask, volTask, histTask, memTask)
+            let (vols, memSnap) = await (volsTask, memTask)
             let hotspots = await store.computeGrowthHotspots(minDeltaBytes: 100_000_000)
             let summary = await store.renderDossierSummary()
             self.mountedVolumes = Self.filterUserFacingVolumes(vols)
-            self.volume = vol
-            self.history = Self.deduplicateHistory(hist)
             self.applyMemorySnapshot(memSnap, hotspots: hotspots, summary: summary)
             if self.aiMessages.isEmpty {
                 self.aiMessages = [
                     AiChatMessage(
                         isUser: false,
-                        text: "Ferro Core is connected to \(vol.name) (\(self.formatBytes(vol.freeBytes)) free of \(self.formatBytes(vol.totalBytes))). Ask me to audit caches, find large files, or inspect disk activity.",
+                        text: "Ask me to audit caches, find large files, or inspect disk activity.",
                         actionTitle: "Run Deep Scan",
                         actionTargetScreen: "storage_cleanup"
                     )
@@ -1345,41 +1481,39 @@ final class FerroAppModel {
     private func lazyLoadForScreen(_ screen: String) {
         switch screen {
         case "storage_cleanup":
-            if !isScanningStrata && (strata.isEmpty || refreshPolicy.shouldAutoRefresh(screenId: screen, cooldownSeconds: 20)) {
+            if refreshPolicy.shouldAutoRefresh(screenId: screen, cooldownSeconds: 20) {
                 runStrataScan()
             }
         case "storage_sunburst":
-            if !isAnalyzingSunburst && (sunburstSlices.isEmpty || refreshPolicy.shouldAutoRefresh(screenId: screen, cooldownSeconds: 30)) {
+            if !isAnalyzingSunburst && !sunburstWasStopped && refreshPolicy.shouldAutoRefresh(screenId: screen, cooldownSeconds: 30) {
                 analyzeSunburst(at: sunburstRoot)
             }
         case "files_large":
-            if !largeScanProgress.isRunning && (largeFiles.isEmpty || refreshPolicy.shouldAutoRefresh(screenId: screen, cooldownSeconds: 60)) {
+            if !largeScanProgress.isRunning && !largeScanWasStopped && refreshPolicy.shouldAutoRefresh(screenId: screen, cooldownSeconds: 60) {
                 startLargeFileScan()
             }
         case "files_duplicates":
-            if !isScanningDuplicates && (duplicateClusters.isEmpty || refreshPolicy.shouldAutoRefresh(screenId: screen, cooldownSeconds: 60)) {
-                startDuplicateScan()
-            }
+            loadDuplicatesOnDemand()
         case "system_processes":
-            refreshTelemetryOnce()
+            startTelemetryLoop()
         case "system_apps":
-            if !isScanningApps && (installedApps.isEmpty || refreshPolicy.shouldAutoRefresh(screenId: screen, cooldownSeconds: 30)) {
+            if !isScanningApps && !appsScanWasStopped && refreshPolicy.shouldAutoRefresh(screenId: screen, cooldownSeconds: 30) {
                 scanApps()
             }
         case "system_startup":
-            if !isScanningStartup && (launchAgents.isEmpty || refreshPolicy.shouldAutoRefresh(screenId: screen, cooldownSeconds: 20)) {
+            if !isScanningStartup && refreshPolicy.shouldAutoRefresh(screenId: screen, cooldownSeconds: 20) {
                 scanStartup()
             }
         case "system_health":
-            if !isCheckingHealth && (healthTiles.isEmpty || refreshPolicy.shouldAutoRefresh(screenId: screen, cooldownSeconds: 20)) {
+            if !isCheckingHealth && refreshPolicy.shouldAutoRefresh(screenId: screen, cooldownSeconds: 20) {
                 runHealthCheck()
             }
         case "sentinel_overview", "sentinel_profiles", "sentinel_proposals", "sentinel_playbooks", "sentinel_activity":
-            if !isSentinelRefreshing && (sentinelProfiles.isEmpty || refreshPolicy.shouldAutoRefresh(screenId: "sentinel", cooldownSeconds: 10)) {
-                refreshSentinelState()
-            }
+            refreshSentinelIfNeeded()
         case "activity_history":
-            refreshHistory()
+            if refreshPolicy.shouldAutoRefresh(screenId: screen, cooldownSeconds: 5) {
+                refreshHistory()
+            }
         case "ai_core":
             if !aiProvidersProbedOnce && !isProbingAiProviders {
                 probeAiProviders()
@@ -1395,7 +1529,7 @@ final class FerroAppModel {
         if let targets = strataTargets[id], !targets.isEmpty {
             return targets.filter(\.enabled).reduce(0) { $0 + $1.bytes }
         }
-        return strata.first(where: { $0.id == id })?.bytes ?? 0
+        return 0
     }
 
     func selectedBytes(forStratum id: String) -> Int64 {
@@ -1429,11 +1563,11 @@ final class FerroAppModel {
     }
 
     func matchingRule(forPath path: String) -> CleanupRuleDescriptor? {
-        Self.matchCatalogRule(forPath: path, catalog: cleanupRuleCatalog)
+        CleanupSurvey.matchCatalogRule(forPath: path, catalog: cleanupRuleCatalog)
     }
 
     func toggleCleanupTarget(stratumId: String, targetId: String) {
-        guard var list = strataTargets[stratumId],
+        guard cleanupState != .applying, var list = strataTargets[stratumId],
               let idx = list.firstIndex(where: { $0.id == targetId }) else { return }
         list[idx].enabled.toggle()
         let becameEnabled = list[idx].enabled
@@ -1453,136 +1587,120 @@ final class FerroAppModel {
         persistStorageCleanupCache()
     }
 
-    func runStrataScan() {
-        strataTask?.cancel()
-        strataTargetsTask?.cancel()
-        strataGeneration &+= 1
-        let gen = strataGeneration
-        let concurrency = effectiveScanConcurrency
-        let previousEnabled: [String: Bool] = Dictionary(
-            uniqueKeysWithValues: strataTargets.values.flatMap { $0 }.map { ($0.id, $0.enabled) }
+    var cleanupConfirmation: CleanupConfirmation? {
+        guard case .ready = cleanupState, !strata.isEmpty else { return nil }
+        var paths: [String] = []
+        var identities: [String: FileIdentity] = [:]
+        var bytes: [String: Int64] = [:]
+        for category in strata where isStrataEnabled(category.id) {
+            guard let targets = strataTargets[category.id] else { return nil }
+            for target in targets where target.enabled {
+                guard let identity = cleanupIdentities[target.path], identities[target.path] == nil else { return nil }
+                paths.append(target.path)
+                identities[target.path] = identity
+                bytes[target.path] = target.bytes
+            }
+        }
+        guard !paths.isEmpty else { return nil }
+        return CleanupConfirmation(
+            generation: strataGeneration, volume: volume.name, dryRun: isDryRunMode,
+            paths: paths, identities: identities, bytes: bytes
         )
+    }
 
-        refreshPolicy.markRefreshed(screenId: "storage_cleanup")
-        isScanningStrata = true
-        isScanningStrataTargets = true
-
-        strataTask = Task { [weak self] in
-            async let volTask = LiveSystemEngine.shared.readVolumeStats()
-            async let resultsTask = LiveSystemEngine.shared.scanCleanupStrata(maxConcurrency: concurrency)
-            async let rulesTask = LiveSystemEngine.shared.loadCleanupRuleCatalog()
-            let (vol, results, rules) = await (volTask, resultsTask, rulesTask)
-            guard let self, !Task.isCancelled, self.strataGeneration == gen else { return }
-            self.volume = vol
-            self.strata = results
-            if !rules.isEmpty {
+    func runStrataScan() {
+        guard !isScanningStrata, cleanupState != .applying else { return }
+        performance.start(.cleanup)
+        let concurrency = effectiveScanConcurrency
+        cleanupState = .scanning(0)
+        strataTask = Task(priority: .utility) { [weak self] in
+            async let volume = LiveSystemEngine.shared.readVolumeStats()
+            let rules = await LiveSystemEngine.shared.loadCleanupRuleCatalog()
+            do {
+                let survey = try await CleanupSurvey.scan(rules: rules, maxConcurrency: concurrency) { [weak self] progress in
+                    guard let self, !Task.isCancelled else { return }
+                    await self.reportCleanupProgress(progress)
+                }
+                guard let self, !Task.isCancelled else { return }
+                self.volume = await volume
+                self.applyCleanupSurvey(survey)
+                self.performance.complete(.cleanup, selected: self.selectedPage)
                 self.cleanupRuleCatalog = rules
                 self.cleanupRulesByStratum = Dictionary(grouping: rules, by: \.stratumId)
-            }
-            self.isScanningStrata = false
-            self.persistStorageCleanupCache()
-            self.refreshStrataTargets(
-                for: results,
-                previousEnabled: previousEnabled,
-                ruleCatalog: rules,
-                maxConcurrency: concurrency,
-                generation: gen
-            )
-        }
-    }
-
-    private func refreshStrataTargets(
-        for strataList: [StrataScanResult],
-        previousEnabled: [String: Bool],
-        ruleCatalog: [CleanupRuleDescriptor],
-        maxConcurrency: Int,
-        generation: Int
-    ) {
-        strataTargetsTask?.cancel()
-        isScanningStrataTargets = true
-        let validStrataIds = Set(strataList.map(\.id))
-        strataTargets = strataTargets.filter { validStrataIds.contains($0.key) }
-
-        let onStratumTargets: @Sendable (String, [CleanupTargetItem]) -> Void = { [weak self] stratumId, items in
-            guard let model = self else { return }
-            Task { @MainActor in
-                guard model.strataGeneration == generation else { return }
-                model.strataTargets[stratumId] = items
-            }
-        }
-
-        strataTargetsTask = Task.detached(priority: .utility) { [weak self] in
-            let allTargets = await Self.discoverCleanupTargets(
-                for: strataList,
-                previousEnabled: previousEnabled,
-                ruleCatalog: ruleCatalog,
-                maxConcurrency: maxConcurrency,
-                onStratumReady: onStratumTargets
-            )
-            guard let model = self, !Task.isCancelled else { return }
-            await MainActor.run {
-                guard model.strataGeneration == generation else { return }
-                model.strataTargets = allTargets
-                model.isScanningStrataTargets = false
-                model.persistStorageCleanupCache()
-                let observations = allTargets.values.flatMap { $0 }.prefix(40).map { (path: $0.path, label: $0.label, bytes: $0.bytes) }
-                model.recordMemoryObservations(Array(observations), discoveredRoots: [])
+                self.persistStorageCleanupCache()
+                let observations = survey.targets.values.flatMap { $0 }.prefix(40).map {
+                    (path: $0.path, label: $0.label, bytes: $0.bytes)
+                }
+                self.recordMemoryObservations(observations, discoveredRoots: [])
+            } catch {
+                self?.performance.end(.cleanup, Task.isCancelled ? .cancelled : .failed)
+                self?.cleanupState = .failed
             }
         }
     }
 
-    func reclaimSelectedStrata() {
-        let enabledStrata = strata.filter { isStrataEnabled($0.id) }
-        var targetPaths: [String] = []
-        var enabledTargetCount = 0
+    private func reportCleanupProgress(_ progress: Double) {
+        cleanupState = .scanning(progress)
+    }
 
-        for stratum in enabledStrata {
-            if let targets = strataTargets[stratum.id] {
-                let checked = targets.filter(\.enabled)
-                enabledTargetCount += checked.count
-                targetPaths.append(contentsOf: checked.map(\.path))
-            } else {
-                enabledTargetCount += stratum.paths.count
-                targetPaths.append(contentsOf: stratum.paths)
+    func applyCleanupSurvey(_ survey: CleanupSurvey) {
+        // Read choices at commit time so toggles made during a refresh survive.
+        var refreshed = survey.targets
+        for (id, targets) in survey.targets {
+            let choices = strataTargets[id] ?? []
+            refreshed[id] = targets.map { target in
+                var updated = target
+                updated.enabled = choices.first { $0.id == target.id }?.enabled ?? target.enabled
+                return updated
             }
         }
+        strataGeneration &+= 1
+        strata = survey.strata
+        strataTargets = refreshed
+        cleanupIdentities = survey.identities
+        cleanupState = .ready(skipped: survey.skippedCount)
+        refreshPolicy.markRefreshed(screenId: "storage_cleanup")
+    }
 
-        var seen = Set<String>()
-        let uniquePaths = targetPaths.filter { path in
-            let std = URL(fileURLWithPath: path).standardizedFileURL.path
-            guard !std.hasSuffix("/Downloads"),
-                  !std.hasSuffix("/.Trash"),
-                  std != "/var/db",
-                  !std.hasPrefix("/var/db/"),
-                  !SafetyGuard.isProtectedPath(std) else { return false }
-            return seen.insert(std).inserted
-        }
-
-        guard !uniquePaths.isEmpty else {
-            showToast("Enable at least one cleanup target to reclaim.")
+    func reclaimSelectedStrata(_ selection: CleanupConfirmation) {
+        guard selection == cleanupConfirmation else {
+            showToast("Cleanup choices changed. Review your selection again.")
             return
         }
-
-        let scopeName = volume.name
-        let title = "Deep Cleanup · \(enabledTargetCount) target\(enabledTargetCount == 1 ? "" : "s")"
-        if isDryRunMode {
-            recordDryRunReceipt(
-                paths: uniquePaths,
-                title: title,
-                scope: scopeName,
-                knownBytes: totalSelectedReclaimBytes
-            )
-            return
-        }
+        let previousState = cleanupState
+        cleanupState = .applying
+        let count = selection.paths.count
+        let title = "Deep Cleanup · \(count) target\(count == 1 ? "" : "s")"
         Task { [weak self] in
-            let rec = await LiveSystemEngine.shared.movePathsToTrash(uniquePaths, title: title, scope: scopeName)
-            async let histTask = LiveSystemEngine.shared.loadHistory()
-            async let volTask = LiveSystemEngine.shared.readVolumeStats()
+            let engine = LiveSystemEngine.shared
+            if selection.dryRun {
+                let valid = await Task.detached(priority: .userInitiated) {
+                    FileIdentity.validate(selection.paths, expected: selection.identities)
+                }.value
+                guard let self else { return }
+                self.cleanupState = previousState
+                guard valid, self.cleanupConfirmation == selection else {
+                    self.cleanupState = .failed
+                    return
+                }
+                self.recordDryRunReceipt(paths: selection.paths, title: title, scope: selection.volume, knownBytes: selection.totalBytes)
+                return
+            }
+            guard let rec = await engine.movePathsToTrash(
+                selection.paths, title: title, scope: selection.volume,
+                expected: selection.identities, measuredBytes: selection.bytes
+            ) else {
+                self?.cleanupState = .failed
+                return
+            }
+            async let histTask = engine.loadHistory()
+            async let volTask = engine.readVolumeStats()
             let (hist, vol) = await (histTask, volTask)
             guard let self else { return }
             self.history = Self.deduplicateHistory(hist)
             self.volume = vol
-            self.showToast("Moved \(rec.itemCount) locations to Trash (\(self.formatBytes(rec.reclaimedBytes)) reclaimed)")
+            self.showToast("Moved \(rec.itemCount) of \(count) locations to Trash (\(self.formatBytes(rec.reclaimedBytes)))")
+            self.cleanupState = .idle
             self.runStrataScan()
         }
     }
@@ -1660,81 +1778,116 @@ final class FerroAppModel {
         }
     }
 
-    func refreshFullDiskAccessStatus() {
-        fullDiskAccessGranted = FerroSafetyPolicy.hasFullDiskAccess()
+    @discardableResult
+    func refreshFullDiskAccessStatus() -> Task<Bool, Never> {
+        if let accessTask { return accessTask }
+        let task = Task { [weak self] in
+            let granted = await Task.detached(priority: .utility) {
+                FerroSafetyPolicy.hasFullDiskAccess()
+            }.value
+            self?.accessTask = nil
+            if !Task.isCancelled { self?.fullDiskAccessGranted = granted }
+            return granted
+        }
+        accessTask = task
+        return task
     }
 
-    private func handleLiveIndexStatsUpdate(_ stats: VolumeIndexStats) {
-        if stats.rootPath == "/" {
-            bootIndexStats = stats
+    private var currentListingScope: FileScanScope? {
+        switch activeScreen {
+        case "storage_sunburst" where !isAnalyzingSunburst && !sunburstWasStopped:
+            return sunburstScope
+        case "files_large" where !largeScanProgress.isRunning && !largeScanWasStopped:
+            return largeFileScope
+        default:
+            return nil
         }
-        guard !stats.isBuilding else { return }
+    }
 
-        // Throttle live UI refreshes to <= ~1.25 Hz and ONLY touch the currently visible screen.
+    func handleLiveIndexStatsUpdate(_ stats: VolumeIndexStats) {
+        if stats.rootPath == "/" { bootIndexStats = stats }
+        guard let scope = currentListingScope else { return }
+        let volume = indexedExternalVolumes.first { scope.root == $0 || scope.root.hasPrefix($0 + "/") } ?? "/"
+        guard stats.rootPath == volume else { return }
+        guard !stats.isBuilding, !stats.isCatchingUp else {
+            liveListingTask?.cancel()
+            liveListing = nil
+            if activeScreen == "files_large" { verifiedLargeFileScope = nil }
+            return
+        }
+        let isChart = activeScreen == "storage_sunburst"
+        let request = IndexListingRequest(page: activeScreen, volume: stats.volumeUUID, revision: stats.revision,
+                                          generation: isChart ? sunburstGeneration : largeScanGeneration, scope: scope)
+        guard liveListing != request else { return }
+        liveListing = request
+        liveListingTask?.cancel()
+        // Coalesce bursts without dropping the final revision after a quiet period.
         let now = Date()
-        guard now.timeIntervalSince(liveIndexLastRefreshAt) >= 0.8 else { return }
-        liveIndexLastRefreshAt = now
-
-        if activeScreen == "storage_sunburst", !isAnalyzingSunburst {
-            let root = sunburstRoot
-            let excludes = Self.effectiveExcludedPaths(excludedPaths, forRoot: root)
-            Task { [weak self] in
-                guard let listing = await DiskIndexCoordinator.shared.directChildren(atPath: root, excludedPatterns: excludes) else {
-                    return
-                }
-                guard let self, self.activeScreen == "storage_sunburst", self.sunburstRoot == root else { return }
-                self.sunburstSlices = Self.sortFolderSlices(listing.children.map {
-                    FolderSlice(
-                        id: $0.path,
-                        name: $0.name,
-                        path: $0.path,
-                        bytes: $0.bytes,
-                        isDirectory: $0.isDirectory,
-                        fileCount: $0.fileCount,
-                        dirCount: $0.dirCount
-                    )
-                })
+        let wait = max(0, 0.8 - now.timeIntervalSince(liveIndexLastRefreshAt))
+        if wait == 0 { liveIndexLastRefreshAt = now }
+        liveListingTask = Task { [weak self] in
+            if wait > 0 {
+                do { try await Task.sleep(for: .seconds(wait)) } catch { return }
+                self?.liveIndexLastRefreshAt = Date()
+            }
+            guard !Task.isCancelled, self?.currentListingScope == scope else { return }
+            let exclusions = Self.effectiveExcludedPaths(scope.exclusions, forRoot: scope.root)
+            if isChart {
+                guard let listing = await DiskIndexCoordinator.shared.directChildren(atPath: scope.root, excludedPatterns: exclusions),
+                      let self, !Task.isCancelled, self.liveListing == request,
+                      self.currentListingScope == scope, self.sunburstGeneration == request.generation else { return }
+                self.applySunburstListing(Self.folderSlices(listing), scope: scope)
                 self.sunburstRestrictedCount = Int(listing.restrictedCount)
                 self.sunburstBackedByLiveIndex = true
-            }
-        } else if activeScreen == "files_large", !largeScanProgress.isRunning {
-            let root = largeScanRoot
-            let minBytes: Int64 = (largeFileMinMB == 1024) ? 1_000_000_000 : MangoByteFormat.decimalMegabytes(largeFileMinMB)
-            guard minBytes >= 10_000_000 else { return }
-            let incHidden = includeHiddenInScans
-            let excludes = Self.effectiveExcludedPaths(excludedPaths, forRoot: root)
-            Task { [weak self] in
-                guard let indexed = await DiskIndexCoordinator.shared.largeFiles(
-                    under: root,
-                    minimumBytes: minBytes,
-                    includeHidden: incHidden,
-                    excludedPatterns: excludes,
-                    limit: 2_000
-                ) else { return }
-                guard let self, self.activeScreen == "files_large", self.largeScanRoot == root else { return }
-                let mapped = indexed.map {
-                    LargeFileItem(
-                        id: $0.path,
-                        name: $0.name,
-                        path: $0.path,
-                        bytes: $0.bytes,
-                        kind: Self.classifyLargeFileKind(name: $0.name),
-                        modified: $0.modifiedDate
-                    )
-                }
-                self.largeFiles = mapped
-                self.largeScanProgress = Self.reconcileLargeScanProgress(
-                    self.largeScanProgress,
-                    items: mapped,
-                    currentPath: "",
-                    isRunning: false
-                )
+            } else {
+                let started = ContinuousClock.now
+                let minimum: Int64 = scope.threshold == 1024 ? 1_000_000_000 : MangoByteFormat.decimalMegabytes(scope.threshold)
+                guard minimum >= 10_000_000, let rows = await Self.indexedRows(
+                    root: scope.root, minimum: minimum, hidden: scope.hidden, exclusions: exclusions
+                ), let self, !Task.isCancelled, self.liveListing == request, self.currentListingScope == scope,
+                   self.largeScanGeneration == request.generation else { return }
+                self.largeFiles = rows
+                self.largeScanFailed = false
+                self.verifiedLargeFileScope = scope
+                self.largeScanProgress = Self.indexedProgress(stats: stats, items: rows, started: started)
+                self.screenCachedAt["files_large"] = Date()
             }
         }
     }
 
-    private static func classifyLargeFileKind(name: String) -> String {
-        let ext = URL(fileURLWithPath: name).pathExtension.lowercased()
+    private nonisolated static func folderSlices(_ listing: IndexedDirectoryListing) -> [FolderSlice] {
+        // The index has already sorted by size and name.
+        listing.children.map {
+            FolderSlice(id: $0.path, name: $0.name, path: $0.path, bytes: $0.bytes, isDirectory: $0.isDirectory,
+                        fileCount: $0.fileCount, dirCount: $0.dirCount)
+        }
+    }
+
+    private nonisolated static func indexedProgress(
+        stats: VolumeIndexStats?, items: [LargeFileItem], started: ContinuousClock.Instant
+    ) -> ScanProgressSnapshot {
+        ScanProgressSnapshot(
+            filesChecked: Int(stats?.totalFiles ?? 0), bytesScanned: stats?.totalBytes ?? 0,
+            elapsedSeconds: (ContinuousClock.now - started) / .seconds(1), currentPath: "", isRunning: false,
+            matchingCount: Int64(items.count), matchingBytes: items.reduce(0) { $0 + $1.bytes }
+        )
+    }
+
+    private nonisolated static func indexedRows(
+        root: String, minimum: Int64, hidden: Bool, exclusions: [String]
+    ) async -> [LargeFileItem]? {
+        guard !Task.isCancelled, let records = await DiskIndexCoordinator.shared.largeFiles(
+            under: root, minimumBytes: minimum, includeHidden: hidden, excludedPatterns: exclusions, limit: 2_000
+        ), !Task.isCancelled else { return nil }
+        return records.map {
+            LargeFileItem(id: $0.path, name: $0.name, path: $0.path, bytes: $0.bytes,
+                          kind: classifyLargeFileKind(name: $0.name), modified: $0.modifiedDate,
+                          source: .file(inode: $0.inode, logicalBytes: nil))
+        }
+    }
+
+    private nonisolated static func classifyLargeFileKind(name: String) -> String {
+        let ext = (name as NSString).pathExtension.lowercased()
         switch ext {
         case "mp4", "mov", "mkv", "avi", "webm", "m4v": return "Video"
         case "zip", "tar", "gz", "tgz", "7z", "rar", "dmg", "pkg", "iso", "xz": return "Archive"
@@ -1745,6 +1898,10 @@ final class FerroAppModel {
     }
 
     func analyzeSunburst(at path: String, forceRescan: Bool = false) {
+        sunburstRemovalTask?.cancel()
+        resetSunburstStaging()
+        completedSunburstScope = nil
+        performance.start(.sunburst)
         sunburstTask?.cancel()
         sunburstFlushTask?.cancel()
         sunburstFlushTask = nil
@@ -1757,8 +1914,8 @@ final class FerroAppModel {
         let activeExclusions = Self.effectiveExcludedPaths(excludedPaths, forRoot: resolvedPath)
 
         let isSameRoot = (resolvedPath == sunburstRoot) && !sunburstSlices.isEmpty
-        refreshPolicy.markRefreshed(screenId: "storage_sunburst")
         sunburstRoot = resolvedPath
+        let scope = sunburstScope
         sunburstRefreshSameRoot = isSameRoot
         if !isSameRoot {
             sunburstSlices = []
@@ -1770,49 +1927,39 @@ final class FerroAppModel {
 
         // Fast path: serve immediately (< 1 ms) from unified live FSEvents directory index.
         if !forceRescan {
+            performance.phase(.sunburst, .lookup)
             sunburstTask = Task { [weak self] in
                 if let listing = await DiskIndexCoordinator.shared.directChildren(atPath: resolvedPath, excludedPatterns: activeExclusions) {
                     guard let self, !Task.isCancelled, self.sunburstGeneration == gen else { return }
-                    let slices = listing.children.map {
-                        FolderSlice(
-                            id: $0.path,
-                            name: $0.name,
-                            path: $0.path,
-                            bytes: $0.bytes,
-                            isDirectory: $0.isDirectory,
-                            fileCount: $0.fileCount,
-                            dirCount: $0.dirCount
-                        )
-                    }
                     self.sunburstGeneration &+= 1
-                    self.sunburstSlices = Self.sortFolderSlices(slices)
+                    self.applySunburstListing(Self.folderSlices(listing), scope: scope)
                     self.sunburstRestrictedCount = Int(listing.restrictedCount)
                     self.sunburstBackedByLiveIndex = true
                     self.sunburstRefreshSameRoot = false
                     self.sunburstWasStopped = false
                     self.isAnalyzingSunburst = false
+                    self.performance.complete(.sunburst, selected: self.selectedPage)
+                    self.refreshPolicy.markRefreshed(screenId: "storage_sunburst")
                     self.persistDiskSunburstCache()
                     return
                 }
                 guard let self, !Task.isCancelled, self.sunburstGeneration == gen else { return }
-                self.runStreamingSunburstFallback(resolvedPath: resolvedPath, concurrency: concurrency, activeExclusions: activeExclusions, gen: gen)
+                self.runStreamingSunburstFallback(scope: scope, concurrency: concurrency, activeExclusions: activeExclusions, gen: gen)
             }
             return
         }
 
-        runStreamingSunburstFallback(resolvedPath: resolvedPath, concurrency: concurrency, activeExclusions: activeExclusions, gen: gen)
+        runStreamingSunburstFallback(scope: scope, concurrency: concurrency, activeExclusions: activeExclusions, gen: gen)
     }
 
     private func runStreamingSunburstFallback(
-        resolvedPath: String,
+        scope: FileScanScope,
         concurrency: Int,
         activeExclusions: [String],
         gen: Int
     ) {
+        performance.phase(.sunburst, .walk)
         let onSlice: @Sendable (FolderSlice) -> Void = { [weak self] slice in
-            if !activeExclusions.isEmpty && Self.isPathExcluded(slice.path, excludedEntries: activeExclusions) {
-                return
-            }
             guard let model = self else { return }
             Task { @MainActor in
                 guard model.sunburstGeneration == gen else { return }
@@ -1822,23 +1969,22 @@ final class FerroAppModel {
 
         sunburstTask = Task { [weak self] in
             let rawSlices = await LiveSystemEngine.shared.analyzeDirectoryStreaming(
-                atPath: resolvedPath,
+                atPath: scope.root,
                 maxConcurrency: concurrency,
                 excludedPatterns: activeExclusions,
                 onSlice: onSlice
             )
-            let filteredSlices = activeExclusions.isEmpty
-                ? rawSlices
-                : rawSlices.filter { !Self.isPathExcluded($0.path, excludedEntries: activeExclusions) }
             guard let self, !Task.isCancelled, self.sunburstGeneration == gen else { return }
             self.sunburstGeneration &+= 1
             self.sunburstFlushTask?.cancel()
             self.sunburstFlushTask = nil
             self.pendingSunburstSlices.removeAll()
-            self.sunburstSlices = Self.sortFolderSlices(filteredSlices)
+            self.applySunburstListing(Self.sortFolderSlices(rawSlices), scope: scope)
             self.sunburstRefreshSameRoot = false
             self.sunburstWasStopped = false
             self.isAnalyzingSunburst = false
+            self.performance.complete(.sunburst, selected: self.selectedPage)
+            self.refreshPolicy.markRefreshed(screenId: "storage_sunburst")
             self.persistDiskSunburstCache()
             let observations = self.sunburstSlices.prefix(20).map { (path: $0.path, label: $0.name, bytes: $0.bytes) }
             self.recordMemoryObservations(Array(observations), discoveredRoots: [])
@@ -1847,6 +1993,9 @@ final class FerroAppModel {
 
     func stopSunburstAnalysis() {
         guard isAnalyzingSunburst || sunburstTask != nil else { return }
+        resetSunburstStaging()
+        completedSunburstScope = nil
+        performance.end(.sunburst, .cancelled)
         let currentGen = sunburstGeneration
         sunburstTask?.cancel()
         sunburstTask = nil
@@ -1858,7 +2007,6 @@ final class FerroAppModel {
         sunburstRefreshSameRoot = false
         sunburstWasStopped = true
         isAnalyzingSunburst = false
-        persistDiskSunburstCache()
     }
 
     private func enqueueSunburstSlice(_ slice: FolderSlice, generation: Int) {
@@ -1885,43 +2033,98 @@ final class FerroAppModel {
         sunburstSlices = Self.sortFolderSlices(Array(byId.values))
     }
 
-    func trashStagedSunburst() {
-        let paths = Array(stagedSunburstPaths)
-        guard !paths.isEmpty else { return }
-        let root = sunburstRoot
-        let title = "Disk Sunburst · \(paths.count) staged item\(paths.count == 1 ? "" : "s")"
-        if isDryRunMode {
-            let stagedSet = stagedSunburstPaths
-            let known = sunburstSlices
-                .filter { stagedSet.contains($0.path) }
-                .reduce(0 as Int64) { $0 + $1.bytes }
-            recordDryRunReceipt(paths: paths, title: title, scope: root, knownBytes: known > 0 ? known : nil)
+    var sunburstScope: FileScanScope {
+        FileScanScope(root: sunburstRoot, threshold: 0, hidden: includeHiddenInScans, exclusions: excludedPaths)
+    }
+
+    var canStageSunburst: Bool {
+        activeScreen == "storage_sunburst" && !isAnalyzingSunburst && !sunburstWasStopped &&
+            !isStagingSunburst && !isMovingSunburst && completedSunburstScope == sunburstScope
+    }
+
+    private func resetSunburstStaging() {
+        stagingRevision &+= 1
+        stagedSlices.removeAll()
+    }
+
+    func applySunburstListing(_ rows: [FolderSlice], scope: FileScanScope) {
+        if completedSunburstScope != scope || !stagedSlices.values.allSatisfy({ rows.prefix(8).contains($0.slice) }) {
+            resetSunburstStaging()
+        }
+        completedSunburstScope = scope
+        sunburstSlices = rows
+    }
+
+    func toggleSunburstStage(_ slice: FolderSlice) async {
+        guard canStageSunburst, sunburstSlices.prefix(8).contains(slice) else { return }
+        stagingRevision &+= 1
+        if stagedSlices.removeValue(forKey: slice.path) != nil { return }
+        let revision = stagingRevision
+        let scope = sunburstScope
+        isStagingSunburst = true
+        let target = await StagedSlice.verify(slice, under: scope.root)
+        isStagingSunburst = false
+        guard !Task.isCancelled, revision == stagingRevision, canStageSunburst,
+              scope == sunburstScope, sunburstSlices.prefix(8).contains(slice) else { return }
+        guard let target else {
+            showToast("Protected, unavailable or changed. Rescan before staging.")
             return
         }
-        Task { [weak self] in
-            let rec = await LiveSystemEngine.shared.movePathsToTrash(paths, title: title, scope: root)
-            async let histTask = LiveSystemEngine.shared.loadHistory()
-            async let volTask = LiveSystemEngine.shared.readVolumeStats()
-            let (hist, vol) = await (histTask, volTask)
+        stagedSlices[slice.path] = target
+    }
+
+    var sunburstConfirmation: SunburstRemoval? {
+        guard canStageSunburst, !stagedSlices.isEmpty,
+              stagedSlices.values.allSatisfy({ sunburstSlices.prefix(8).contains($0.slice) }) else { return nil }
+        return SunburstRemoval(scope: sunburstScope, generation: sunburstGeneration,
+                               revision: stagingRevision, preview: isDryRunMode, targets: stagedSlices)
+    }
+
+    func trashStagedSunburst(_ plan: SunburstRemoval) {
+        guard plan == sunburstConfirmation else {
+            showToast("Selection changed. Review the staged items again.")
+            return
+        }
+        let paths = plan.paths
+        let root = plan.scope.root
+        let title = "Disk Sunburst · \(paths.count) staged item\(paths.count == 1 ? "" : "s")"
+        if plan.preview {
+            recordDryRunReceipt(paths: paths, title: title, scope: root, knownBytes: plan.measuredBytes.values.reduce(0, +))
+            return
+        }
+        sunburstRemovalTask = Task { [weak self] in
+            let rec = await LiveSystemEngine.shared.movePathsToTrash(
+                paths, title: title, scope: root, expected: plan.identities, measuredBytes: plan.measuredBytes
+            )
             guard let self else { return }
-            self.stagedSunburstPaths.removeAll()
-            self.history = Self.deduplicateHistory(hist)
-            self.volume = vol
-            self.showToast("Trashed \(rec.itemCount) staged items (\(self.formatBytes(rec.reclaimedBytes)))")
-            self.analyzeSunburst(at: self.sunburstRoot)
+            self.sunburstRemovalTask = nil
+            if rec != nil { self.refreshHistory() }
+            guard !Task.isCancelled, self.sunburstGeneration == plan.generation, self.sunburstScope == plan.scope else { return }
+            self.resetSunburstStaging()
+            if let rec {
+                self.showToast("Moved \(rec.itemCount) of \(paths.count) staged items to Trash")
+            } else {
+                self.showToast("Staged items changed. Review the new scan.")
+            }
+            self.analyzeSunburst(at: root)
+            self.volume = await LiveSystemEngine.shared.readVolumeStats()
         }
     }
 
     func startLargeFileScan(root: String? = nil) {
+        performance.start(.largeFiles)
+        largeRemovalTask?.cancel()
         largeScanTask?.cancel()
         largeScanGeneration &+= 1
         let gen = largeScanGeneration
 
         let targetRoot = Self.resolveScanScope(root ?? largeScanRoot)
         let isSameScope = (targetRoot == largeScanRoot) && !largeFiles.isEmpty
-        refreshPolicy.markRefreshed(screenId: "files_large")
         largeScanRoot = targetRoot
         let minBytes: Int64 = (largeFileMinMB == 1024) ? 1_000_000_000 : MangoByteFormat.decimalMegabytes(largeFileMinMB)
+        let scanScope = largeFileScope
+        verifiedLargeFileScope = nil
+        let workers = effectiveScanConcurrency
         let incHidden = includeHiddenInScans
         let activeExclusions = Self.effectiveExcludedPaths(excludedPaths, forRoot: targetRoot)
         let latestProgressLock = OSAllocatedUnfairLock<ScanProgressSnapshot?>(initialState: nil)
@@ -1931,6 +2134,7 @@ final class FerroAppModel {
             selectedLargeFileId = nil
         }
         largeScanWasStopped = false
+        largeScanFailed = false
         largeScanProgress = ScanProgressSnapshot(
             filesChecked: 0,
             bytesScanned: 0,
@@ -1942,10 +2146,7 @@ final class FerroAppModel {
         )
 
         let onProgress: @Sendable (ScanProgressSnapshot, [LargeFileItem]) -> Void = { [weak self] snap, top in
-            let filteredTop = activeExclusions.isEmpty
-                ? top
-                : top.filter { !Self.isPathExcluded($0.path, excludedEntries: activeExclusions) }
-            let reconciled = Self.reconcileLargeScanProgress(snap, items: filteredTop, isRunning: snap.isRunning)
+            let reconciled = Self.reconcileLargeScanProgress(snap, items: top, isRunning: snap.isRunning)
             latestProgressLock.withLock { current in
                 if let existing = current,
                    existing.isRunning == reconciled.isRunning,
@@ -1961,73 +2162,64 @@ final class FerroAppModel {
                     return
                 }
                 model.largeScanProgress = reconciled
-                if !filteredTop.isEmpty || !isSameScope {
-                    model.largeFiles = filteredTop
+                if !top.isEmpty || !isSameScope {
+                    model.largeFiles = top
                 }
             }
         }
 
         largeScanTask = Task { [weak self] in
+            let started = ContinuousClock.now
+            guard let directory = await ScanDirectory.read(targetRoot) else {
+                self?.failLargeScan(generation: gen)
+                return
+            }
+            if minBytes >= 10_000_000 { self?.performance.phase(.largeFiles, .lookup) }
             if minBytes >= 10_000_000,
-               let indexed = await DiskIndexCoordinator.shared.largeFiles(
-                   under: targetRoot,
-                   minimumBytes: minBytes,
-                   includeHidden: incHidden,
-                   excludedPatterns: activeExclusions,
-                   limit: 2_000
+               let mapped = await Self.indexedRows(
+                root: targetRoot, minimum: minBytes, hidden: incHidden, exclusions: activeExclusions
                ) {
                 guard let self, !Task.isCancelled, self.largeScanGeneration == gen else { return }
-                let mapped = indexed.map {
-                    LargeFileItem(
-                        id: $0.path,
-                        name: $0.name,
-                        path: $0.path,
-                        bytes: $0.bytes,
-                        kind: Self.classifyLargeFileKind(name: $0.name),
-                        modified: $0.modifiedDate
-                    )
+                let idxStats = await DiskIndexCoordinator.shared.stats(containing: targetRoot)
+                guard await ScanDirectory.read(targetRoot) == directory else {
+                    self.failLargeScan(generation: gen)
+                    return
                 }
-                let idxStats = await DiskIndexCoordinator.shared.stats(forRoot: "/")
                 guard !Task.isCancelled, self.largeScanGeneration == gen else { return }
                 self.largeScanGeneration &+= 1
                 self.largeScanTask = nil
                 self.largeScanWasStopped = false
                 self.largeFiles = mapped
-                let baseSnap = ScanProgressSnapshot(
-                    filesChecked: Int(idxStats?.totalFiles ?? 0),
-                    bytesScanned: idxStats?.totalBytes ?? 0,
-                    elapsedSeconds: 0.01,
-                    currentPath: "",
-                    isRunning: false,
-                    matchingCount: Int64(mapped.count),
-                    matchingBytes: mapped.reduce(0 as Int64) { $0 + $1.bytes }
-                )
-                self.largeScanProgress = Self.reconcileLargeScanProgress(
-                    baseSnap,
-                    items: mapped,
-                    currentPath: "",
-                    isRunning: false
-                )
+                self.largeScanProgress = Self.indexedProgress(stats: idxStats, items: mapped, started: started)
+                if let idxStats, !idxStats.isBuilding && !idxStats.isCatchingUp {
+                    self.verifiedLargeFileScope = scanScope
+                    self.refreshPolicy.markRefreshed(screenId: "files_large")
+                }
+                self.performance.complete(.largeFiles, selected: self.selectedPage)
                 self.persistFileRadarCache()
                 return
             }
 
-            let rawItems = await LiveSystemEngine.shared.scanLargeFiles(
+            self?.performance.phase(.largeFiles, .walk)
+            let finalItems = await LiveSystemEngine.shared.scanLargeFiles(
                 rootPath: targetRoot,
                 minBytes: minBytes,
                 includeHidden: incHidden,
                 excludedPatterns: activeExclusions,
+                maxConcurrency: workers,
                 onProgress: onProgress
             )
-            let finalItems = activeExclusions.isEmpty
-                ? rawItems
-                : rawItems.filter { !Self.isPathExcluded($0.path, excludedEntries: activeExclusions) }
+            guard await ScanDirectory.read(targetRoot) == directory else {
+                self?.failLargeScan(generation: gen)
+                return
+            }
             let capturedSnap = latestProgressLock.withLock { $0 }
             guard let self, !Task.isCancelled, self.largeScanGeneration == gen else { return }
             // Advance generation as we commit final state so trailing queued onProgress tasks cannot overwrite it.
             self.largeScanGeneration &+= 1
             self.largeScanTask = nil
             self.largeScanWasStopped = false
+            self.verifiedLargeFileScope = scanScope
             self.largeFiles = finalItems
             let baseSnap = capturedSnap ?? self.largeScanProgress
             self.largeScanProgress = Self.reconcileLargeScanProgress(
@@ -2036,12 +2228,24 @@ final class FerroAppModel {
                 currentPath: "",
                 isRunning: false
             )
+            self.performance.complete(.largeFiles, selected: self.selectedPage)
+            self.refreshPolicy.markRefreshed(screenId: "files_large")
             self.persistFileRadarCache()
         }
     }
 
+    private func failLargeScan(generation: Int) {
+        guard generation == largeScanGeneration, !Task.isCancelled else { return }
+        performance.end(.largeFiles, .failed)
+        largeScanGeneration &+= 1
+        largeScanTask = nil
+        largeScanFailed = true
+        largeScanProgress = Self.reconcileLargeScanProgress(largeScanProgress, items: largeFiles, isRunning: false)
+    }
+
     func stopLargeFileScan() {
         guard largeScanProgress.isRunning || largeScanTask != nil else { return }
+        performance.end(.largeFiles, .cancelled)
         largeScanTask?.cancel()
         largeScanTask = nil
         largeScanGeneration &+= 1
@@ -2055,21 +2259,48 @@ final class FerroAppModel {
         persistFileRadarCache()
     }
 
-    func trashSinglePath(_ path: String, title: String) {
-        let parentScope = URL(fileURLWithPath: path).deletingLastPathComponent().path
-        if isDryRunMode {
-            let known = largeFiles.first(where: { $0.path == path })?.bytes
-            recordDryRunReceipt(paths: [path], title: title, scope: parentScope, knownBytes: known)
+    func largeFileRequest(for item: LargeFileItem?) -> LargeFileRequest? {
+        guard activeScreen == "files_large", largeFilesAreCurrent, largeRemovalTask == nil, let item else { return nil }
+        return LargeFileRequest(item: item, generation: largeScanGeneration, scope: largeFileScope, preview: isDryRunMode)
+    }
+
+    func canConfirmLargeFileRemoval(_ plan: LargeFileRemoval) -> Bool {
+        largeFileRequest(for: plan.request.item) == plan.request && largeFiles.contains(plan.request.item)
+    }
+
+    func trashSinglePath(_ plan: LargeFileRemoval) {
+        guard canConfirmLargeFileRemoval(plan) else {
+            showToast("Selection changed. Review the file again.")
             return
         }
-        Task { [weak self] in
-            let rec = await LiveSystemEngine.shared.movePathsToTrash([path], title: title, scope: parentScope)
+        let item = plan.request.item
+        let path = item.path
+        let generation = plan.request.generation
+        let title = "Large File Cleanup · \(item.name)"
+        let parentScope = (path as NSString).deletingLastPathComponent
+        if plan.request.preview {
+            recordDryRunReceipt(paths: [path], title: title, scope: parentScope, knownBytes: item.bytes)
+            return
+        }
+        largeRemovalTask = Task { [weak self] in
+            defer { self?.largeRemovalTask = nil }
+            guard !Task.isCancelled, self?.activeScreen == "files_large", self?.isDryRunMode == false,
+                  self?.largeScanGeneration == generation, self?.largeFilesAreCurrent == true,
+                  self?.largeFiles.contains(item) == true,
+                  let rec = await LiveSystemEngine.shared.movePathsToTrash(
+                    [path], title: title, scope: parentScope, expected: [path: plan.identity],
+                    measuredBytes: [path: item.bytes]
+                  ), rec.itemCount == 1 else {
+                self?.showToast("File changed or unavailable. Scan again.")
+                return
+            }
             async let histTask = LiveSystemEngine.shared.loadHistory()
             async let volTask = LiveSystemEngine.shared.readVolumeStats()
             let (hist, vol) = await (histTask, volTask)
             guard let self else { return }
             self.history = Self.deduplicateHistory(hist)
             self.volume = vol
+            guard self.largeScanGeneration == generation else { return }
             let removedBytes = self.largeFiles.first(where: { $0.path == path })?.bytes ?? 0
             let hadItem = self.largeFiles.contains { $0.path == path }
             self.largeFiles.removeAll { $0.path == path }
@@ -2086,29 +2317,89 @@ final class FerroAppModel {
                     matchingCount: nextCount,
                     matchingBytes: nextBytes
                 )
+                self.refreshPolicy.markRefreshed(screenId: "files_large")
                 self.persistFileRadarCache()
             }
             self.showToast("Moved to Trash (\(self.formatBytes(rec.reclaimedBytes)))")
         }
     }
 
-    func startDuplicateScan(root: String? = nil) {
+    var currentDuplicateSummary: DossierDuplicateSummary {
+        if !hasCurrentDuplicateResult, let savedDuplicateTotals, savedDuplicateTotals.scope == duplicateScope {
+            return savedDuplicateTotals.summary
+        }
+        return DossierDuplicateSummary(
+            clusterCount: duplicateClusters.count, wastedBytes: totalDuplicateWastedBytes,
+            topClusterName: duplicateClusters.first?.name
+        )
+    }
+
+    func savedDuplicateGroup(_ group: DuplicateCluster) async -> DuplicateCluster? {
+        guard group.savedCopyCount != nil, !Task.isCancelled else { return nil }
+        return await duplicateArchive.detail(for: group)
+    }
+
+    private func loadDuplicatesOnDemand() {
+        guard !isScanningDuplicates, !isRestoringDuplicates, !duplicateScanWasStopped,
+              refreshPolicy.shouldAutoRefresh(screenId: "files_duplicates", cooldownSeconds: 60) else { return }
+        if let duplicatePausedAt, Date().timeIntervalSince(duplicatePausedAt) < 60 { return }
+        if restoredDuplicateCache {
+            startDuplicateScan(automatic: true)
+            return
+        }
+        isRestoringDuplicates = true
+        let generation = duplicateGeneration
+        let store = screenCache
+        let scope = duplicateScope
+        duplicateRestoreTask = Task { [weak self, duplicateArchive] in
+            var entry = await duplicateArchive.load(scope: scope)
+            if entry == nil, !Task.isCancelled, self?.savedDuplicateTotals == nil {
+                // Older caches contain a single payload. Only read it on the first visit.
+                entry = await store.load(ScreenCacheRegistry.duplicates)
+            }
+            guard !Task.isCancelled, let self, self.duplicateGeneration == generation else { return }
+            self.duplicateRestoreTask = nil
+            self.isRestoringDuplicates = false
+            self.restoredDuplicateCache = true
+            if let entry, entry.payload.rootPath == scope.root, entry.payload.minKB == scope.threshold,
+               self.duplicateScope == scope, self.duplicateClusters.isEmpty {
+                self.displayedDuplicateScope = scope
+                self.duplicateClusters = entry.payload.clusters
+                self.selectedDuplicateClusterId = entry.payload.clusters.first?.id
+                self.screenCachedAt[entry.screenId] = entry.cachedAt
+            }
+            if self.activeScreen == "files_duplicates" { self.startDuplicateScan(automatic: true) }
+        }
+    }
+
+    func startDuplicateScan(root: String? = nil, automatic: Bool = false) {
+        performance.start(.duplicates)
+        duplicateRestoreTask?.cancel()
+        duplicateRestoreTask = nil
+        isRestoringDuplicates = false
+        restoredDuplicateCache = true
+        duplicateRemovalTask?.cancel()
+        automaticDuplicateScan = automatic
         duplicateScanTask?.cancel()
         duplicateGeneration &+= 1
         let gen = duplicateGeneration
 
         let targetRoot = Self.resolveScanScope(root ?? duplicateScanRoot)
-        let isSameScope = (targetRoot == duplicateScanRoot)
-        refreshPolicy.markRefreshed(screenId: "files_duplicates")
+        duplicatePausedAt = nil
         duplicateScanRoot = targetRoot
         let minBytes = Int64(max(1, duplicateMinKB)) * 1024
+        let scanScope = duplicateScope
+        verifiedDuplicateScope = nil
+        let activeExclusions = Self.effectiveExcludedPaths(excludedPaths, forRoot: targetRoot)
+        let workers = effectiveScanConcurrency
         let incHidden = includeHiddenInScans
 
-        if !isSameScope {
+        if displayedDuplicateScope != scanScope {
             duplicateClusters = []
             selectedDuplicateClusterId = nil
         }
         duplicateScanWasStopped = false
+        duplicateScanFailed = false
         isScanningDuplicates = true
         duplicateScanProgressText = "Indexing files…"
 
@@ -2120,32 +2411,64 @@ final class FerroAppModel {
             }
         }
 
+        let onPreview: @Sendable ([DuplicateCluster]) -> Void = { [weak self] groups in
+            Task { @MainActor in
+                guard let self, self.duplicateGeneration == gen, self.duplicateScope == scanScope,
+                      self.duplicateClusters.isEmpty, !groups.isEmpty else { return }
+                self.displayedDuplicateScope = scanScope
+                self.duplicateClusters = groups
+                self.selectedDuplicateClusterId = groups.first?.id
+            }
+        }
+
         duplicateScanTask = Task { [weak self] in
+            guard let directory = await ScanDirectory.read(targetRoot) else {
+                self?.failDuplicateScan(generation: gen)
+                return
+            }
             let clusters: [DuplicateCluster]
+            if minBytes >= 1_000_000 { self?.performance.phase(.duplicates, .lookup) }
             if minBytes >= 1_000_000,
+               let stats = await DiskIndexCoordinator.shared.stats(containing: targetRoot),
+               !stats.isBuilding, !stats.isCatchingUp,
                let indexedBuckets = await DiskIndexCoordinator.shared.duplicateSizeBuckets(
                    under: targetRoot,
                    minimumBytes: minBytes,
-                   includeHidden: incHidden
+                   includeHidden: incHidden,
+                   excludedPatterns: activeExclusions
                ) {
+                self?.performance.phase(.duplicates, .compare)
                 clusters = await LiveSystemEngine.shared.scanDuplicatesFromIndexedBuckets(
                     buckets: indexedBuckets,
+                    maxConcurrency: workers,
+                    onPreview: onPreview,
                     onProgress: onProgress
                 )
             } else {
+                self?.performance.phase(.duplicates, .walk)
                 clusters = await LiveSystemEngine.shared.scanDuplicatesStreaming(
                     rootPath: targetRoot,
                     minBytes: minBytes,
                     includeHidden: incHidden,
+                    excludedPatterns: activeExclusions,
+                    maxConcurrency: workers,
+                    onPreview: onPreview,
                     onProgress: onProgress
                 )
             }
+            guard await ScanDirectory.read(targetRoot) == directory else {
+                self?.failDuplicateScan(generation: gen)
+                return
+            }
+            guard !Task.isCancelled else { return }
+            let sortedClusters = await Task.detached(priority: .utility) { Self.sortDuplicateClusters(clusters) }.value
             guard let self, !Task.isCancelled, self.duplicateGeneration == gen else { return }
             // Advance generation as final state commits so trailing queued progress callbacks cannot mutate state.
             self.duplicateGeneration &+= 1
             self.duplicateScanTask = nil
             self.duplicateScanWasStopped = false
-            let sortedClusters = Self.sortDuplicateClusters(clusters)
+            self.displayedDuplicateScope = scanScope
+            self.verifiedDuplicateScope = scanScope
             self.duplicateClusters = sortedClusters
             if let currentId = self.selectedDuplicateClusterId,
                !sortedClusters.contains(where: { $0.id == currentId }) {
@@ -2154,18 +2477,37 @@ final class FerroAppModel {
                 self.selectedDuplicateClusterId = sortedClusters.first?.id
             }
             self.isScanningDuplicates = false
+            self.performance.complete(.duplicates, selected: self.selectedPage)
+            self.automaticDuplicateScan = false
             if sortedClusters.isEmpty {
                 self.duplicateScanProgressText = "No duplicates found ≥ \(self.formatBytes(minBytes))"
             } else {
-                let totalWasted = sortedClusters.reduce(0 as Int64) { $0 + $1.wastedBytes }
+                let totalWasted = self.totalDuplicateWastedBytes
                 self.duplicateScanProgressText = "\(sortedClusters.count) clusters · \(self.formatBytes(totalWasted)) reclaimable"
             }
+            self.refreshPolicy.markRefreshed(screenId: "files_duplicates")
             self.persistDuplicatesCache()
         }
     }
 
+    private func failDuplicateScan(generation: Int) {
+        guard generation == duplicateGeneration, !Task.isCancelled else { return }
+        performance.end(.duplicates, .failed)
+        duplicateGeneration &+= 1
+        duplicateScanTask = nil
+        isScanningDuplicates = false
+        automaticDuplicateScan = false
+        duplicateScanFailed = true
+        duplicateScanProgressText = "Folder unavailable. Check access and scan again."
+    }
+
     func cancelDuplicateScan() {
-        guard isScanningDuplicates || duplicateScanTask != nil else { return }
+        guard isScanningDuplicates || isRestoringDuplicates || duplicateScanTask != nil else { return }
+        performance.end(.duplicates, .cancelled)
+        duplicateRestoreTask?.cancel()
+        duplicateRestoreTask = nil
+        isRestoringDuplicates = false
+        automaticDuplicateScan = false
         duplicateScanTask?.cancel()
         duplicateScanTask = nil
         duplicateGeneration &+= 1
@@ -2178,150 +2520,209 @@ final class FerroAppModel {
         cancelDuplicateScan()
     }
 
-    func trashDuplicateCopies(_ paths: [String], clusterName: String) {
-        guard !paths.isEmpty else { return }
-        let scope = duplicateScanRoot
-        let title = "Duplicate Cleanup · \(clusterName)"
-        if isDryRunMode {
-            let pathSet = Set(paths)
-            let known = duplicateClusters
-                .flatMap(\.copies)
-                .filter { pathSet.contains($0.path) }
-                .reduce(0 as Int64) { $0 + $1.bytes }
-            recordDryRunReceipt(paths: paths, title: title, scope: scope, knownBytes: known > 0 ? known : nil)
+    func duplicateRemoval(for group: DuplicateCluster) -> DuplicateRemoval? {
+        guard activeScreen == "files_duplicates", canRemoveDuplicates, group.copies.count > 1,
+              let keeperID = keptCopyId(in: group),
+              let keeper = group.copies.first(where: { $0.id == keeperID }) else { return nil }
+        return DuplicateRemoval(group: group, keeper: keeper, generation: duplicateGeneration,
+                                scope: duplicateScope, rule: dupRule, preview: isDryRunMode)
+    }
+
+    func confirmDuplicateRemoval(_ plan: DuplicateRemoval) {
+        guard activeScreen == "files_duplicates", selectedDuplicateClusterId == plan.group.id,
+              canRemoveDuplicates, plan.generation == duplicateGeneration, plan.rule == dupRule,
+              plan.scope == duplicateScope, plan.preview == isDryRunMode,
+              let current = duplicateClusters.first(where: { $0.id == plan.group.id }),
+              current.copies == plan.group.copies, keptCopyId(in: current) == plan.keeper.id else {
+            showToast("Selection changed. Review the current group.")
             return
         }
-        Task { [weak self] in
-            let rec = await LiveSystemEngine.shared.movePathsToTrash(paths, title: title, scope: scope)
-            async let histTask = LiveSystemEngine.shared.loadHistory()
-            async let volTask = LiveSystemEngine.shared.readVolumeStats()
-            let (hist, vol) = await (histTask, volTask)
+        let paths = plan.removals
+        let title = "Duplicate Cleanup · \(current.name)"
+        if plan.preview {
+            recordDryRunReceipt(paths: paths, title: title, scope: plan.scope.root, knownBytes: current.wastedBytes)
+            return
+        }
+        isVerifyingRemoval = true
+        duplicateRemovalTask = Task { [weak self] in
             guard let self else { return }
-            self.history = Self.deduplicateHistory(hist)
-            self.volume = vol
-            self.showToast("Trashed \(rec.itemCount) duplicate copies (\(self.formatBytes(rec.reclaimedBytes)))")
-            self.startDuplicateScan()
+            defer {
+                self.isVerifyingRemoval = false
+                self.duplicateRemovalTask = nil
+            }
+            let expected = await LiveSystemEngine.shared.verifyDuplicateCopies(current)
+            guard !Task.isCancelled else { return }
+            guard let expected, self.duplicateGeneration == plan.generation, self.duplicateScope == plan.scope,
+                  self.selectedDuplicateClusterId == plan.group.id, self.dupRule == plan.rule, !self.isDryRunMode,
+                  let result = await LiveSystemEngine.shared.movePathsToTrash(
+                    paths, title: title, scope: plan.scope.root, expected: expected, keeper: plan.keeper.path
+                  ) else {
+                self.verifiedDuplicateScope = nil
+                self.showToast("Group changed or unavailable. Scan again.")
+                return
+            }
+            self.refreshHistory()
+            self.volume = await LiveSystemEngine.shared.readVolumeStats()
+            self.showToast("Moved \(result.itemCount) of \(paths.count) copies to Trash")
+            guard self.duplicateGeneration == plan.generation else { return }
+            self.verifiedDuplicateScope = nil
+            self.duplicateRemovalTask = nil
+            if self.activeScreen == "files_duplicates" { self.startDuplicateScan() }
         }
     }
 
     func scanApps() {
+        guard !isRemovingApp else { return }
+        performance.start(.apps)
         appsTask?.cancel()
         appsFlushTask?.cancel()
         appsFlushTask = nil
-        pendingApps.removeAll(keepingCapacity: true)
+        let pending = OSAllocatedUnfairLock(initialState: [String: InstalledAppRecord]())
+        pendingApps = pending
 
         appsGeneration &+= 1
         let gen = appsGeneration
-        refreshPolicy.markRefreshed(screenId: "system_apps")
         appsScanWasStopped = false
         isScanningApps = true
 
         let onApp: @Sendable (InstalledAppRecord) -> Void = { [weak self] app in
-            guard let model = self else { return }
-            Task { @MainActor in
-                guard model.appsGeneration == gen else { return }
-                model.enqueueAppRecord(app, generation: gen)
+            // Only the first producer in a batch schedules work on the main actor.
+            let first = pending.withLock { batch in
+                let first = batch.isEmpty
+                if app.totalBytes > 0 || batch[app.id] == nil { batch[app.id] = app }
+                return first
+            }
+            guard first else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.appsGeneration == gen else { return }
+                self.scheduleAppBatch(generation: gen)
             }
         }
 
         appsTask = Task { [weak self] in
             let finalApps = await LiveSystemEngine.shared.scanInstalledAppsStreaming(onApp: onApp)
             guard let self, !Task.isCancelled, self.appsGeneration == gen else { return }
-            self.appsGeneration &+= 1
-            self.appsTask = nil
-            self.appsFlushTask?.cancel()
-            self.appsFlushTask = nil
-            self.pendingApps.removeAll()
-            self.installedApps = Self.sortInstalledApps(finalApps)
-            self.appsScanWasStopped = false
-            self.isScanningApps = false
+            self.applyCompletedAppIndex(finalApps)
+            self.performance.complete(.apps, selected: self.selectedPage)
+            self.refreshPolicy.markRefreshed(screenId: "system_apps")
             self.persistAppVaultCache()
         }
     }
 
+    func applyCompletedAppIndex(_ records: [InstalledAppRecord]) {
+        appsGeneration &+= 1
+        completedAppsGeneration = appsGeneration
+        appsTask = nil
+        appsFlushTask?.cancel()
+        appsFlushTask = nil
+        pendingApps.withLock { $0.removeAll() }
+        installedApps = records
+        appsScanWasStopped = false
+        isScanningApps = false
+    }
+
     func stopAppIndexing() {
         guard isScanningApps || appsTask != nil else { return }
+        performance.end(.apps, .cancelled)
         let currentGen = appsGeneration
         appsTask?.cancel()
         appsTask = nil
         appsFlushTask?.cancel()
         appsFlushTask = nil
         flushPendingApps(generation: currentGen)
-        pendingApps.removeAll()
         appsGeneration &+= 1
         appsScanWasStopped = true
         isScanningApps = false
-        persistAppVaultCache()
     }
 
-    private func enqueueAppRecord(_ app: InstalledAppRecord, generation: Int) {
-        if let existing = pendingApps[app.id], app.totalBytes == 0, existing.totalBytes > 0 {
-            // Preserve non-zero calculated size if a skeleton update arrives out of order.
-        } else {
-            pendingApps[app.id] = app
-        }
-
-        if appsFlushTask == nil {
-            let delayMs = installedApps.isEmpty ? 12 : 60
-            appsFlushTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(delayMs))
-                guard let self else { return }
-                self.appsFlushTask = nil
-                self.flushPendingApps(generation: generation)
-            }
+    private func scheduleAppBatch(generation: Int) {
+        let delayMs = installedApps.isEmpty ? 12 : 150
+        appsFlushTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            guard let self, !Task.isCancelled, self.appsGeneration == generation else { return }
+            self.appsFlushTask = nil
+            self.flushPendingApps(generation: generation)
         }
     }
 
     private func flushPendingApps(generation: Int) {
-        guard appsGeneration == generation, !pendingApps.isEmpty else { return }
+        guard appsGeneration == generation else { return }
+        let batch = pendingApps.withLock { records in
+            defer { records = [:] }
+            return records
+        }
+        guard !batch.isEmpty else { return }
         var byId = Dictionary(uniqueKeysWithValues: installedApps.map { ($0.id, $0) })
-        for (id, app) in pendingApps {
+        for (id, app) in batch {
             if let existing = byId[id], app.totalBytes == 0, existing.totalBytes > 0 {
                 continue
             }
             byId[id] = app
         }
-        pendingApps.removeAll(keepingCapacity: true)
         installedApps = Self.sortInstalledApps(Array(byId.values))
     }
 
-    func uninstallApp(_ app: InstalledAppRecord, selectedPaths: [String]) {
-        guard !selectedPaths.isEmpty else { return }
-        let title = "App Uninstaller · \(app.name)"
-        if isDryRunMode {
-            let pathSet = Set(selectedPaths)
-            let known = app.footprints
-                .filter { pathSet.contains($0.path) }
-                .reduce(0 as Int64) { $0 + $1.bytes }
-            recordDryRunReceipt(paths: selectedPaths, title: title, scope: "/Applications", knownBytes: known > 0 ? known : nil)
+    func appRemovalRequest(for app: InstalledAppRecord?) -> AppRemovalRequest? {
+        guard activeScreen == "system_apps", !isScanningApps, !appsScanWasStopped, !isRemovingApp,
+              completedAppsGeneration == appsGeneration, let app, !app.footprints.isEmpty,
+              installedApps.contains(app) else { return nil }
+        return AppRemovalRequest(app: app, generation: appsGeneration, preview: isDryRunMode)
+    }
+
+    func canConfirmAppRemoval(_ plan: AppRemoval, selected: InstalledAppRecord?) -> Bool {
+        appRemovalRequest(for: selected) == plan.request && Set(plan.identities.keys) == Set(plan.request.paths)
+    }
+
+    func uninstallApp(_ plan: AppRemoval, selected: InstalledAppRecord?) {
+        guard canConfirmAppRemoval(plan, selected: selected) else {
+            showToast("Selection changed. Review the app again.")
             return
         }
+        let app = plan.request.app
+        let title = "App Uninstaller · \(app.name)"
+        if plan.request.preview {
+            recordDryRunReceipt(paths: plan.request.paths, title: title, scope: "/Applications", knownBytes: app.totalBytes)
+            return
+        }
+        isRemovingApp = true
+        completedAppsGeneration = nil
         Task { [weak self] in
-            let rec = await LiveSystemEngine.shared.movePathsToTrash(selectedPaths, title: title, scope: "/Applications")
-            async let histTask = LiveSystemEngine.shared.loadHistory()
-            async let volTask = LiveSystemEngine.shared.readVolumeStats()
-            let (hist, vol) = await (histTask, volTask)
+            let rec = await LiveSystemEngine.shared.movePathsToTrash(
+                plan.request.paths, title: title, scope: "/Applications", expected: plan.identities,
+                measuredBytes: Dictionary(uniqueKeysWithValues: app.footprints.map { ($0.path, $0.bytes) })
+            )
             guard let self else { return }
-            self.installedApps.removeAll { $0.id == app.id }
-            self.history = Self.deduplicateHistory(hist)
-            self.volume = vol
-            self.showToast("Uninstalled \(app.name) (\(self.formatBytes(rec.reclaimedBytes)))")
+            self.isRemovingApp = false
+            if let rec {
+                self.refreshHistory()
+                self.showToast("Moved \(rec.itemCount) of \(plan.request.paths.count) items for \(app.name) to Trash")
+            } else {
+                self.showToast("App files changed. Review the refreshed index.")
+            }
             self.scanApps()
+            self.volume = await LiveSystemEngine.shared.readVolumeStats()
         }
     }
 
     func scanStartup() {
-        startupTask?.cancel()
-        refreshPolicy.markRefreshed(screenId: "system_startup")
+        guard !isScanningStartup else { return }
+        performance.start(.startup)
         isScanningStartup = true
         startupTask = Task { [weak self] in
-            let rawItems = await LiveSystemEngine.shared.scanStartupItems()
-            let enriched = await Task.detached(priority: .utility) {
-                Self.enrichStartupItems(rawItems)
-            }.value
+            let items = await LiveSystemEngine.shared.scanStartupItems()
             guard let self, !Task.isCancelled else { return }
-            self.launchAgents = enriched
+            self.launchAgents = items
+            async let running = LiveSystemEngine.systemProbe("/bin/launchctl", ["list"])
+            async let disabled = LiveSystemEngine.systemProbe("/bin/launchctl", ["print-disabled", "gui/\(getuid())"])
+            let (state, overrides) = await (running, disabled)
+            guard !Task.isCancelled else { return }
+            self.launchAgents = Self.enrichStartupItems(items, running: state.text, disabled: overrides.text)
+            if let issue = state.issue ?? overrides.issue {
+                self.showToast("Startup status · " + issue)
+            }
+            self.refreshPolicy.markRefreshed(screenId: "system_startup")
             self.isScanningStartup = false
+            self.performance.complete(.startup, selected: self.selectedPage)
             self.persistBootTimelineCache()
         }
     }
@@ -2338,20 +2739,25 @@ final class FerroAppModel {
     }
 
     func runHealthCheck() {
-        healthTask?.cancel()
-        refreshPolicy.markRefreshed(screenId: "system_health")
+        guard !isCheckingHealth else { return }
+        performance.start(.health)
         isCheckingHealth = true
+        let access = refreshFullDiskAccessStatus()
         healthTask = Task { [weak self] in
-            async let diagTask = LiveSystemEngine.shared.runHealthDiagnostics()
-            async let snapsTask = LiveSystemEngine.shared.listLocalSnapshots()
-            async let ssdTask = LiveSystemEngine.shared.readSsdSmartSummary()
-            let ((score, tiles), snaps, ssd) = await (diagTask, snapsTask, ssdTask)
+            let result = await LiveSystemEngine.shared.runHealthDiagnostics(fullDiskAccess: access.value) { [weak self] tiles in
+                await MainActor.run { [weak self] in
+                    guard !Task.isCancelled else { return }
+                    self?.healthTiles = tiles
+                }
+            }
             guard let self, !Task.isCancelled else { return }
-            self.healthScore = score
-            self.healthTiles = tiles
-            self.localSnapshots = snaps
-            self.ssdSmartSummary = ssd
+            self.healthScore = result.score
+            self.healthTiles = result.tiles
+            self.localSnapshots = result.snapshots
+            self.ssdSmartSummary = result.ssdSummary
             self.isCheckingHealth = false
+            self.performance.complete(.health, selected: self.selectedPage)
+            self.refreshPolicy.markRefreshed(screenId: "system_health")
             self.persistHealthMatrixCache()
         }
     }
@@ -2366,16 +2772,9 @@ final class FerroAppModel {
     }
 
     func inspectLocalSnapshots() {
-        Task { [weak self] in
-            let snapshots = await LiveSystemEngine.shared.listLocalSnapshots()
-            guard let self else { return }
-            self.localSnapshots = snapshots
-            if snapshots.isEmpty {
-                self.showToast("No local Time Machine APFS snapshots on /")
-            } else if let latest = snapshots.last {
-                let shortName = latest.replacingOccurrences(of: "com.apple.TimeMachine.", with: "")
-                self.showToast("\(snapshots.count) local APFS snapshot\(snapshots.count == 1 ? "" : "s") · latest \(shortName)")
-            }
+        if let latest = localSnapshots.last {
+            let shortName = latest.replacingOccurrences(of: "com.apple.TimeMachine.", with: "")
+            showToast("\(localSnapshots.count) local APFS snapshot\(localSnapshots.count == 1 ? "" : "s") · latest \(shortName)")
         }
     }
 
@@ -2395,13 +2794,16 @@ final class FerroAppModel {
     }
 
     func refreshHistory() {
-        historyTask?.cancel()
+        guard !isRefreshingHistory else { return }
+        performance.start(.history)
         isRefreshingHistory = true
         historyTask = Task { [weak self] in
             let records = await LiveSystemEngine.shared.loadHistory()
             guard let self, !Task.isCancelled else { return }
             self.history = Self.deduplicateHistory(records)
+            self.refreshPolicy.markRefreshed(screenId: "activity_history")
             self.isRefreshingHistory = false
+            self.performance.complete(.history, selected: self.selectedPage)
         }
     }
 
@@ -2699,7 +3101,8 @@ final class FerroAppModel {
         let systemPrompt = dossier.renderDetectivePrompt(
             allowProposals: allowProposals,
             candidateSummary: candidateSummary,
-            voiceDirectives: activeVoiceDirectives
+            voiceDirectives: activeVoiceDirectives,
+            availability: dossierAvailability
         )
 
         aiPromptTask = Task(priority: .userInitiated) { [weak self] in
@@ -3117,61 +3520,70 @@ final class FerroAppModel {
         persistAiStudioCache()
     }
 
-    func scanDevFootprints(extraRoots: [String] = []) {
-        devFootprintTask?.cancel()
+    func scanDevFootprints(extraRoots: [String] = [], opportunistic: Bool = false) {
+        if isScanningDevFootprints {
+            guard isOpportunisticScan && !opportunistic else { return }
+            cancelOpportunisticDevScan()
+        }
         devFootprintGeneration &+= 1
         let gen = devFootprintGeneration
-        refreshPolicy.markRefreshed(screenId: "ai_core")
+        previousFootprintReport = devFootprintReport
+        isOpportunisticScan = opportunistic
         isScanningDevFootprints = true
-
-        let options = DevFootprintScanOptions(
-            homeDirectory: NSHomeDirectory(),
-            extraRoots: extraRoots,
-            minBytes: 50_000_000,
-            maxDepth: 5,
-            gitTimeoutSeconds: 2.0,
-            includeWellKnownLocations: true
-        )
-
-        let onProgress: @Sendable (DevFootprintReport) -> Void = { [weak self] partial in
+        performance.start(.ai)
+        let options = DevFootprintScanOptions(extraRoots: extraRoots)
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
+        let progress: @Sendable (DevFootprintReport) -> Void = { [weak self] report in
             Task { @MainActor [weak self] in
-                guard let self, self.devFootprintGeneration == gen else { return }
-                self.devFootprintReport = partial
+                guard let self, self.devFootprintGeneration == gen, self.isScanningDevFootprints else { return }
+                self.devFootprintReport = report
             }
         }
-        // Run blocking concurrentPerform scan on GCD utility pool so Swift cooperative threads never starve.
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let report = DevFootprintDetective.scan(options: options, onProgress: onProgress)
-            Task { @MainActor [weak self] in
-                guard let self, self.devFootprintGeneration == gen else { return }
-                self.devFootprintReport = report
-                self.isScanningDevFootprints = false
-                self.persistAiStudioCache()
-                let observations = report.findings.prefix(30).map { (path: $0.path, label: $0.label, bytes: $0.allocatedBytes) }
-                self.recordMemoryObservations(Array(observations), discoveredRoots: report.rootsScanned)
+        devFootprintTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let report = await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    DispatchQueue.global(qos: .utility).async {
+                        let report = DevFootprintDetective.scan(
+                            options: options, isCancelled: { cancelled.withLock { $0 } }, onProgress: progress
+                        )
+                        continuation.resume(returning: report)
+                    }
+                }
+            } onCancel: {
+                cancelled.withLock { $0 = true }
             }
+            guard let self, !Task.isCancelled, self.devFootprintGeneration == gen else { return }
+            self.devFootprintReport = report
+            self.completedDevFootprintGeneration = gen
+            self.devFootprintTask = nil
+            self.isScanningDevFootprints = false
+            self.performance.complete(.ai, selected: self.selectedPage)
+            self.isOpportunisticScan = false
+            self.previousFootprintReport = nil
+            self.refreshPolicy.markRefreshed(screenId: "ai_core")
+            self.persistAiStudioCache()
+            let observations = report.findings.prefix(30).map { (path: $0.path, label: $0.label, bytes: $0.allocatedBytes) }
+            self.recordMemoryObservations(Array(observations), discoveredRoots: report.rootsScanned)
         }
     }
 
+    func cancelOpportunisticDevScan() {
+        guard isOpportunisticScan else { return }
+        performance.end(.ai, .cancelled)
+        devFootprintGeneration &+= 1
+        devFootprintTask?.cancel()
+        devFootprintTask = nil
+        isOpportunisticScan = false
+        isScanningDevFootprints = false
+        devFootprintReport = previousFootprintReport
+        previousFootprintReport = nil
+    }
+
     func hydrateDetectiveContextIfNeeded() {
-        if processes.isEmpty {
-            refreshTelemetryOnce()
-        }
-        if strata.isEmpty && !isScanningStrata {
-            runStrataScan()
-        }
-        if healthTiles.isEmpty && !isCheckingHealth {
-            runHealthCheck()
-        }
-        if installedApps.isEmpty && !isScanningApps {
-            scanApps()
-        }
-        if launchAgents.isEmpty && !isScanningStartup {
-            scanStartup()
-        }
-        if !isScanningDevFootprints && (devFootprintReport == nil || refreshPolicy.shouldAutoRefresh(screenId: "ai_core", cooldownSeconds: 45)) {
-            scanDevFootprints()
-        }
+        guard activeScreen == "ai_core", !isScanningDevFootprints,
+              refreshPolicy.shouldAutoRefresh(screenId: "ai_core", cooldownSeconds: 45) else { return }
+        scanDevFootprints(opportunistic: true)
     }
 
     // MARK: - On-Device Machine Memory
@@ -3259,6 +3671,18 @@ final class FerroAppModel {
         }
     }
 
+    var dossierAvailability: Set<DossierSection> {
+        var sections: Set<DossierSection> = []
+        if volume.isKnown { sections.insert(.volume) }
+        if !telemetryPaused, !processes.isEmpty, Date().timeIntervalSince(lastTelemetryTick) < 5 {
+            sections.insert(.telemetry)
+        }
+        if !installedApps.isEmpty, !isScanningApps, !appsScanWasStopped { sections.insert(.apps) }
+        if !launchAgents.isEmpty, !isScanningStartup { sections.insert(.startup) }
+        if !healthTiles.isEmpty, !isCheckingHealth { sections.insert(.health) }
+        return sections
+    }
+
     func buildSystemDossier(learnedContextSummary overrideSummary: String? = nil) -> FerroSystemDossier {
         let volInfo = DossierVolumeInfo(
             name: volume.name,
@@ -3279,11 +3703,7 @@ final class FerroAppModel {
         let topLarge = largeFiles.prefix(8).map {
             DossierLargeFile(name: $0.name, path: $0.path, bytes: $0.bytes)
         }
-        let dupSummary = DossierDuplicateSummary(
-            clusterCount: duplicateClusters.count,
-            wastedBytes: totalDuplicateWastedBytes,
-            topClusterName: duplicateClusters.first?.name
-        )
+        let dupSummary = currentDuplicateSummary
         let topProcs = processes.prefix(6).map {
             DossierProcessInfo(pid: $0.id, name: $0.name, cpuPercent: $0.cpu, memMB: $0.memMB)
         }
@@ -3309,11 +3729,13 @@ final class FerroAppModel {
             enabledCount: enabledStartup,
             notableLabels: startupLabels
         )
+        let healthReady = dossierAvailability.contains(.health)
         let healthInfo = DossierHealthInfo(
-            score: healthTiles.isEmpty ? nil : healthScore,
-            localSnapshotCount: localSnapshots.count,
-            ssdSmartSummary: ssdSmartSummary
+            score: healthReady ? healthScore : nil,
+            localSnapshotCount: healthReady ? localSnapshots.count : 0,
+            ssdSmartSummary: healthReady ? ssdSmartSummary : ""
         )
+        let canOfferDevCleanup = hasCurrentDevFootprints
         let devItems = (devFootprintReport?.findings ?? []).map { finding in
             DossierDevFinding(
                 label: finding.label,
@@ -3322,7 +3744,7 @@ final class FerroAppModel {
                 safety: finding.safety.riskLabel,
                 allocatedBytes: finding.allocatedBytes,
                 staleDays: finding.staleDays,
-                canProposeCleanup: finding.canProposeCleanup,
+                canProposeCleanup: canOfferDevCleanup && finding.canProposeCleanup,
                 reason: finding.reason
             )
         }
@@ -3345,16 +3767,23 @@ final class FerroAppModel {
         )
     }
 
-    private func buildProposalCandidateSummary() -> String {
+    private var hasCurrentDevFootprints: Bool {
+        !isScanningDevFootprints && completedDevFootprintGeneration == devFootprintGeneration
+            && !refreshPolicy.shouldAutoRefresh(screenId: "ai_core", cooldownSeconds: 45)
+    }
+
+    func buildProposalCandidateSummary() -> String {
         var lines: [String] = []
-        for s in strata {
+        let readyStrata: [StrataScanResult]
+        if case .ready = cleanupState { readyStrata = strata } else { readyStrata = [] }
+        for s in readyStrata {
             if let targets = strataTargets[s.id] {
                 for t in targets.prefix(4) where !SafetyGuard.isProtectedPath(t.path) && !isMemorySuppressed(t.path) && t.bytes > 0 {
                     lines.append("- \(t.label) | \(t.path) | \(t.bytes) bytes | \(t.riskLabel ?? "Recoverable")")
                 }
             }
         }
-        if let devFindings = devFootprintReport?.findings {
+        if hasCurrentDevFootprints, let devFindings = devFootprintReport?.findings {
             for f in devFindings where f.canProposeCleanup && !SafetyGuard.isProtectedPath(f.path) && !isMemorySuppressed(f.path) {
                 lines.append("- \(f.label) | \(f.path) | \(f.allocatedBytes) bytes | \(f.safety.riskLabel)")
             }
@@ -3362,11 +3791,11 @@ final class FerroAppModel {
         return lines.isEmpty ? "(No scanned target paths yet)" : lines.prefix(16).joined(separator: "\n")
     }
 
-    private func synthesizeLocalProposals(for query: String) -> [AcpCleanupProposal] {
+    func synthesizeLocalProposals(for query: String) -> [AcpCleanupProposal] {
         guard aiMutationsOn else { return [] }
         let lower = query.lowercased()
         if lower.contains("worktree") || lower.contains("dev") || lower.contains("build") || lower.contains("docker") || lower.contains("model") || lower.contains("xcode") || lower.contains("filling") || lower.contains("full") {
-            if let findings = devFootprintReport?.findings {
+            if hasCurrentDevFootprints, let findings = devFootprintReport?.findings {
                 let safeDev = findings.filter { $0.canProposeCleanup && !SafetyGuard.isProtectedPath($0.path) && !isMemorySuppressed($0.path) }.prefix(3)
                 if !safeDev.isEmpty {
                     return safeDev.map { finding in
@@ -3391,7 +3820,7 @@ final class FerroAppModel {
         } else {
             stratumId = "dev_caches"
         }
-        guard let targets = strataTargets[stratumId] else { return [] }
+        guard case .ready = cleanupState, let targets = strataTargets[stratumId] else { return [] }
         let candidates = targets.filter { $0.bytes > 0 && !SafetyGuard.isProtectedPath($0.path) && !isMemorySuppressed($0.path) }.prefix(3)
         return candidates.map { item in
             AcpCleanupProposal(
@@ -3406,20 +3835,14 @@ final class FerroAppModel {
         }
     }
 
-    private func buildAiContextSummary() -> String {
-        let summaryRows = selectedStrataSummary
-        let strataLines = summaryRows.map { "\($0.title): \(formatBytes($0.selectedBytes))" }.joined(separator: "; ")
-        let totalSelected = formatBytes(totalSelectedReclaimBytes)
-        let topProcs = processes.prefix(3).map { String(format: "%@ (%.1f%% CPU, %@)", $0.name, $0.cpu, formatMB($0.memMB)) }.joined(separator: ", ")
-        let unusedCount = installedApps.filter(\.isUnused90Days).count
-        let healthLine = healthTiles.isEmpty ? "pending" : "\(healthScore)/100"
-        let ssdLine = ssdSmartSummary.isEmpty ? "" : "; Storage: \(ssdSmartSummary)"
-        return "Volume \(volume.name): \(formatBytes(volume.freeBytes)) free of \(formatBytes(volume.totalBytes)) (\(volume.percentLabel) used). Selected reclaimable strata (\(totalSelected) total): \(strataLines.isEmpty ? "scanning" : strataLines). Telemetry: CPU \(String(format: "%.1f%%", cpuPercent)), RAM \(String(format: "%.1f", memUsedGB))/\(String(format: "%.0f", memTotalGB)) GB, Swap \(formatMB(swapUsedMB)), Disk I/O \(String(format: "%.1f MB/s", diskIoMBs)). Top processes: \(topProcs.isEmpty ? "idle" : topProcs). Apps: \(installedApps.count) indexed (\(unusedCount) unused 90d+). Health: \(healthLine), \(localSnapshots.count) local APFS snapshots\(ssdLine)."
-    }
-
-    private func buildLocalTelemetryReply(for q: String) -> AiChatMessage {
+    func buildLocalTelemetryReply(for q: String) -> AiChatMessage {
+        let available = dossierAvailability
         let lower = q.lowercased()
         if lower.contains("download") || lower.contains("installer") || lower.contains("trash") {
+            guard case .ready = cleanupState else {
+                return AiChatMessage(isUser: false, text: "Open Deep Cleanup to check for stale installers and Trash items.",
+                                     actionTitle: "Review Cleanup Targets", actionTargetScreen: "storage_cleanup")
+            }
             let trashTargets = strataTargets["trash"] ?? []
             let total = trashTargets.reduce(0 as Int64) { $0 + $1.bytes }
             let detail = trashTargets.isEmpty
@@ -3432,24 +3855,28 @@ final class FerroAppModel {
                 actionTargetScreen: "storage_cleanup"
             )
         } else if lower.contains("worktree") || lower.contains("build") || lower.contains("artifact") || lower.contains("docker") || lower.contains("model") || lower.contains("xcode") || lower.contains("filling") {
-            let dossier = buildSystemDossier()
-            let unaccounted = formatBytes(dossier.unaccountedBytes)
+            let volumeNote = available.contains(.volume) ? "\(volume.name) has \(formatBytes(volume.usedBytes)) used. " : ""
             if let report = devFootprintReport, !report.findings.isEmpty {
                 let topList = report.findings.prefix(3).map { "\($0.label) (\(formatBytes($0.allocatedBytes)), \($0.safety.riskLabel))" }.joined(separator: "; ")
                 return AiChatMessage(
                     isUser: false,
-                    text: "\(volume.name) has \(formatBytes(volume.usedBytes)) used (\(unaccounted) outside selected caches). Detective found \(report.findings.count) dev footprints (\(formatBytes(report.reclaimableBytes)) reclaimable, \(report.protectedCount) protected): \(topList).",
+                    text: "\(volumeNote)Detective found \(report.findings.count) dev footprints (\(formatBytes(report.reclaimableBytes)) reclaimable, \(report.protectedCount) protected): \(topList).",
                     actionTitle: "Open Storage Forge",
                     actionTargetScreen: "storage_cleanup"
                 )
             }
             return AiChatMessage(
                 isUser: false,
-                text: "\(volume.name) has \(formatBytes(volume.usedBytes)) used (\(unaccounted) outside selected caches). Dev Footprint Detective is scanning worktrees, build outputs, VMs, and ML models.",
+                text: volumeNote + (isScanningDevFootprints ? "Developer files are still being measured." : "No large developer files are listed."),
                 actionTitle: "Open Disk Sunburst",
                 actionTargetScreen: "storage_sunburst"
             )
         } else if lower.contains("cache") || lower.contains("free") || lower.contains("clean") || lower.contains("full") {
+            guard available.contains(.volume), case .ready = cleanupState else {
+                let status = available.contains(.volume) ? "\(formatBytes(volume.freeBytes)) free on \(volume.name). " : ""
+                return AiChatMessage(isUser: false, text: status + "Open Deep Cleanup to check reclaimable space.",
+                                     actionTitle: "Open Deep Cleanup", actionTargetScreen: "storage_cleanup")
+            }
             let totalReclaim = totalSelectedReclaimBytes
             let fmt = formatBytes(totalReclaim)
             let top = selectedStrataSummary.max { $0.selectedBytes < $1.selectedBytes }
@@ -3465,10 +3892,15 @@ final class FerroAppModel {
                 actionTargetScreen: "storage_cleanup"
             )
         } else if lower.contains("process") || lower.contains("cpu") || lower.contains("busy") || lower.contains("ram") || lower.contains("mem") || lower.contains("swap") {
-            let topP = processes.first
+            guard available.contains(.telemetry), let topP = processes.first else {
+                return AiChatMessage(
+                    isUser: false, text: "Open Processes for a current CPU and memory reading.",
+                    actionTitle: "Inspect Processes", actionTargetScreen: "system_processes"
+                )
+            }
             return AiChatMessage(
                 isUser: false,
-                text: String(format: "Live CPU load is %.1f%%, memory is %.1f / %.0f GB (swap %@). Top active process right now is %@ (PID %d, %.1f%% CPU, %@).", cpuPercent, memUsedGB, memTotalGB, formatMB(swapUsedMB), topP?.name ?? "kernel_task", topP?.id ?? 0, topP?.cpu ?? 0, formatMB(topP?.memMB ?? 0)),
+                text: String(format: "Live CPU load is %.1f%%, memory is %.1f / %.0f GB (swap %@). Top active process right now is %@ (PID %d, %.1f%% CPU, %@).", cpuPercent, memUsedGB, memTotalGB, formatMB(swapUsedMB), topP.name, topP.id, topP.cpu, formatMB(topP.memMB)),
                 actionTitle: "Inspect Processes",
                 actionTargetScreen: "system_processes"
             )
@@ -3480,9 +3912,14 @@ final class FerroAppModel {
                 actionTargetScreen: "files_duplicates"
             )
         } else if lower.contains("app") || lower.contains("unused") || lower.contains("docker") {
+            guard available.contains(.apps), let biggest = installedApps.first else {
+                return AiChatMessage(
+                    isUser: false, text: isScanningApps ? "App Vault is measuring installed apps." : "Open App Vault to check installed apps and their sizes.",
+                    actionTitle: "Open App Vault", actionTargetScreen: "system_apps"
+                )
+            }
             let unusedCount = installedApps.filter(\.isUnused90Days).count
-            let biggest = installedApps.first
-            let biggestText = biggest.map { "\($0.name) (\(formatBytes($0.totalBytes)))" } ?? "scanning…"
+            let biggestText = "\(biggest.name) (\(formatBytes(biggest.totalBytes)))"
             return AiChatMessage(
                 isUser: false,
                 text: "App Vault indexed \(installedApps.count) apps (\(unusedCount) unused 90d+). Largest real allocated footprint is \(biggestText).",
@@ -3490,7 +3927,13 @@ final class FerroAppModel {
                 actionTargetScreen: "system_apps"
             )
         } else if lower.contains("health") || lower.contains("ssd") || lower.contains("snapshot") || lower.contains("smart") {
-            let healthSummary = healthTiles.isEmpty ? "health check pending" : "health score \(healthScore)/100"
+            guard available.contains(.health) else {
+                return AiChatMessage(
+                    isUser: false, text: isCheckingHealth ? "Health checks are still running." : "Open Health to check the SSD and local snapshots.",
+                    actionTitle: "Open Health Matrix", actionTargetScreen: "system_health"
+                )
+            }
+            let healthSummary = "health score \(healthScore)/100"
             let ssdNote = ssdSmartSummary.isEmpty ? "" : " Storage: \(ssdSmartSummary)."
             return AiChatMessage(
                 isUser: false,
@@ -3499,10 +3942,14 @@ final class FerroAppModel {
                 actionTargetScreen: "system_health"
             )
         } else {
-            let healthSummary = healthTiles.isEmpty ? "health check pending" : "health score \(healthScore)/100"
+            var summary: [String] = []
+            if available.contains(.volume) { summary.append("\(formatBytes(volume.freeBytes)) free on \(volume.name).") }
+            if available.contains(.apps) { summary.append("\(installedApps.count) apps indexed.") }
+            if available.contains(.health) { summary.append("Health score \(healthScore)/100.") }
+            summary.append("Ask about caches, downloads, large files, duplicates, apps, or busy processes.")
             return AiChatMessage(
                 isUser: false,
-                text: "Live status on \(volume.name): \(formatBytes(volume.freeBytes)) free, \(installedApps.count) apps indexed, \(healthSummary). Ask about caches, downloads, large files, duplicates, apps, or busy processes.",
+                text: summary.joined(separator: " "),
                 actionTitle: "Open Disk Sunburst",
                 actionTargetScreen: "storage_sunburst"
             )
@@ -3554,34 +4001,22 @@ final class FerroAppModel {
         }
     }
 
-    private func refreshTelemetryOnce() {
-        guard !telemetryPaused else { return }
-        Task { [weak self] in
-            async let fastTask = LiveSystemEngine.shared.sampleFastKernelTelemetry()
-            async let procsTask = LiveSystemEngine.shared.sampleProcessList()
-            let (fast, procs) = await (fastTask, procsTask)
-            guard let self, !self.telemetryPaused else { return }
-            self.applyFastTelemetry(fast)
-            self.applyProcessSample(procs)
-        }
-    }
-
     private func startTelemetryLoop() {
         telemetryLoopTask?.cancel()
         processLoopTask?.cancel()
 
-        // Fast zero-fork Mach kernel stream ONLY when Processes is visible (1.5 s idle elsewhere)
+        guard activeScreen == "system_processes" else { return }
         telemetryLoopTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { break }
-                let onProcesses = (self.activeScreen == "system_processes")
-                if !self.telemetryPaused && onProcesses {
+                guard self.activeScreen == "system_processes" else { return }
+                if !self.telemetryPaused {
                     let fast = await LiveSystemEngine.shared.sampleFastKernelTelemetry()
                     if !Task.isCancelled && !self.telemetryPaused && self.activeScreen == "system_processes" {
                         self.applyFastTelemetry(fast)
                     }
                 }
-                let intervalMs: UInt64 = onProcesses ? UInt64(max(100, self.updateIntervalMs)) : 1500
+                let intervalMs: UInt64 = UInt64(max(100, self.updateIntervalMs))
                 try? await Task.sleep(for: .milliseconds(intervalMs))
             }
         }
@@ -3590,14 +4025,14 @@ final class FerroAppModel {
         processLoopTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { break }
-                let onProcesses = (self.activeScreen == "system_processes")
-                if !self.telemetryPaused && onProcesses {
+                guard self.activeScreen == "system_processes" else { return }
+                if !self.telemetryPaused {
                     let procs = await LiveSystemEngine.shared.sampleProcessList()
                     if !Task.isCancelled && !self.telemetryPaused && self.activeScreen == "system_processes" {
                         self.applyProcessSample(procs)
                     }
                 }
-                let procMs: UInt64 = onProcesses ? UInt64(max(1000, self.updateIntervalMs * 4)) : 2000
+                let procMs: UInt64 = UInt64(max(1000, self.updateIntervalMs * 4))
                 try? await Task.sleep(for: .milliseconds(procMs))
             }
         }
@@ -3645,15 +4080,11 @@ final class FerroAppModel {
     private func consumeIrLine(_ line: String) {
         guard let data = line.data(using: .utf8),
               let env = try? JSONDecoder().decode(FerroRenderEnvelopeDTO.self, from: data) else { return }
-        let screenChanged = env.screen != activeScreen
-        activeScreen = env.screen
-        activePillar = env.pillar
+        // Navigation is committed locally. Delayed core acknowledgements may describe an older tab.
+        guard env.screen == activeScreen else { return }
         themeId = env.theme
         auditPassed = env.auditOk
         theme = UiThemeStyle(from: env.ir.theme)
-        if screenChanged {
-            lazyLoadForScreen(env.screen)
-        }
     }
 
     private func resolveCoreBinaryPath() -> String {
@@ -3953,7 +4384,7 @@ final class FerroAppModel {
         }
     }
 
-    private static func sortInstalledApps(_ apps: [InstalledAppRecord]) -> [InstalledAppRecord] {
+    nonisolated static func sortInstalledApps(_ apps: [InstalledAppRecord]) -> [InstalledAppRecord] {
         apps.sorted { lhs, rhs in
             if lhs.totalBytes != rhs.totalBytes { return lhs.totalBytes > rhs.totalBytes }
             return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
@@ -3975,7 +4406,9 @@ final class FerroAppModel {
                 path: row.path
             )
         }
-        guard !previous.isEmpty else { return quantized }
+        guard !previous.isEmpty else {
+            return quantized.sorted { $0.cpu == $1.cpu ? $0.id < $1.id : $0.cpu > $1.cpu }
+        }
 
         var prevRank: [Int: Int] = [:]
         prevRank.reserveCapacity(previous.count)
@@ -4112,12 +4545,12 @@ final class FerroAppModel {
     }
 
     nonisolated static func effectiveExcludedPaths(_ entries: [String], forRoot rootPath: String) -> [String] {
-        let stdRoot = URL(fileURLWithPath: rootPath).standardizedFileURL.path
+        let stdRoot = URL(fileURLWithPath: rootPath, isDirectory: true).standardizedFileURL.path
         return entries.filter { raw in
             let entry = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !entry.isEmpty else { return false }
             if entry.hasPrefix("/") || entry.hasPrefix("~") {
-                let expanded = URL(fileURLWithPath: (entry as NSString).expandingTildeInPath).standardizedFileURL.path
+                let expanded = URL(fileURLWithPath: (entry as NSString).expandingTildeInPath, isDirectory: false).standardizedFileURL.path
                 if expanded == stdRoot { return false }
                 if expanded != "/" && stdRoot.hasPrefix(expanded + "/") { return false }
             }
@@ -4125,108 +4558,32 @@ final class FerroAppModel {
         }
     }
 
-    nonisolated static func isPathExcluded(_ path: String, excludedEntries: [String]) -> Bool {
-        guard !excludedEntries.isEmpty else { return false }
-        let stdPath = URL(fileURLWithPath: path).standardizedFileURL.path
-        let components = stdPath.split(separator: "/")
-
-        for raw in excludedEntries {
-            let entry = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !entry.isEmpty else { continue }
-            if entry.hasPrefix("/") || entry.hasPrefix("~") {
-                let expanded = URL(fileURLWithPath: (entry as NSString).expandingTildeInPath).standardizedFileURL.path
-                if stdPath == expanded || (expanded != "/" && stdPath.hasPrefix(expanded + "/")) {
-                    return true
-                }
-            } else if entry.contains("/") {
-                let normalized = entry.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                if !normalized.isEmpty && (stdPath.hasSuffix("/" + normalized) || stdPath.contains("/" + normalized + "/")) {
-                    return true
-                }
-            } else if components.contains(where: { $0 == Substring(entry) }) {
-                return true
-            }
-        }
-        return false
-    }
-
-    nonisolated private static func enrichStartupItems(_ items: [StartupAgentCard]) -> [StartupAgentCard] {
-        let runningByLabel = readLaunchctlRunningMap()
-        let disabledOverrides = readLaunchctlDisabledMap()
-
+    nonisolated static func enrichStartupItems(
+        _ items: [StartupAgentCard], running: String, disabled: String
+    ) -> [StartupAgentCard] {
+        let runningByLabel = readLaunchctlRunningMap(running)
+        let disabledOverrides = readLaunchctlDisabledMap(disabled)
         return items.map { item in
-            var programPath = ""
-            var runAtLoad = false
-            var keepAlive = false
-            var plistDisabled: Bool? = nil
-
-            if let data = try? Data(contentsOf: URL(fileURLWithPath: item.id)),
-               let rawPlist = try? PropertyListSerialization.propertyList(from: data, format: nil),
-               let dict = rawPlist as? [String: Any] {
-                if let prog = dict["Program"] as? String, !prog.isEmpty {
-                    programPath = prog
-                } else if let args = dict["ProgramArguments"] as? [String], let first = args.first, !first.isEmpty {
-                    programPath = first
-                }
-                if let ral = dict["RunAtLoad"] as? Bool {
-                    runAtLoad = ral
-                }
-                if let ka = dict["KeepAlive"] as? Bool {
-                    keepAlive = ka
-                } else if let kaDict = dict["KeepAlive"] as? [String: Any], !kaDict.isEmpty {
-                    keepAlive = true
-                }
-                if let dis = dict["Disabled"] as? Bool {
-                    plistDisabled = dis
-                }
-            }
-
-            let launchdDisabled = disabledOverrides[item.name]
-            let isDisabled = launchdDisabled ?? plistDisabled ?? !item.enabled
-            let finalEnabled = !isDisabled
-
+            let enabled = disabledOverrides[item.name].map { !$0 } ?? item.enabled
             let runtimeEntry = runningByLabel[item.name]
-            let isLoaded = runtimeEntry != nil
             let pid = runtimeEntry ?? nil
-            let isRunning = (pid != nil)
-
-            var detailParts: [String] = []
-            if !programPath.isEmpty {
-                detailParts.append(URL(fileURLWithPath: programPath).lastPathComponent)
-            }
-            if runAtLoad {
-                detailParts.append("At Login")
-            } else if keepAlive {
-                detailParts.append("Keep Alive")
-            } else {
-                detailParts.append("On Demand")
-            }
+            var detail = item.detail
             if let pid {
-                detailParts.append("Running (PID \(pid))")
-            } else if !finalEnabled {
-                detailParts.append("Disabled")
-            } else if isLoaded {
-                detailParts.append("Loaded")
+                detail += " · Running (PID \(pid))"
+            } else if !enabled {
+                detail += " · Disabled"
+            } else if runtimeEntry != nil {
+                detail += " · Loaded"
             }
-
-            let summary = detailParts.isEmpty ? item.detail : detailParts.joined(separator: " · ")
             return StartupAgentCard(
-                id: item.id,
-                name: item.name,
-                detail: summary,
-                stage: item.stage,
-                enabled: finalEnabled,
-                isProtected: item.isProtected,
-                program: programPath,
-                runAtLoad: runAtLoad,
-                isRunning: isRunning,
-                pid: pid
+                id: item.id, name: item.name, detail: detail, stage: item.stage, enabled: enabled,
+                isProtected: item.isProtected, program: item.program, runAtLoad: item.runAtLoad,
+                isRunning: pid != nil, pid: pid
             )
         }
     }
 
-    nonisolated private static func readLaunchctlRunningMap() -> [String: Int?] {
-        let out = runReadOnlyCommand("/bin/launchctl", ["list"])
+    nonisolated private static func readLaunchctlRunningMap(_ out: String) -> [String: Int?] {
         var map: [String: Int?] = [:]
         for line in out.split(whereSeparator: \.isNewline).dropFirst() {
             let cols = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
@@ -4240,9 +4597,7 @@ final class FerroAppModel {
         return map
     }
 
-    nonisolated private static func readLaunchctlDisabledMap() -> [String: Bool] {
-        let uid = getuid()
-        let out = runReadOnlyCommand("/bin/launchctl", ["print-disabled", "gui/\(uid)"])
+    nonisolated private static func readLaunchctlDisabledMap(_ out: String) -> [String: Bool] {
         var map: [String: Bool] = [:]
         for line in out.split(whereSeparator: \.isNewline) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -4257,231 +4612,6 @@ final class FerroAppModel {
             }
         }
         return map
-    }
-
-    nonisolated private static func runReadOnlyCommand(_ exe: String, _ args: [String]) -> String {
-        let proc = Process()
-        let out = Pipe()
-        proc.executableURL = URL(fileURLWithPath: exe)
-        proc.arguments = args
-        proc.standardOutput = out
-        proc.standardError = FileHandle.nullDevice
-        guard (try? proc.run()) != nil else { return "" }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        proc.waitUntilExit()
-        return String(data: data, encoding: .utf8) ?? ""
-    }
-
-    nonisolated private static func discoverCleanupTargets(
-        for strataList: [StrataScanResult],
-        previousEnabled: [String: Bool],
-        ruleCatalog: [CleanupRuleDescriptor],
-        maxConcurrency: Int,
-        onStratumReady: @escaping @Sendable (String, [CleanupTargetItem]) -> Void
-    ) async -> [String: [CleanupTargetItem]] {
-        let limit = max(1, min(maxConcurrency, 6))
-        var result: [String: [CleanupTargetItem]] = [:]
-
-        for stratum in strataList {
-            if Task.isCancelled { break }
-            let policy = stratumTargetPolicy(for: stratum.id)
-            let candidates = targetCandidates(for: stratum)
-            if candidates.isEmpty {
-                result[stratum.id] = []
-                onStratumReady(stratum.id, [])
-                continue
-            }
-
-            var items: [CleanupTargetItem] = []
-            await withTaskGroup(of: CleanupTargetItem?.self) { group in
-                var nextIndex = 0
-                let initial = min(limit, candidates.count)
-
-                while nextIndex < initial {
-                    let c = candidates[nextIndex]
-                    nextIndex += 1
-                    group.addTask(priority: .utility) {
-                        await measureCleanupTarget(candidate: c, previousEnabled: previousEnabled, ruleCatalog: ruleCatalog)
-                    }
-                }
-
-                for await measured in group {
-                    if let measured { items.append(measured) }
-                    if Task.isCancelled {
-                        group.cancelAll()
-                        break
-                    }
-                    if nextIndex < candidates.count {
-                        let c = candidates[nextIndex]
-                        nextIndex += 1
-                        group.addTask(priority: .utility) {
-                            await measureCleanupTarget(candidate: c, previousEnabled: previousEnabled, ruleCatalog: ruleCatalog)
-                        }
-                    }
-                }
-            }
-
-            if Task.isCancelled { break }
-            items.sort { lhs, rhs in
-                if lhs.bytes != rhs.bytes { return lhs.bytes > rhs.bytes }
-                return lhs.label.localizedCaseInsensitiveCompare(rhs.label) == .orderedAscending
-            }
-
-            // Apply per-stratum minimum threshold (falling back to all non-zero if threshold filters everything)
-            let filtered = items.filter { $0.bytes >= policy.minBytes }
-            let chosen = filtered.isEmpty ? items : filtered
-            let capped = Array(chosen.prefix(policy.maxItems))
-            result[stratum.id] = capped
-            onStratumReady(stratum.id, capped)
-        }
-
-        return result
-    }
-
-    private struct StratumTargetPolicy: Sendable {
-        let minBytes: Int64
-        let maxItems: Int
-    }
-
-    nonisolated private static func stratumTargetPolicy(for stratumId: String) -> StratumTargetPolicy {
-        switch stratumId {
-        case "dev_caches":
-            // Exact distinct developer cache roots (no artificial cap hiding known dev tools)
-            return StratumTargetPolicy(minBytes: 1, maxItems: 12)
-        case "sys_caches":
-            // Top substantial ~/Library/Caches/* consumers (>= 10 MB)
-            return StratumTargetPolicy(minBytes: 10_000_000, maxItems: 12)
-        case "logs":
-            // DiagnosticReports + top ~/Library/Logs/* consumers (>= 100 KB)
-            return StratumTargetPolicy(minBytes: 100_000, maxItems: 8)
-        case "trash":
-            // Stale ~/Downloads installers (>= 5 MB) + ~/.Trash
-            return StratumTargetPolicy(minBytes: 5_000_000, maxItems: 10)
-        default:
-            return StratumTargetPolicy(minBytes: 1, maxItems: 10)
-        }
-    }
-
-    private struct CleanupTargetCandidate: Sendable {
-        let label: String
-        let path: String
-        let defaultEnabled: Bool
-    }
-
-    nonisolated private static func targetCandidates(for stratum: StrataScanResult) -> [CleanupTargetCandidate] {
-        let fm = FileManager.default
-        let home = NSHomeDirectory()
-        var out: [CleanupTargetCandidate] = []
-        var seen = Set<String>()
-
-        func appendCandidate(label: String, path: String, defaultEnabled: Bool) {
-            let std = URL(fileURLWithPath: path).standardizedFileURL.path
-            guard seen.insert(std).inserted, fm.fileExists(atPath: std), !SafetyGuard.isProtectedPath(std) else { return }
-            out.append(CleanupTargetCandidate(label: label, path: std, defaultEnabled: defaultEnabled))
-        }
-
-        switch stratum.id {
-        case "dev_caches":
-            let knownLabels: [(String, String)] = [
-                ("\(home)/Library/Developer/Xcode/DerivedData", "Xcode DerivedData"),
-                ("\(home)/Library/Developer/Xcode/Archives", "Xcode Archives"),
-                ("\(home)/Library/Developer/CoreSimulator/Caches", "CoreSimulator Caches"),
-                ("\(home)/.cargo/registry/cache", "Cargo Registry Cache"),
-                ("\(home)/.npm/_cacache", "npm Cache"),
-                ("\(home)/.cache", "Tool & ML Caches (~/.cache)"),
-                ("\(home)/Library/Caches/Homebrew", "Homebrew Cache"),
-                ("\(home)/Library/pnpm/store", "pnpm Store"),
-            ]
-            for (path, label) in knownLabels {
-                appendCandidate(label: label, path: path, defaultEnabled: true)
-            }
-
-        case "sys_caches":
-            let cachesDir = "\(home)/Library/Caches"
-            if let children = try? fm.contentsOfDirectory(atPath: cachesDir) {
-                for child in children.sorted() where child != "Homebrew" && !child.hasPrefix(".") {
-                    let full = "\(cachesDir)/\(child)"
-                    appendCandidate(label: child, path: full, defaultEnabled: true)
-                }
-            }
-
-        case "logs":
-            let diagDir = "\(home)/Library/Logs/DiagnosticReports"
-            appendCandidate(label: "Diagnostic & Crash Reports", path: diagDir, defaultEnabled: true)
-            let logsDir = "\(home)/Library/Logs"
-            if let children = try? fm.contentsOfDirectory(atPath: logsDir) {
-                for child in children.sorted() where child != "DiagnosticReports" && !child.hasPrefix(".") {
-                    let full = "\(logsDir)/\(child)"
-                    appendCandidate(label: child, path: full, defaultEnabled: true)
-                }
-            }
-
-        case "trash":
-            let trashDir = "\(home)/.Trash"
-            if let trashEntries = try? fm.contentsOfDirectory(atPath: trashDir), !trashEntries.isEmpty {
-                appendCandidate(label: "Trash Bin (~/.Trash)", path: trashDir, defaultEnabled: false)
-            }
-            let downloadsDir = "\(home)/Downloads"
-            let installerExts: Set<String> = ["dmg", "pkg", "zip", "xip", "iso", "tgz", "gz", "bz2", "xz"]
-            if let children = try? fm.contentsOfDirectory(atPath: downloadsDir) {
-                for child in children.sorted() where !child.hasPrefix(".") {
-                    let ext = URL(fileURLWithPath: child).pathExtension.lowercased()
-                    guard installerExts.contains(ext) else { continue }
-                    let full = "\(downloadsDir)/\(child)"
-                    appendCandidate(label: "Downloads · \(child)", path: full, defaultEnabled: true)
-                }
-            }
-
-        default:
-            for path in stratum.paths {
-                let name = URL(fileURLWithPath: path).lastPathComponent
-                appendCandidate(label: name, path: path, defaultEnabled: true)
-            }
-        }
-
-        return out
-    }
-
-    nonisolated private static func matchCatalogRule(
-        forPath path: String,
-        catalog: [CleanupRuleDescriptor]
-    ) -> CleanupRuleDescriptor? {
-        guard !catalog.isEmpty else { return nil }
-        let stdTarget = URL(fileURLWithPath: path).standardizedFileURL.path
-        for rule in catalog {
-            for rulePath in rule.paths {
-                let stdRule = URL(fileURLWithPath: rulePath).standardizedFileURL.path
-                if stdTarget == stdRule
-                    || stdTarget.hasPrefix(stdRule + "/")
-                    || stdRule.hasPrefix(stdTarget + "/") {
-                    return rule
-                }
-            }
-        }
-        return nil
-    }
-
-    nonisolated private static func measureCleanupTarget(
-        candidate: CleanupTargetCandidate,
-        previousEnabled: [String: Bool],
-        ruleCatalog: [CleanupRuleDescriptor]
-    ) async -> CleanupTargetItem? {
-        if Task.isCancelled { return nil }
-        let (bytes, files) = await LiveSystemEngine.shared.measureDirectoryAllocated(atPath: candidate.path)
-        if Task.isCancelled || bytes <= 0 { return nil }
-        let enabled = previousEnabled[candidate.path] ?? candidate.defaultEnabled
-        let matched = matchCatalogRule(forPath: candidate.path, catalog: ruleCatalog)
-        return CleanupTargetItem(
-            id: candidate.path,
-            label: candidate.label,
-            path: candidate.path,
-            bytes: bytes,
-            fileCount: files,
-            enabled: enabled,
-            ruleId: matched?.id,
-            riskLabel: matched?.risk.displayLabel,
-            ruleDescription: matched?.description
-        )
     }
 
     static func pillarFor(_ screen: String) -> String {

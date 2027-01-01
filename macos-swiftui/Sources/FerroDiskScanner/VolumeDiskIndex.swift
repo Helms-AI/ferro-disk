@@ -689,8 +689,7 @@ public struct VolumeDiskIndex: Sendable {
         let dirNode = nodes[Int(dirId)]
         guard !dirNode.isRemoved, !dirNode.isRolledUpLeaf else { return nil }
 
-        let patterns = Self.normalizePatterns(excludedPatterns)
-        let hasPatterns = !patterns.isEmpty
+        let patterns = ScanExclusions(excludedPatterns)
 
         var children: [IndexedFolderSlice] = []
         var childId = dirNode.firstChild
@@ -699,7 +698,7 @@ public struct VolumeDiskIndex: Sendable {
             if !child.isRemoved {
                 let childName = decodeName(offset: child.nameOffset, length: child.nameLength)
                 let childPath = Self.joinPath(canonical, childName)
-                if !hasPatterns || !Self.matchesExcluded(path: childPath, name: childName, patterns: patterns) {
+                if !patterns.contains(childPath) {
                     if child.subtreeBytes > 0 || child.isRestricted || child.subtreeRestricted > 0 {
                         children.append(IndexedFolderSlice(
                             name: childName,
@@ -720,7 +719,7 @@ public struct VolumeDiskIndex: Sendable {
         // 8M individual file names in RAM while keeping Sunburst exact down to tiny files.
         let directFiles = Self.readDirectRegularFiles(atPath: canonical, expectedDev: rootDev)
         for file in directFiles {
-            if hasPatterns && Self.matchesExcluded(path: file.path, name: file.name, patterns: patterns) {
+            if patterns.contains(file.path) {
                 continue
             }
             if file.bytes > 0 {
@@ -751,6 +750,55 @@ public struct VolumeDiskIndex: Sendable {
         )
     }
 
+    /// Keep at most the requested page in memory. The worst qualifying item sits at
+    /// the root so a smaller entry can be rejected before resolving its path.
+    private struct LargestFiles {
+        let limit: Int
+        private var heap: [IndexedLargeFile] = []
+
+        init(limit: Int) {
+            self.limit = limit
+        }
+
+        static func precedes(_ lhs: IndexedLargeFile, _ rhs: IndexedLargeFile) -> Bool {
+            lhs.bytes == rhs.bytes ? lhs.path < rhs.path : lhs.bytes > rhs.bytes
+        }
+
+        func mayQualify(bytes: Int64) -> Bool {
+            heap.count < limit || bytes >= heap[0].bytes
+        }
+
+        mutating func insert(_ file: IndexedLargeFile) {
+            if heap.count < limit {
+                heap.append(file)
+                if heap.count == limit {
+                    for index in (0..<(heap.count / 2)).reversed() { sink(index) }
+                }
+            } else if Self.precedes(file, heap[0]) {
+                heap[0] = file
+                sink(0)
+            }
+        }
+
+        private mutating func sink(_ index: Int) {
+            var parent = index
+            while 2 * parent + 1 < heap.count {
+                var child = 2 * parent + 1
+                if child + 1 < heap.count, Self.precedes(heap[child], heap[child + 1]) {
+                    child += 1
+                }
+                guard Self.precedes(heap[parent], heap[child]) else { return }
+                heap.swapAt(parent, child)
+                parent = child
+            }
+        }
+
+        mutating func ordered() -> [IndexedLargeFile] {
+            heap.sort(by: Self.precedes)
+            return heap
+        }
+    }
+
     public func largeFiles(
         under path: String,
         minimumBytes: Int64,
@@ -760,10 +808,10 @@ public struct VolumeDiskIndex: Sendable {
     ) -> [IndexedLargeFile]? {
         let canonical = Self.canonicalizePath(path)
         guard let targetId = findDirId(forPath: canonical) else { return nil }
-        let patterns = Self.normalizePatterns(excludedPatterns)
-        let hasPatterns = !patterns.isEmpty
+        guard limit > 0 else { return [] }
+        let patterns = ScanExclusions(excludedPatterns)
 
-        var results: [IndexedLargeFile] = []
+        var results = LargestFiles(limit: limit)
         var ancestorCache: [DirId: Bool] = [targetId: true]
         var dirPathCache: [DirId: String] = [targetId: canonical]
 
@@ -771,6 +819,7 @@ public struct VolumeDiskIndex: Sendable {
             guard isDescendant(dirId, of: targetId, cache: &ancestorCache) else { continue }
             var dirPath: String?
             for entry in entries where entry.bytes >= minimumBytes {
+                guard results.mayQualify(bytes: entry.bytes) else { continue }
                 let leafName = Self.lastPathSegment(entry.name)
                 if !includeHidden && leafName.hasPrefix(".") { continue }
                 let resolvedDir = dirPath ?? {
@@ -781,8 +830,8 @@ public struct VolumeDiskIndex: Sendable {
                 let fullPath = Self.joinPath(resolvedDir, entry.name)
                 if !includeHidden && Self.hasHiddenComponent(fullPath, relativeTo: canonical) { continue }
                 if MangoScanPolicy.shouldSkip(path: fullPath, scanRoot: canonical, purpose: .largeFiles) { continue }
-                if hasPatterns && Self.matchesExcluded(path: fullPath, name: leafName, patterns: patterns) { continue }
-                results.append(IndexedLargeFile(
+                if patterns.contains(fullPath) { continue }
+                results.insert(IndexedLargeFile(
                     name: leafName,
                     path: fullPath,
                     bytes: entry.bytes,
@@ -792,11 +841,7 @@ public struct VolumeDiskIndex: Sendable {
             }
         }
 
-        results.sort { lhs, rhs in
-            if lhs.bytes != rhs.bytes { return lhs.bytes > rhs.bytes }
-            return lhs.path < rhs.path
-        }
-        return Array(results.prefix(max(1, limit)))
+        return results.ordered()
     }
 
     public func duplicateSizeBuckets(
@@ -808,8 +853,7 @@ public struct VolumeDiskIndex: Sendable {
         guard minimumBytes >= config.duplicateMinBytes else { return nil }
         let canonical = Self.canonicalizePath(path)
         guard let targetId = findDirId(forPath: canonical) else { return nil }
-        let patterns = Self.normalizePatterns(excludedPatterns)
-        let hasPatterns = !patterns.isEmpty
+        let patterns = ScanExclusions(excludedPatterns)
 
         var buckets: [Int64: [IndexedDuplicateCandidate]] = [:]
         var ancestorCache: [DirId: Bool] = [targetId: true]
@@ -829,7 +873,7 @@ public struct VolumeDiskIndex: Sendable {
                 let fullPath = Self.joinPath(resolvedDir, entry.name)
                 if !includeHidden && Self.hasHiddenComponent(fullPath, relativeTo: canonical) { continue }
                 if MangoScanPolicy.shouldSkip(path: fullPath, scanRoot: canonical, purpose: .duplicateFiles) { continue }
-                if hasPatterns && Self.matchesExcluded(path: fullPath, name: leafName, patterns: patterns) { continue }
+                if patterns.contains(fullPath) { continue }
                 buckets[entry.bytes, default: []].append(IndexedDuplicateCandidate(
                     path: fullPath,
                     bytes: entry.bytes,
@@ -2668,21 +2712,6 @@ public struct VolumeDiskIndex: Sendable {
     private static func joinPath(_ parent: String, _ name: String) -> String {
         if parent == "/" { return "/" + name }
         return parent + "/" + name
-    }
-
-    private static func normalizePatterns(_ raw: [String]) -> [String] {
-        raw.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-    }
-
-    private static func matchesExcluded(path: String, name: String, patterns: [String]) -> Bool {
-        for pat in patterns {
-            if pat.hasPrefix("/") {
-                if path == pat || path.hasPrefix(pat + "/") { return true }
-            } else if name == pat {
-                return true
-            }
-        }
-        return false
     }
 
     private static func hasHiddenComponent(_ path: String, relativeTo root: String) -> Bool {
