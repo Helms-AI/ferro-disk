@@ -30,6 +30,11 @@ struct DuplicatesCachePayload: Codable, Sendable {
     let progressText: String
 }
 
+struct SavedDuplicateTotals: Codable, Sendable {
+    let scope: FileScanScope
+    let summary: DossierDuplicateSummary
+}
+
 struct AppVaultCachePayload: Codable, Sendable {
     let apps: [InstalledAppRecord]
 }
@@ -69,6 +74,7 @@ enum ScreenCacheRegistry {
     static let storageCleanup = ScreenCacheKey<StorageCleanupCachePayload>(screenId: "storage_cleanup", schemaVersion: 1)
     static let diskSunburst = ScreenCacheKey<DiskSunburstCachePayload>(screenId: "storage_sunburst", schemaVersion: 1)
     static let fileRadar = ScreenCacheKey<FileRadarCachePayload>(screenId: "files_large", schemaVersion: 1)
+    static let duplicateTotals = ScreenCacheKey<SavedDuplicateTotals>(screenId: "duplicate_totals")
     static let duplicates = ScreenCacheKey<DuplicatesCachePayload>(screenId: "files_duplicates", schemaVersion: 1)
     static let appVault = ScreenCacheKey<AppVaultCachePayload>(screenId: "system_apps", schemaVersion: 1)
     static let bootTimeline = ScreenCacheKey<BootTimelineCachePayload>(screenId: "system_startup", schemaVersion: 1)

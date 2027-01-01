@@ -19,6 +19,7 @@ public struct WorktreeFactCollector: Sendable {
     public func collect(
         roots: [String], now: Date = Date(), size: LinkedWorktreeDiscovery.SizeLookup
     ) -> [SentinelPlaybookItem] {
+        guard !Task.isCancelled else { return [] }
         let expanded = roots.map { SentinelTomlCodec.expandPathPrefix($0, homeDirectory: homeDirectory) }
         let folders = LinkedWorktreeDiscovery(homeDirectory: homeDirectory).folders(underRoots: expanded)
         let usage = processProbe.openPathSnapshot()
@@ -31,6 +32,39 @@ public struct WorktreeFactCollector: Sendable {
             }
         }
         return results.items
+    }
+
+    /// Interactive reports use the running index. Child tasks inherit cancellation,
+    /// and only the next available slot starts a folder's Git queries.
+    func collect(
+        roots: [String], coordinator: DiskIndexCoordinator, progress: @Sendable (Int, Int) async -> Void
+    ) async -> [SentinelPlaybookItem] {
+        guard !Task.isCancelled else { return [] }
+        let expanded = roots.map { SentinelTomlCodec.expandPathPrefix($0, homeDirectory: homeDirectory) }
+        let folders = LinkedWorktreeDiscovery(homeDirectory: homeDirectory).folders(underRoots: expanded)
+        await progress(0, folders.count)
+        guard !folders.isEmpty, !Task.isCancelled else { return [] }
+        let usage = processProbe.openPathSnapshot()
+        let now = Date()
+        return await withTaskGroup(of: SentinelPlaybookItem.self) { group in
+            var items: [SentinelPlaybookItem] = []
+            for (index, folder) in folders.enumerated() {
+                guard !Task.isCancelled else { break }
+                if index >= Self.workers, let item = await group.next() {
+                    items.append(item)
+                    if items.count % 8 == 0 || folders.count < 32 { await progress(items.count, folders.count) }
+                }
+                guard !Task.isCancelled else { break }
+                group.addTask {
+                    let bytes = await coordinator.subtreeTotals(atPath: folder.path)?.bytes
+                    return inspect(folder, usage: usage, bytes: bytes, now: now)
+                }
+            }
+            for await item in group { items.append(item) }
+            guard !Task.isCancelled else { return [] }
+            await progress(items.count, folders.count)
+            return items.sorted { $0.path < $1.path }
+        }
     }
 
     private func inspect(
@@ -119,6 +153,7 @@ struct ReadOnlyGit: Sendable {
     var timeout: TimeInterval = 15
 
     func run(_ arguments: [String]) -> String? {
+        guard !Task.isCancelled else { return nil }
         let process = Process(), output = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
         process.arguments = ["--no-optional-locks", "-C", directory] + arguments

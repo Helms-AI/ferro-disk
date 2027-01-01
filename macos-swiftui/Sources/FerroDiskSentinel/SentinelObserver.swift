@@ -205,6 +205,7 @@ public actor SentinelObserver {
 
     private var baseline: SentinelBaselineSnapshot
     private var lastScreenCacheMtimes: [String: Date] = [:]
+    private var appRevision: UInt64?
     private var latestAnomalies: [SentinelVelocityAnomaly] = []
 
     public init(
@@ -219,6 +220,21 @@ public actor SentinelObserver {
         self.screenCacheDirectory = screenCacheDirectory ?? appSupport.appendingPathComponent("screen-cache", isDirectory: true)
         self.indexSnapshotURL = indexSnapshotURL ?? appSupport.appendingPathComponent("indexes/root.ferroidx")
         self.baseline = Self.loadBaseline(from: self.baselineURL)
+    }
+
+    /// The UI already owns a live index. Read only the five watched directories under
+    /// one coordinator isolation boundary and retain the last result on repeated visits.
+    public func appAnomalies(using coordinator: DiskIndexCoordinator) async -> [SentinelVelocityAnomaly]? {
+        let previous = appRevision
+        let roots = [homeDirectory, homeDirectory + "/Library/Caches", homeDirectory + "/Library/Developer",
+                     homeDirectory + "/.config", "/private/var/folders"]
+        let sample = await coordinator.sentinelSample(roots: roots, previous: previous)
+        guard let sample, !Task.isCancelled else { return nil }
+        if sample.revision != previous {
+            _ = observeSlices(sample.slices, indexRevision: sample.revision)
+            appRevision = sample.revision
+        }
+        return latestAnomalies
     }
 
     public func currentIndexRevision() -> UInt64 {
@@ -677,5 +693,23 @@ public final class SentinelHeadlessWatcher: @unchecked Sendable {
 
     deinit {
         stop()
+    }
+}
+
+
+private struct SentinelIndexSample: Sendable {
+    let revision: UInt64
+    let slices: [IndexedFolderSlice]
+}
+
+private extension DiskIndexCoordinator {
+    func sentinelSample(roots: [String], previous: UInt64?) -> SentinelIndexSample? {
+        guard let stats = stats(forRoot: "/"), !stats.isBuilding, isReady(forPath: "/") else { return nil }
+        if previous == stats.revision { return SentinelIndexSample(revision: stats.revision, slices: []) }
+        var seen = Set<String>()
+        let slices = roots.flatMap { directChildren(atPath: $0)?.children ?? [] }
+            .filter { seen.insert($0.path).inserted }
+        guard !slices.isEmpty else { return nil }
+        return SentinelIndexSample(revision: stats.revision, slices: slices)
     }
 }

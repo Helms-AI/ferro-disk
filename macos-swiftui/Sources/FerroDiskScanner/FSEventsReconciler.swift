@@ -1212,6 +1212,11 @@ public actor DiskIndexCoordinator {
         )
     }
 
+    public func stats(containing path: String) -> VolumeIndexStats? {
+        guard let key = bestSlotKey(forPath: path) else { return nil }
+        return stats(forRoot: key)
+    }
+
     public func isReady(forPath path: String) -> Bool {
         bestSlotKey(forPath: path) != nil
     }
