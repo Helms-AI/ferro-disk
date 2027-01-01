@@ -41,6 +41,10 @@ let package = Package(
             ]
         ),
         .testTarget(
+            name: "FerroDiskTests",
+            dependencies: ["FerroDisk"]
+        ),
+        .testTarget(
             name: "FerroDiskScannerTests",
             dependencies: ["FerroDiskScanner"]
         ),

@@ -11,7 +11,7 @@ struct FerroDiskApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("FERRO") {
+        WindowGroup("FerroDisk") {
             FerroRootShell(model: model)
                 .environment(\.uiTheme, model.theme)
                 .preferredColorScheme(model.theme.isDark ? .dark : .light)
@@ -34,105 +34,13 @@ struct FerroRootShell: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Unified Frameless Top Bar (Zero Left Sidebar)
-            ZStack {
-                HStack(spacing: 12) {
-                    // Brand Mark (space for macOS traffic lights)
-                    HStack(spacing: 8) {
-                        if let img = ferroIconImage() {
-                            Image(nsImage: img)
-                                .resizable()
-                                .frame(width: 22, height: 22)
-                                .clipShape(RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous))
-                        }
-                        Text("FERRO")
-                            .font(theme.displayFont(15, weight: .bold))
-                            .tracking(1.6)
-                            .foregroundStyle(theme.textPrimary)
-                    }
-                    .padding(.leading, 72)
-
-                    if model.isAnyScanRunning {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(theme.accent)
-                                .frame(width: 6, height: 6)
-                            Text(model.activeScanSummary.isEmpty ? "Scanning…" : model.activeScanSummary)
-                                .font(theme.monoFont(10.5))
-                                .foregroundStyle(theme.textSecondary)
-                                .lineLimit(1)
-                        }
-                        .fixedSize(horizontal: true, vertical: true)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.surface))
-                        .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
-                    }
-
-                    Spacer()
-
-                    // Trailing Utility Cluster: Volume Pill + AI Diamond + Settings Gear
-                    HStack(spacing: 8) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "internaldrive")
-                                .font(.system(size: 11))
-                                .foregroundStyle(theme.textSecondary)
-                            Text("\(model.volume.name) · \(model.formatBytes(model.volume.freeBytes))")
-                                .font(theme.monoFont(11.5))
-                                .foregroundStyle(theme.textPrimary)
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.surface))
-                        .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
-
-                        Button { model.navigate("ai_core") } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "diamond.fill")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(model.activePillar == "ai" ? theme.accentFg : theme.accent)
-                                Text("AI")
-                                    .font(theme.displayFont(12, weight: .bold))
-                                    .foregroundStyle(model.activePillar == "ai" ? theme.accentFg : theme.textPrimary)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(model.activePillar == "ai" ? theme.accent : theme.surface))
-                            .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(model.activePillar == "ai" ? theme.accent : theme.panelBorder, lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
-
-                        Button { model.showPreferencesSheet = true } label: {
-                            Image(systemName: "gearshape")
-                                .font(.system(size: 13))
-                                .foregroundStyle(theme.textSecondary)
-                                .frame(width: 28, height: 28)
-                                .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.surface))
-                                .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(.trailing, 14)
-                }
-
-                // 5 Sculpted Workspace Pillars (Centered Independently of Leading Scan Indicator)
-                HStack(spacing: 2) {
-                    pillarButton("Storage", "storage", defaultScreen: "storage_cleanup")
-                    pillarButton("Files", "files", defaultScreen: "files_large")
-                    pillarButton("System", "system", defaultScreen: "system_processes")
-                    pillarButton("Sentinel", "sentinel", defaultScreen: "sentinel_overview")
-                    pillarButton("Activity", "activity", defaultScreen: "activity_history")
-                }
-                .padding(3)
-                .background(RoundedRectangle(cornerRadius: theme.radiusMd).fill(theme.surface))
-                .overlay(RoundedRectangle(cornerRadius: theme.radiusMd).strokeBorder(theme.panelBorder, lineWidth: 1))
-            }
-            .frame(height: 50)
-            .background(theme.canvas)
-            .overlay(alignment: .bottom) {
-                Rectangle().fill(theme.panelBorder).frame(height: theme.isHighContrast ? 1.5 : 1)
-            }
+            FerroDiskHeader(
+                activePillar: model.activePillar,
+                volumeName: model.volume.name,
+                freeSpace: model.formatBytes(model.volume.freeBytes),
+                scanSummary: model.isAnyScanRunning ? model.activeScanSummary : nil,
+                navigate: model.navigate
+            )
 
             // Contextual Sub-Mode Strip (only for multi-view pillars)
             if let subTabs = subTabsForPillar(model.activePillar) {
@@ -219,33 +127,12 @@ struct FerroRootShell: View {
                 }
             }
         }
+        .ignoresSafeArea(.container, edges: .top)
         .sheet(isPresented: $model.showPreferencesSheet) {
             PreferencesUtilitySheet(model: model)
                 .environment(\.uiTheme, model.theme)
                 .preferredColorScheme(model.theme.isDark ? .dark : .light)
         }
-    }
-
-    private func pillarButton(_ label: String, _ pillar: String, defaultScreen: String) -> some View {
-        let active = model.activePillar == pillar
-        return Button { model.navigate(defaultScreen) } label: {
-            Text(label)
-                .font(theme.bodyFont(12.5, weight: active ? .semibold : .medium))
-                .foregroundStyle(active ? theme.textPrimary : theme.textSecondary)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 5)
-                .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(active ? theme.elevated : Color.clear))
-                .overlay(
-                    RoundedRectangle(cornerRadius: theme.radiusSm)
-                        .strokeBorder(active && theme.isHighContrast ? theme.accent : Color.clear, lineWidth: 1.5)
-                )
-                .overlay(alignment: .bottom) {
-                    if active && !theme.isHighContrast {
-                        Rectangle().fill(theme.accent).frame(height: 2).padding(.horizontal, 8)
-                    }
-                }
-        }
-        .buttonStyle(.plain)
     }
 
     private func subTabsForPillar(_ pillar: String) -> [(label: String, screen: String)]? {
@@ -256,5 +143,165 @@ struct FerroRootShell: View {
         case "sentinel": return [("Overview", "sentinel_overview"), ("Profiles", "sentinel_profiles"), ("Proposals", "sentinel_proposals"), ("Playbooks", "sentinel_playbooks"), ("Activity", "sentinel_activity")]
         default: return nil
         }
+    }
+}
+
+struct FerroDiskHeader: View {
+    @Environment(\.uiTheme) private var theme
+    let activePillar: String
+    let volumeName: String
+    let freeSpace: String
+    let scanSummary: String?
+    let navigate: (String) -> Void
+
+    private static let height: CGFloat = 50
+
+    var body: some View {
+        // Equal flexible edges keep navigation centered even when the volume name is long.
+        HStack(spacing: 12) {
+            brand
+                .padding(.leading, 80)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+
+            navigation.fixedSize()
+
+            HStack(spacing: 8) {
+                status
+                aiButton
+                settingsButton
+            }
+            .padding(.trailing, 14)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
+        }
+        .frame(height: Self.height)
+        .background(theme.surface)
+        .background(WindowButtonAlignment(headerHeight: Self.height).allowsHitTesting(false))
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(theme.panelBorder).frame(height: theme.isHighContrast ? 1.5 : 1)
+        }
+    }
+
+    private var brand: some View {
+        HStack(spacing: 8) {
+            if let icon = ferroIconImage() {
+                Image(nsImage: icon)
+                    .resizable()
+                    .frame(width: 22, height: 22)
+                    .clipShape(RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous))
+                    .accessibilityHidden(true)
+            }
+            HStack(spacing: 0) {
+                Text("FERRO").foregroundStyle(theme.textPrimary)
+                Text("DISK").foregroundStyle(theme.accent)
+            }
+            .font(theme.displayFont(13.5, weight: .regular))
+            .tracking(1.1)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("FerroDisk")
+        }
+        .fixedSize()
+    }
+
+    private var navigation: some View {
+        HStack(spacing: 2) {
+            pillarButton("Storage", "storage", defaultScreen: "storage_cleanup")
+            pillarButton("Files", "files", defaultScreen: "files_large")
+            pillarButton("System", "system", defaultScreen: "system_processes")
+            pillarButton("Sentinel", "sentinel", defaultScreen: "sentinel_overview")
+            pillarButton("Activity", "activity", defaultScreen: "activity_history")
+        }
+        .padding(3)
+        .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.canvas))
+        .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder))
+    }
+
+    private func pillarButton(_ label: String, _ pillar: String, defaultScreen: String) -> some View {
+        let active = activePillar == pillar
+        let shape = RoundedRectangle(cornerRadius: max(2, theme.radiusSm - 1))
+        return Button { navigate(defaultScreen) } label: {
+            Text(label)
+                .font(theme.bodyFont(12.5, weight: .medium))
+                .foregroundStyle(active ? theme.textPrimary : theme.textSecondary)
+                .padding(.horizontal, 14)
+                .frame(height: 26)
+                .background(active ? theme.elevated : .clear)
+                .overlay(alignment: .bottom) {
+                    if active {
+                        Rectangle().fill(theme.accent).frame(height: 2)
+                    }
+                }
+                .clipShape(shape)
+                .overlay {
+                    if active && theme.isHighContrast {
+                        shape.strokeBorder(theme.accent, lineWidth: 1.5)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityIdentifier("pillar.\(pillar)")
+    }
+
+    private var status: some View {
+        let volumeDescription = "\(volumeName) · \(freeSpace) free"
+        return HStack(spacing: 6) {
+            Circle()
+                .fill(scanSummary == nil ? theme.success : theme.accent)
+                .frame(width: 7, height: 7)
+            if let scanSummary {
+                Text(scanSummary.isEmpty ? "Scanning…" : scanSummary)
+            } else {
+                HStack(spacing: 0) {
+                    Text(volumeName).truncationMode(.middle)
+                    Text(" · \(freeSpace) free").fixedSize()
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(volumeDescription)
+            }
+        }
+        .font(theme.bodyFont(11.5, weight: .medium))
+        .foregroundStyle(theme.textSecondary)
+        .lineLimit(1)
+        .help(volumeDescription)
+    }
+
+    private var aiButton: some View {
+        let active = activePillar == "ai"
+        let shape = RoundedRectangle(cornerRadius: theme.radiusSm)
+        return Button { navigate("ai_core") } label: {
+            HStack(spacing: 5) {
+                Text("◆")
+                    .font(theme.bodyFont(10))
+                    .foregroundStyle(active ? theme.accentFg : theme.accent)
+                Text("AI")
+                    .font(theme.displayFont(11.5, weight: .regular))
+                    .foregroundStyle(active ? theme.accentFg : theme.textPrimary)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 28)
+            .background(shape.fill(active ? theme.accent : theme.surface))
+            .overlay(shape.strokeBorder(active ? theme.accent : theme.panelBorder))
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .accessibilityLabel("AI Core")
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityIdentifier("topbar.ai")
+    }
+
+    private var settingsButton: some View {
+        Button { navigate("settings") } label: {
+            Image(systemName: "gearshape")
+                .font(theme.bodyFont(13))
+                .foregroundStyle(theme.textSecondary)
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+                .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Settings")
+        .accessibilityIdentifier("topbar.settings")
+        .help("Settings")
     }
 }
