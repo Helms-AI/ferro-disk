@@ -300,6 +300,14 @@ public actor SentinelObserver {
             .filter { seen.insert($0.path).inserted }
     }
 
+    /// Facts for a playbook, sized from the saved index.
+    public func playbookItems(for playbook: SentinelPlaybook) -> [SentinelPlaybookItem] {
+        let index = VolumeDiskIndex.load(from: indexSnapshotURL)
+        return WorktreeFactCollector(homeDirectory: homeDirectory).collect(roots: playbook.roots) {
+            index?.subtreeTotals(atPath: $0)
+        }
+    }
+
     /// Pure slice-diffing entry point (used both by `observeLiveIndex` and deterministic tests).
     public func observeSlices(
         _ slices: [IndexedFolderSlice],

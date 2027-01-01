@@ -180,6 +180,44 @@ final class WorktreeJanitorTests: XCTestCase {
         XCTAssertTrue(drafted.isEmpty)
     }
 
+    // MARK: - Playbook facts
+
+    func testCollectorMeasuresFactsFromRealWorktrees() throws {
+        let merged = try addWorktree("merged")
+        let local = try addWorktree("local")
+        try Data("work".utf8).write(to: local.appendingPathComponent("a.txt"))
+        try git(["add", "."], in: local)
+        try commit("work", in: local)
+        let broken = try addWorktree("broken")
+        try FileManager.default.removeItem(at: repo.appendingPathComponent(".git/worktrees/broken"))
+        let plain = worktrees.appendingPathComponent("plain")
+        try FileManager.default.createDirectory(at: plain, withIntermediateDirectories: true)
+        // The same change, committed separately on a base branch that was pushed.
+        let picked = try addWorktree("picked")
+        try Data("fix".utf8).write(to: picked.appendingPathComponent("fix.txt"))
+        try git(["add", "."], in: picked)
+        try commit("fix", in: picked)
+        try commit("unrelated", in: repo, allowEmpty: true)
+        try Data("fix".utf8).write(to: repo.appendingPathComponent("fix.txt"))
+        try git(["add", "."])
+        try commit("fix, squashed")
+        try git(["update-ref", "refs/remotes/origin/main", "main"])
+
+        let items = WorktreeFactCollector(homeDirectory: home.path).collect(roots: ["~/.worktrees"]) { _ in nil }
+        let facts = Dictionary(uniqueKeysWithValues: items.map { ($0.path, $0) })
+        XCTAssertEqual(facts.count, 5)
+        XCTAssertEqual(facts[merged.path]?.flags[.merged], true)
+        XCTAssertEqual(facts[merged.path]?.texts[.repository], "app")
+        XCTAssertNil(facts[merged.path]?.measures[.bytes], "An unmeasured size is unknown, not zero")
+        XCTAssertEqual(facts[local.path]?.flags[.merged], false)
+        XCTAssertEqual(facts[local.path]?.flags[.pushed], false)
+        XCTAssertEqual(facts[local.path]?.flags[.sameChangesInBase], false)
+        XCTAssertEqual(facts[picked.path]?.flags[.merged], false)
+        XCTAssertEqual(facts[picked.path]?.flags[.sameChangesInBase], true)
+        XCTAssertEqual(facts[broken.path]?.flags[.brokenLink], true)
+        XCTAssertEqual(facts[plain.path]?.flags[.linkedWorktree], false)
+    }
+
     // MARK: - Helpers
 
     private func janitor() -> SentinelJobProfile {
@@ -213,9 +251,9 @@ final class WorktreeJanitorTests: XCTestCase {
         return url
     }
 
-    private func commit(_ message: String, in directory: URL? = nil) throws {
+    private func commit(_ message: String, in directory: URL? = nil, allowEmpty: Bool = false) throws {
         try git(["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
-                 "commit", "-q", "-m", message], in: directory)
+                 "commit", "-q", "-m", message] + (allowEmpty ? ["--allow-empty"] : []), in: directory)
     }
 
     @discardableResult
