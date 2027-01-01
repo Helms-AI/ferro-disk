@@ -28,18 +28,26 @@ public protocol SentinelServiceBackend: Sendable {
 
 public struct LiveSMAppServiceBackend: SentinelServiceBackend {
     public let plistName: String
+    private let bundleURL: URL
 
-    public init(plistName: String = SentinelServiceController.plistName) {
+    public init(plistName: String = SentinelServiceController.plistName, bundleURL: URL = Bundle.main.bundleURL) {
         self.plistName = plistName
+        self.bundleURL = bundleURL
     }
 
     public func currentStatus() -> SentinelServiceRegistrationStatus {
-        let service = SMAppService.agent(plistName: plistName)
-        switch service.status {
+        status(from: SMAppService.agent(plistName: plistName).status)
+    }
+
+    public func status(from status: SMAppService.Status) -> SentinelServiceRegistrationStatus {
+        switch status {
         case .enabled: return .enabled
         case .requiresApproval: return .requiresApproval
         case .notRegistered: return .notRegistered
-        case .notFound: return .notFound
+        case .notFound:
+            // macOS also says this for a bundled helper that was never turned on.
+            let plist = bundleURL.appendingPathComponent("Contents/Library/LaunchAgents/\(plistName)")
+            return FileManager.default.fileExists(atPath: plist.path) ? .notRegistered : .notFound
         @unknown default: return .notRegistered
         }
     }

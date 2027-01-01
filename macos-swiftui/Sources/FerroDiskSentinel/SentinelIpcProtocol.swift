@@ -157,16 +157,23 @@ public final class SentinelIpcServer: @unchecked Sendable {
 
     public let socketURL: URL
     private let handler: Handler
+    private let priority: TaskPriority
     private let lock = NSLock()
     private var listenFd: Int32 = -1
     private var acceptSource: DispatchSourceRead?
-    private let queue = DispatchQueue(label: "ai.helms.ferrodisk.sentinel.ipc", qos: .background)
+    private let queue: DispatchQueue
 
     public init(
         socketURL: URL = SentinelIpcPaths.defaultSocketURL(),
+        priority: TaskPriority = .background,
         handler: @escaping Handler
     ) {
         self.socketURL = socketURL
+        self.priority = priority
+        self.queue = DispatchQueue(
+            label: "ai.helms.ferrodisk.sentinel.ipc",
+            qos: priority == .background ? .background : .userInitiated
+        )
         self.handler = handler
     }
 
@@ -252,8 +259,13 @@ public final class SentinelIpcServer: @unchecked Sendable {
     private func acceptClient(listenFd: Int32) {
         let clientFd = Darwin.accept(listenFd, nil, nil)
         guard clientFd >= 0 else { return }
+        // macOS refuses this setting once the client has left. Then nobody needs an answer.
+        guard Self.ignoreBrokenPipe(clientFd) else {
+            close(clientFd)
+            return
+        }
         let handler = self.handler
-        Task.detached(priority: .background) {
+        Task.detached(priority: priority) {
             defer { close(clientFd) }
             guard let lineData = Self.readLine(fd: clientFd) else { return }
             let decoder = JSONDecoder()
@@ -268,6 +280,13 @@ public final class SentinelIpcServer: @unchecked Sendable {
             out.append(0x0A)
             Self.writeAll(fd: clientFd, data: out)
         }
+    }
+
+    /// The other side may leave at any time. Report that as a failed write
+    /// instead of the SIGPIPE that would end this process.
+    fileprivate static func ignoreBrokenPipe(_ fd: Int32) -> Bool {
+        var on: Int32 = 1
+        return setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) == 0
     }
 
     fileprivate static func readLine(fd: Int32, maxBytes: Int = 262_144) -> Data? {
@@ -352,6 +371,9 @@ public struct SentinelIpcClient: Sendable {
                 throw SentinelIpcError.socketConnectFailed(errno)
             }
             defer { close(fd) }
+            guard SentinelIpcServer.ignoreBrokenPipe(fd) else {
+                throw SentinelIpcError.socketConnectFailed(errno)
+            }
 
             var timeout = timeval(tv_sec: 3, tv_usec: 0)
             _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))

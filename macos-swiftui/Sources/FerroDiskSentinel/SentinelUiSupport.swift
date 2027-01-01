@@ -29,21 +29,49 @@ public enum SentinelEventLogStore {
         from url: URL = SentinelEventLogStore.defaultEventsLogURL(),
         limit: Int = 200
     ) -> [SentinelEventRecord] {
-        guard let text = try? String(contentsOf: url, encoding: .utf8), !text.isEmpty else {
-            return []
-        }
+        (try? loadRecentEvents(from: url, limit: limit)) ?? []
+    }
+
+    /// Reads the append-only log backwards, carrying a split record across chunk boundaries.
+    /// A missing log is a clean first launch. Report I/O errors separately from an empty log.
+    public static func loadRecentEvents(
+        from url: URL = SentinelEventLogStore.defaultEventsLogURL(),
+        limit: Int = 200
+    ) throws -> [SentinelEventRecord] {
+        guard limit > 0 else { return [] }
+        let file: FileHandle
+        do { file = try FileHandle(forReadingFrom: url) }
+        catch CocoaError.fileNoSuchFile, CocoaError.fileReadNoSuchFile { return [] }
+        defer { try? file.close() }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-
+        var offset = try file.seekToEnd()
+        var remaining = 2 * 1024 * 1024
+        var suffix = Data()
+        var hasRecords = false
         var parsed: [SentinelEventRecord] = []
-        for rawLine in text.split(whereSeparator: \.isNewline) {
-            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else { continue }
-            if let record = try? decoder.decode(SentinelEventRecord.self, from: data) {
-                parsed.append(record)
+        while offset > 0, remaining > 0, parsed.count < limit {
+            try Task.checkCancellation()
+            let size = Int(min(offset, UInt64(min(64 * 1024, remaining))))
+            remaining -= size
+            offset -= UInt64(size)
+            try file.seek(toOffset: offset)
+            guard var chunk = try file.read(upToCount: size), chunk.count == size else {
+                throw CocoaError(.fileReadUnknown)
+            }
+            chunk.append(suffix)
+            let lines = chunk.split(separator: 10, omittingEmptySubsequences: false)
+            suffix = offset > 0 ? Data(lines[0]) : Data()
+            for line in lines.dropFirst(offset > 0 ? 1 : 0).reversed() where !line.isEmpty {
+                hasRecords = true
+                if let record = try? decoder.decode(SentinelEventRecord.self, from: line) {
+                    parsed.append(record)
+                    if parsed.count == limit { break }
+                }
             }
         }
-        return Array(parsed.sorted { $0.timestamp > $1.timestamp }.prefix(max(1, limit)))
+        if parsed.isEmpty && (offset > 0 || hasRecords) { throw CocoaError(.fileReadCorruptFile) }
+        return parsed.sorted { $0.timestamp > $1.timestamp }
     }
 
     public static func filterEvents(

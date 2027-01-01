@@ -3,7 +3,7 @@ import SwiftUI
 
 @main
 struct FerroDiskApp: App {
-    @State private var model = FerroAppModel()
+    @State private var model = FerroAppModel(appearance: DiskAppearance(defaults: .standard))
 
     init() {
         ThemeFonts.registerBundledFonts()
@@ -14,7 +14,8 @@ struct FerroDiskApp: App {
         WindowGroup("FerroDisk") {
             FerroRootShell(model: model)
                 .environment(\.uiTheme, model.theme)
-                .preferredColorScheme(model.theme.isDark ? .dark : .light)
+                .preferredColorScheme(model.theme.colorScheme)
+                .tint(model.theme.accent)
                 .frame(minWidth: 1080, minHeight: 680)
                 .onAppear {
                     NSApp.activate(ignoringOtherApps: true)
@@ -37,7 +38,7 @@ struct FerroRootShell: View {
             FerroDiskHeader(
                 activePillar: model.activePillar,
                 volumeName: model.volume.name,
-                freeSpace: model.formatBytes(model.volume.freeBytes),
+                freeSpace: model.volume.isKnown ? model.formatBytes(model.volume.freeBytes) : nil,
                 scanSummary: model.isAnyScanRunning ? model.activeScanSummary : nil,
                 navigate: model.navigate
             )
@@ -59,7 +60,7 @@ struct FerroRootShell: View {
                                         .padding(.horizontal, 5)
                                         .padding(.vertical, 1)
                                         .background(
-                                            RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
+                                            RoundedRectangle(cornerRadius: theme.badgeRadius, style: .continuous)
                                                 .fill(theme.accent.opacity(theme.isHighContrast ? 0.25 : 0.14))
                                         )
                                 }
@@ -77,7 +78,7 @@ struct FerroRootShell: View {
                                 }
                             }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.wholeArea)
                     }
                     Spacer()
                 }
@@ -108,6 +109,8 @@ struct FerroRootShell: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onAppear { [screen = model.activeScreen] in model.performance.appear(screen) }
+            .onChange(of: model.activeScreen) { _, screen in model.performance.selectionChanged(screen) }
             .background(theme.canvas)
             .ferroScreenProgressOverlay(model.activeScreenProgress)
             .overlay(alignment: .bottomTrailing) {
@@ -130,8 +133,10 @@ struct FerroRootShell: View {
         .ignoresSafeArea(.container, edges: .top)
         .sheet(isPresented: $model.showPreferencesSheet) {
             PreferencesUtilitySheet(model: model)
+                .onAppear { model.performance.appear("settings") }
                 .environment(\.uiTheme, model.theme)
-                .preferredColorScheme(model.theme.isDark ? .dark : .light)
+                .preferredColorScheme(model.theme.colorScheme)
+                .tint(model.theme.accent)
         }
     }
 
@@ -150,7 +155,7 @@ struct FerroDiskHeader: View {
     @Environment(\.uiTheme) private var theme
     let activePillar: String
     let volumeName: String
-    let freeSpace: String
+    let freeSpace: String?
     let scanSummary: String?
     let navigate: (String) -> Void
 
@@ -238,26 +243,28 @@ struct FerroDiskHeader: View {
                 }
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.wholeArea)
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier("pillar.\(pillar)")
     }
 
     private var status: some View {
-        let volumeDescription = "\(volumeName) · \(freeSpace) free"
+        let volumeDescription = freeSpace.map { "\(volumeName) · \($0) free" } ?? "Disk space unavailable"
         return HStack(spacing: 6) {
             Circle()
-                .fill(scanSummary == nil ? theme.success : theme.accent)
+                .fill(scanSummary != nil ? theme.accent : (freeSpace == nil ? theme.textMuted : theme.success))
                 .frame(width: 7, height: 7)
             if let scanSummary {
                 Text(scanSummary.isEmpty ? "Scanning…" : scanSummary)
-            } else {
+            } else if let freeSpace {
                 HStack(spacing: 0) {
                     Text(volumeName).truncationMode(.middle)
                     Text(" · \(freeSpace) free").fixedSize()
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(volumeDescription)
+            } else {
+                Text(volumeDescription)
             }
         }
         .font(theme.bodyFont(11.5, weight: .medium))
@@ -283,7 +290,7 @@ struct FerroDiskHeader: View {
             .background(shape.fill(active ? theme.accent : theme.surface))
             .overlay(shape.strokeBorder(active ? theme.accent : theme.panelBorder))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.wholeArea)
         .fixedSize()
         .accessibilityLabel("AI Core")
         .accessibilityAddTraits(active ? .isSelected : [])
@@ -299,7 +306,7 @@ struct FerroDiskHeader: View {
                 .contentShape(Rectangle())
                 .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.wholeArea)
         .accessibilityLabel("Settings")
         .accessibilityIdentifier("topbar.settings")
         .help("Settings")

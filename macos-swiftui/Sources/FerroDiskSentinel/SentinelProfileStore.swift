@@ -92,12 +92,16 @@ public struct SentinelProfileStore: Sendable {
     // MARK: - Config Persistence (Off by Default, Observe & Alert Default Mode)
 
     public func loadConfig() -> SentinelConfig {
-        guard let data = try? Data(contentsOf: configURL) else {
-            return .default
-        }
+        (try? readConfig()) ?? .default
+    }
+
+    public func readConfig() throws -> SentinelConfig {
+        let data: Data
+        do { data = try Data(contentsOf: configURL) }
+        catch CocoaError.fileReadNoSuchFile { return .default }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode(SentinelConfig.self, from: data)) ?? .default
+        return try decoder.decode(SentinelConfig.self, from: data)
     }
 
     public func saveConfig(_ config: SentinelConfig) throws {

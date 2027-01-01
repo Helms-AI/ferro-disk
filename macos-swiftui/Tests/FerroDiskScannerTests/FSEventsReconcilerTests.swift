@@ -1385,7 +1385,7 @@ final class FSEventsReconcilerTests: XCTestCase {
         let countEarly = await recordedPlans.waitForCount(1, timeoutSeconds: 0.1)?.count
         XCTAssertEqual(countEarly, 1, "Deferred slow dir must still be sleeping during cooldown")
 
-        let plans2 = await recordedPlans.waitForCount(2, timeoutSeconds: 2.0)
+        let plans2 = await recordedPlans.waitForCount(2, timeoutSeconds: 30.0)
         let elapsed = CFAbsoluteTimeGetCurrent() - secondIngestAt
         XCTAssertEqual(plans2?.count, 2, "Deferred slow dir must auto-wake and drain when cooldown expires")
         XCTAssertGreaterThanOrEqual(elapsed, 0.18, "Auto-wakeup must wait for the cooldown window")

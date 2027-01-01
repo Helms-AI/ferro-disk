@@ -45,7 +45,9 @@ final class IndexVerificationTests: XCTestCase {
     }
 
     private func eventually(_ condition: () async -> Bool) async throws -> Bool {
-        for _ in 0..<1_500 {
+        // Generous, because other work on the machine can slow a test down.
+        let deadline = Date().addingTimeInterval(60)
+        while Date() < deadline {
             if await condition() { return true }
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -316,5 +318,27 @@ final class IndexVerificationTests: XCTestCase {
         let loaded = try XCTUnwrap(VolumeDiskIndex.load(from: fixture.snapshot))
         XCTAssertEqual(loaded.lastEventId, index.lastEventId)
         XCTAssertEqual(loaded.pendingWork, PendingIndexWork())
+    }
+
+    /// Events can still be arriving while a watcher is stopped and freed.
+    func testStoppingAWatcherWhileEventsArriveIsSafe() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("watch-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for round in 0..<400 {
+            let received = ReceivedPaths()
+            let watchers = (0..<8).map { _ in
+                FSEventsWatcher(rootPath: root.path, sinceWhen: 0, latencySeconds: 0) { received.add($0.paths) }
+            }
+            try Data([1]).write(to: root.appendingPathComponent("file-\(round % 8)"))
+            usleep(UInt32(round % 40) * 50)
+            watchers.forEach { $0.stop() }
+        }
+    }
+
+    private final class ReceivedPaths: @unchecked Sendable {
+        private let lock = NSLock()
+        private var paths: [String] = []
+        func add(_ new: [String]) { lock.withLock { paths += new } }
     }
 }

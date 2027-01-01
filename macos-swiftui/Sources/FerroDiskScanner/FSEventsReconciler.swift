@@ -118,12 +118,18 @@ public final class FSEventsWatcher: @unchecked Sendable {
             return
         }
         stream = nil
+        nonisolated(unsafe) let (stopping, box) = (ref, callbackBox)
+        callbackBox = nil
         lock.unlock()
 
-        FSEventStreamStop(ref)
-        FSEventStreamInvalidate(ref)
-        FSEventStreamRelease(ref)
-        callbackBox = nil
+        // Events arrive on this queue. Stopping there too means none is being
+        // delivered when the stream and its handler are freed.
+        queue.async {
+            FSEventStreamStop(stopping)
+            FSEventStreamInvalidate(stopping)
+            FSEventStreamRelease(stopping)
+            withExtendedLifetime(box) {}
+        }
     }
 
     deinit {
@@ -817,7 +823,6 @@ public struct AdaptiveBurstCoalescer: Sendable {
 /// Manages zero-daemon live `VolumeDiskIndex` instances backed by `FSEvents` journal replay
 /// and atomic binary checkpoints (`index.ferroidx`).
 public actor DiskIndexCoordinator {
-    public static let shared = DiskIndexCoordinator()
 
     public typealias StatsHandler = @Sendable (VolumeIndexStats) -> Void
 
@@ -1196,6 +1201,11 @@ public actor DiskIndexCoordinator {
         }
     }
 
+    /// Stop every volume and keep what was indexed so far.
+    public func stopAll() {
+        for root in Set(slots.keys).union(buildingRoots) { disableVolume(rootPath: root) }
+    }
+
     public func enabledVolumes() -> [String] {
         slots.keys.sorted()
     }
@@ -1210,6 +1220,11 @@ public actor DiskIndexCoordinator {
             isCatchingUp: slot.isCatchingUp,
             isWatchingLive: slot.isWatchingLive
         )
+    }
+
+    public func stats(containing path: String) -> VolumeIndexStats? {
+        guard let key = bestSlotKey(forPath: path) else { return nil }
+        return stats(forRoot: key)
     }
 
     public func isReady(forPath path: String) -> Bool {

@@ -25,6 +25,7 @@ final class FerroDiskMcpServerTests: XCTestCase {
         "ferro_sentinel_generate_profile",
         "ferro_sentinel_proposals",
         "ferro_sentinel_service",
+        "ferro_index_service",
     ]
 
     private static let expectedPrompts: Set<String> = [
@@ -85,7 +86,6 @@ final class FerroDiskMcpServerTests: XCTestCase {
         let proc = Process()
         let inPipe = Pipe()
         let outPipe = Pipe()
-        let errPipe = Pipe()
         proc.executableURL = binary
         if !extraEnv.isEmpty {
             var env = ProcessInfo.processInfo.environment
@@ -94,16 +94,23 @@ final class FerroDiskMcpServerTests: XCTestCase {
         }
         proc.standardInput = inPipe
         proc.standardOutput = outPipe
-        proc.standardError = errPipe
+        proc.standardError = FileHandle.nullDevice
+        let input = try messages.reduce(into: Data()) { data, message in
+            data.append(try JSONSerialization.data(withJSONObject: message))
+            data.append(0x0A)
+        }
         try proc.run()
 
-        let inHandle = inPipe.fileHandleForWriting
-        for msg in messages {
-            try writeMessage(msg, to: inHandle)
+        // Drain replies concurrently. Either pipe can fill during the tools/list exchange.
+        let writer = DispatchGroup()
+        DispatchQueue.global(qos: .userInitiated).async(group: writer) {
+            let handle = inPipe.fileHandleForWriting
+            defer { try? handle.close() }
+            do { try handle.write(contentsOf: input) }
+            catch { XCTFail("Cannot send MCP requests: \(error)") }
         }
-        try inHandle.close()
-
         let stdoutData = outPipe.fileHandleForReading.readDataToEndOfFile()
+        writer.wait()
         proc.waitUntilExit()
         XCTAssertEqual(proc.terminationStatus, 0, "ferrodisk-mcp should exit 0 cleanly on EOF")
 
@@ -153,7 +160,7 @@ final class FerroDiskMcpServerTests: XCTestCase {
         XCTAssertNotNil(byId[2]?["result"])
 
         let tools = (byId[3]?["result"] as? [String: Any])?["tools"] as? [[String: Any]] ?? []
-        XCTAssertEqual(tools.count, 22)
+        XCTAssertEqual(tools.count, Self.expectedTools.count)
         XCTAssertEqual(Set(tools.compactMap { $0["name"] as? String }), Self.expectedTools)
         let execTool = tools.first { ($0["name"] as? String) == "ferro_execute_cleanup" }
         XCTAssertEqual((execTool?["annotations"] as? [String: Any])?["destructiveHint"] as? Bool, true)

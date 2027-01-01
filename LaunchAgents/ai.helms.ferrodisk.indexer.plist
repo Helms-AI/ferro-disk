@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>ai.helms.ferrodisk.indexer</string>
+	<key>BundleProgram</key>
+	<string>Contents/Resources/ferrodisk-indexer</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>ferrodisk-indexer</string>
+		<string>serve</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<!-- The helper paces its own work. Background would starve it on a busy Mac. -->
+	<key>ProcessType</key>
+	<string>Standard</string>
+</dict>
+</plist>

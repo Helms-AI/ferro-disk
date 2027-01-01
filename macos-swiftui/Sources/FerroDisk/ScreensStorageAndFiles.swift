@@ -295,6 +295,8 @@ struct AiCommandStudioScreen: View {
                             .font(theme.bodyFont(13))
                             .foregroundStyle(theme.textPrimary)
                             .onSubmit { submit() }
+                            .padding(.vertical, 4)
+                            .clickToType()
                         HStack(spacing: 10) {
                             ThemedMenuPicker(
                                 selection: model.selectedAiAgent,
@@ -348,7 +350,7 @@ struct AiCommandStudioScreen: View {
                     VStack(spacing: 8) {
                         Text("Disk Pressure Gauge").font(theme.bodyFont(12, weight: .medium)).foregroundStyle(theme.textSecondary).frame(maxWidth: .infinity, alignment: .leading)
                         Text(model.volume.percentLabel).font(theme.numericFont(30, weight: .bold)).foregroundStyle(theme.accent)
-                        Text("\(model.volume.name) · \(model.formatBytes(model.volume.freeBytes)) free").font(theme.monoFont(11)).foregroundStyle(theme.textMuted)
+                        Text(model.volume.isKnown ? "\(model.volume.name) · \(model.formatBytes(model.volume.freeBytes)) free" : "Disk space unavailable").font(theme.monoFont(11)).foregroundStyle(theme.textMuted)
                     }
                     .frame(maxWidth: .infinity)
                 }
@@ -382,7 +384,7 @@ struct AiCommandStudioScreen: View {
                                     .font(theme.monoFont(10.5, weight: .medium))
                                     .foregroundStyle(model.isScanningDevFootprints ? theme.textMuted : theme.accent)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.wholeArea)
                             .allowsHitTesting(!model.isScanningDevFootprints)
                         }
 
@@ -487,7 +489,7 @@ struct AiCommandStudioScreen: View {
                                         .font(theme.monoFont(10.5, weight: .medium))
                                         .foregroundStyle(model.isSyncingMcpHarnesses ? theme.textMuted : theme.accent)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.wholeArea)
                                 .allowsHitTesting(!model.isSyncingMcpHarnesses)
                             }
                             let harnessNote: String = {
@@ -514,12 +516,7 @@ struct AiCommandStudioScreen: View {
             .frame(width: 290)
         }
         .padding(18)
-        .onAppear {
-            if model.availableAiProviders.filter(\.isAvailable).count <= 1 && !model.isProbingAiProviders {
-                model.probeAiProviders()
-            }
-            model.hydrateDetectiveContextIfNeeded()
-        }
+
     }
 
     @ViewBuilder
@@ -571,7 +568,7 @@ struct AiCommandStudioScreen: View {
                                         .foregroundStyle(theme.textSecondary)
                                 }
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.wholeArea)
 
                             if isExpanded {
                                 Text(msg.thinkingText)
@@ -801,7 +798,7 @@ struct AiCommandStudioScreen: View {
                 .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.surface))
                 .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: theme.isHighContrast ? 1.5 : 1))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.wholeArea)
     }
 
     private func scrollTranscriptToBottom(_ proxy: ScrollViewProxy) {
@@ -861,7 +858,7 @@ private struct AiStreamingMessageCard: View {
                                         .foregroundStyle(theme.textSecondary)
                                 }
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.wholeArea)
 
                             if expandThinking {
                                 Text(draft.thinkingText)
@@ -948,6 +945,7 @@ struct StorageForgeScreen: View {
     @Environment(\.uiTheme) private var theme
     let model: FerroAppModel
     @State private var confirmReclaim = false
+    @State private var pendingCleanup: CleanupConfirmation?
     @State private var expandedStrataIds: Set<String> = []
 
     private var maxBytes: Int64 { max(1, model.strata.map(\.bytes).max() ?? 1) }
@@ -959,40 +957,69 @@ struct StorageForgeScreen: View {
             }
             return targets.reduce(0) { $0 + $1.bytes }
         }
-        return item.bytes
+        return 0
     }
 
-    private var selectedTotalBytes: Int64 {
-        model.totalSelectedReclaimBytes
+    private var cleanupNotice: String? {
+        switch model.cleanupState {
+        case .idle, .scanning:
+            guard !model.strata.isEmpty else { return nil }
+            if let date = model.screenCachedAt["storage_cleanup"] {
+                return "Showing estimates from \(date.formatted(date: .abbreviated, time: .shortened)) while checking targets."
+            }
+            return "Showing previous estimates while checking targets."
+        case .applying:
+            return "Verifying cleanup targets…"
+        case .failed:
+            return "Cleanup targets could not be verified. Rescan to continue."
+        case .ready(let skipped):
+            if model.strata.allSatisfy({ $0.bytes == 0 }) {
+                return skipped > 0 ? "No targets could be verified." : "No cleanup targets found."
+            }
+            if model.cleanupConfirmation == nil { return "Select a cleanup target to continue." }
+            return skipped > 0 ? "Changed or unavailable targets were skipped." : nil
+        }
     }
 
     var body: some View {
+        let selection = model.cleanupConfirmation
+        let applying = model.cleanupState == .applying
+        let label = model.isDryRunMode ? "Preview" : "Reclaim"
         VStack(spacing: 14) {
             HStack(spacing: 18) {
                 SurfacePanel(elevated: false, padding: 24) {
                     VStack(spacing: 22) {
                         Spacer(minLength: 4)
-                        RadialMeterControl(
-                            fraction: model.volume.usedFraction,
-                            primaryValue: model.formatBytes(model.volume.freeBytes),
-                            subtitle: "available of \(model.formatBytes(model.volume.totalBytes))",
-                            detail: "\(model.volume.name) · APFS · \(model.volume.percentLabel)"
-                        )
+                        if model.volume.isKnown {
+                            RadialMeterControl(
+                                fraction: model.volume.usedFraction,
+                                primaryValue: model.formatBytes(model.volume.freeBytes),
+                                subtitle: "available of \(model.formatBytes(model.volume.totalBytes))",
+                                detail: "\(model.volume.name) · APFS · \(model.volume.percentLabel)"
+                            )
+                        } else {
+                            Label("Disk space unavailable", systemImage: "internaldrive")
+                                .foregroundStyle(theme.textSecondary)
+                        }
                         HStack(spacing: 10) {
                             PrimaryActionButton(
-                                title: model.isScanningStrata
-                                    ? "Scanning…"
-                                    : (model.isDryRunMode
-                                        ? "Preview Reclaim \(model.formatBytes(selectedTotalBytes))"
-                                        : "Reclaim \(model.formatBytes(selectedTotalBytes))"),
+                                title: selection.map { "\(label) \(model.formatBytes($0.totalBytes))" } ?? label,
                                 icon: model.isDryRunMode ? "eye" : "sparkles",
-                                disabled: model.isScanningStrata || selectedTotalBytes <= 0
+                                disabled: selection == nil
                             ) {
-                                confirmReclaim = true
+                                pendingCleanup = selection
+                                confirmReclaim = selection != nil
                             }
-                            SecondaryActionButton(title: "Rescan", icon: "arrow.clockwise", disabled: model.isScanningStrata) {
+                            SecondaryActionButton(title: "Rescan", icon: "arrow.clockwise", disabled: model.isScanningStrata || applying) {
                                 model.runStrataScan()
                             }
+                        }
+                        if let notice = cleanupNotice {
+                            Text(notice)
+                                .font(theme.bodyFont(12))
+                                .foregroundStyle(theme.textSecondary)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 4)
                     }
@@ -1005,8 +1032,8 @@ struct StorageForgeScreen: View {
                         if model.strata.isEmpty {
                             SurfacePanel(padding: 24) {
                                 HStack(spacing: 12) {
-                                    ProgressView().controlSize(.small)
-                                    Text("Scanning real macOS caches, build targets, and logs in parallel…")
+                                    if model.cleanupState != .failed { ProgressView().controlSize(.small) }
+                                    Text(model.cleanupState == .failed ? "No verified estimates available." : "Checking caches, installers and logs…")
                                         .font(theme.bodyFont(13))
                                         .foregroundStyle(theme.textSecondary)
                                 }
@@ -1046,6 +1073,7 @@ struct StorageForgeScreen: View {
                             }
                         }
                     }
+                    .disabled(applying)
                 }
                 .frame(maxWidth: .infinity)
             }
@@ -1055,7 +1083,7 @@ struct StorageForgeScreen: View {
                 Text("Protected paths locked (SIP + System) · Safe Trash move + Audit Log enabled")
                     .font(theme.bodyFont(11.5)).foregroundStyle(theme.textMuted)
                 Spacer()
-                Text(model.bridgeConnected ? "Ferro Core · Live" : "Standby")
+                Text(model.isScanningStrata ? "Sizing cleanup targets…" : (model.bridgeConnected ? "Ferro Core · Live" : "Local"))
                     .font(theme.monoFont(11)).foregroundStyle(theme.textMuted)
             }
             .padding(.horizontal, 14)
@@ -1065,23 +1093,18 @@ struct StorageForgeScreen: View {
         }
         .padding(18)
         .confirmationDialog(
-            model.isDryRunMode
-                ? "Run dry-run cleanup preview?"
-                : "Move selected caches to Trash?",
-            isPresented: $confirmReclaim
-        ) {
-            if model.isDryRunMode {
-                Button("Run Dry-Run Preview") { model.reclaimSelectedStrata() }
+            pendingCleanup?.dryRun == true ? "Preview cleanup?" : "Move selected targets to Trash?",
+            isPresented: $confirmReclaim, presenting: pendingCleanup
+        ) { selection in
+            if selection.dryRun {
+                Button("Run Dry-Run Preview") { model.reclaimSelectedStrata(selection) }
             } else {
-                Button("Move to Trash", role: .destructive) { model.reclaimSelectedStrata() }
+                Button("Move to Trash", role: .destructive) { model.reclaimSelectedStrata(selection) }
             }
             Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(
-                model.isDryRunMode
-                    ? "Dry-Run Only mode is active. No files will be moved or deleted; a verified preview receipt will be logged in Activity."
-                    : "Protected system paths and Downloads are never deleted automatically. Items are moved safely to macOS Trash."
-            )
+        } message: { selection in
+            let effect = selection.dryRun ? "No files will be moved." : "Only verified targets will be moved."
+            Text("\(selection.paths.count) selected · \(model.formatBytes(selection.totalBytes)). \(effect)")
         }
     }
 }
@@ -1162,7 +1185,7 @@ private struct ExpandableStrataCard: View {
                         }
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.wholeArea)
                     .help(ruleSummary.isEmpty ? item.subtitle : ruleSummary)
 
                     ThemedSwitch(
@@ -1238,7 +1261,7 @@ private struct ExpandableStrataCard: View {
                                 )
                                 .opacity(isOn ? 1.0 : 0.55)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.wholeArea)
                             .help(tooltipText)
                         }
                     }
@@ -1257,6 +1280,9 @@ struct FileRadarScreen: View {
     @State private var selectedId: String? = nil
     @State private var quickLookURL: URL? = nil
     @State private var searchQuery: String = ""
+    @State private var checkedRequest: LargeFileRequest?
+    @State private var verifiedRemoval: LargeFileRemoval?
+    @State private var pendingRemoval: LargeFileRemoval?
     @FocusState private var isSearchFocused: Bool
 
     private static let minSizeOptions: [ThemedMenuOption<Int>] = [
@@ -1275,23 +1301,8 @@ struct FileRadarScreen: View {
         ThemedMenuOption(value: "packages", label: "Packages"),
     ]
 
-    private var visibleFiles: [LargeFileItem] {
-        model.filteredLargeFiles(matching: searchQuery)
-    }
-
-    private var selectedFile: LargeFileItem? {
-        let items = visibleFiles
-        if let id = selectedId, let hit = items.first(where: { $0.id == id }) { return hit }
-        return items.first
-    }
-
     private var hasActiveFilter: Bool {
         model.largeFileCategory != "all" || !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private var canTrashSelected: Bool {
-        guard let cur = selectedFile else { return false }
-        return !SafetyGuard.isProtectedPath(cur.path)
     }
 
     private func stepFileSelection(delta: Int, in files: [LargeFileItem]) {
@@ -1302,17 +1313,22 @@ struct FileRadarScreen: View {
     }
 
     var body: some View {
-        let files = visibleFiles
+        let files = model.filteredLargeFiles(matching: searchQuery)
+        let selectedFile = selectedId.flatMap { id in files.first(where: { $0.id == id }) } ?? files.first
+        let request = model.largeFileRequest(for: selectedFile)
+        let removal = request == checkedRequest ? verifiedRemoval : nil
         let peakBytes = max(Int64(1), files.first?.bytes ?? 1)
+        let elapsed = model.largeScanProgress.elapsedSeconds
+        let duration = elapsed < 0.1 ? "<0.1s" : String(format: "%.1fs", elapsed)
 
         VStack(spacing: 14) {
             SurfacePanel(padding: 12) {
                 VStack(spacing: 8) {
                     HStack(spacing: 10) {
                         Circle()
-                            .fill(model.largeScanProgress.isRunning ? theme.accent : (model.largeScanWasStopped ? theme.textMuted : theme.success))
+                            .fill(model.largeScanProgress.isRunning ? theme.accent : (model.largeFilesAreCurrent ? theme.success : theme.textMuted))
                             .frame(width: 7, height: 7)
-                        Text("Found \(model.largeScanProgress.matchingCount.formatted()) files ≥ \(model.largeFileMinMB == 1024 ? "1 GB" : "\(model.largeFileMinMB) MB") · \(model.formatBytes(model.largeScanProgress.matchingBytes)) (\(model.largeScanProgress.filesChecked.formatted()) checked · \(String(format: "%.1fs", model.largeScanProgress.elapsedSeconds)))")
+                        Text("Found \(model.largeScanProgress.matchingCount.formatted()) files ≥ \(model.largeFileMinMB == 1024 ? "1 GB" : "\(model.largeFileMinMB) MB") · \(model.formatBytes(model.largeScanProgress.matchingBytes)) (\(model.largeScanProgress.filesChecked.formatted()) checked · \(duration))")
                             .font(theme.monoFont(12, weight: .medium))
                             .foregroundStyle(theme.textPrimary)
                             .lineLimit(1)
@@ -1327,13 +1343,18 @@ struct FileRadarScreen: View {
                                 .frame(minWidth: 48, maxWidth: .infinity, alignment: .leading)
                                 .layoutPriority(-1)
                         } else {
-                            if model.largeScanWasStopped {
-                                Text("Stopped")
+                            if model.largeScanFailed || model.largeScanWasStopped {
+                                Text(model.largeScanFailed ? "Folder unavailable" : "Stopped")
                                     .font(theme.monoFont(11, weight: .medium))
                                     .foregroundStyle(theme.textMuted)
                                     .lineLimit(1)
                                     .fixedSize(horizontal: true, vertical: false)
-                            } else if model.largeScanProgress.filesChecked > 0 {
+                            } else if !model.largeFilesAreCurrent, let saved = model.screenCachedAt["files_large"] {
+                                Text("Saved \(saved.formatted(date: .abbreviated, time: .shortened))")
+                                    .font(theme.monoFont(11))
+                                    .foregroundStyle(theme.textMuted)
+                                    .lineLimit(1)
+                            } else if model.largeFilesAreCurrent {
                                 Text("Complete")
                                     .font(theme.monoFont(11, weight: .medium))
                                     .foregroundStyle(theme.success)
@@ -1388,6 +1409,7 @@ struct FileRadarScreen: View {
                             Image(systemName: "magnifyingglass")
                                 .font(.system(size: 11))
                                 .foregroundStyle(theme.textMuted)
+                                .allowsHitTesting(false)
                             TextField("Filter large files…", text: $searchQuery)
                                 .textFieldStyle(.plain)
                                 .font(theme.bodyFont(12.5))
@@ -1398,12 +1420,14 @@ struct FileRadarScreen: View {
                                     Image(systemName: "xmark.circle.fill")
                                         .font(.system(size: 11))
                                         .foregroundStyle(theme.textMuted)
+                                        .frame(width: 18, height: 18)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.wholeArea)
                             }
                         }
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5)
+                        .clickToType()
                         .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.elevated.opacity(0.65)))
                         .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
                         .frame(width: 210)
@@ -1416,7 +1440,7 @@ struct FileRadarScreen: View {
                         Spacer(minLength: 6)
 
                         if !model.largeFiles.isEmpty {
-                            Text(hasActiveFilter ? "\(files.count) of \(model.largeFiles.count)" : "\(files.count) files")
+                            Text(hasActiveFilter || files.count != model.largeFiles.count ? "\(files.count) of \(model.largeFiles.count)" : "\(files.count) files")
                                 .font(theme.monoFont(11))
                                 .foregroundStyle(theme.textMuted)
                                 .lineLimit(1)
@@ -1444,6 +1468,10 @@ struct FileRadarScreen: View {
                                     searchQuery = ""
                                     model.setLargeFileCategory("all")
                                 }
+                            } else if !model.largeFilesAreCurrent {
+                                Text(model.largeScanFailed ? "Check folder access and scan again." : "Scan to check this folder for large files.")
+                                    .font(theme.bodyFont(13))
+                                    .foregroundStyle(theme.textSecondary)
                             } else {
                                 Text("No files ≥ \(model.largeFileMinMB) MB found in \(compactDisplayPath(model.largeScanRoot)).")
                                     .font(theme.bodyFont(13))
@@ -1462,8 +1490,7 @@ struct FileRadarScreen: View {
                                         Button { selectedId = item.id } label: {
                                             VStack(spacing: 0) {
                                                 HStack(spacing: 10) {
-                                                    Image(nsImage: IconCache.icon(forPath: item.path, size: 24))
-                                                        .resizable()
+                                                    FileIcon(path: item.path, size: 24)
                                                         .frame(width: 22, height: 22)
                                                     VStack(alignment: .leading, spacing: 2) {
                                                         Text(item.name)
@@ -1511,7 +1538,7 @@ struct FileRadarScreen: View {
                                                     .strokeBorder(active ? theme.accent : theme.panelBorder, lineWidth: active ? (theme.isHighContrast ? 1.5 : 1.2) : 1)
                                             )
                                         }
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(.wholeArea)
                                         .id(item.id)
                                     }
                                 }
@@ -1531,8 +1558,7 @@ struct FileRadarScreen: View {
                         if let cur = selectedFile {
                             HStack {
                                 Spacer()
-                                Image(nsImage: IconCache.icon(forPath: cur.path, size: 72))
-                                    .resizable()
+                                FileIcon(path: cur.path, size: 72)
                                     .frame(width: 72, height: 72)
                                 Spacer()
                             }
@@ -1543,10 +1569,10 @@ struct FileRadarScreen: View {
                                 metaLine("Modified", cur.modifiedLabel)
                                 metaLine("Path", compactDisplayPath(cur.path))
                             }
-                            if SafetyGuard.isProtectedPath(cur.path) {
+                            if request != nil && checkedRequest == request && removal == nil {
                                 HStack(spacing: 6) {
                                     Image(systemName: "lock.fill").font(.system(size: 11)).foregroundStyle(theme.warning)
-                                    Text("Protected system path cannot be moved to Trash.")
+                                    Text("Protected, unavailable or changed. Scan again to verify.")
                                         .font(theme.bodyFont(11.5))
                                         .foregroundStyle(theme.textMuted)
                                 }
@@ -1581,17 +1607,20 @@ struct FileRadarScreen: View {
                                 Spacer(minLength: 0)
                             }
                             HStack {
-                                Text("Space to Quick Look")
+                                Text(!model.largeFilesAreCurrent ? "Scan to verify" : request != checkedRequest ? "Checking file…" : "Space to Quick Look")
                                     .font(theme.monoFont(10.5))
                                     .foregroundStyle(theme.textMuted)
                                 Spacer()
                                 PrimaryActionButton(
                                     title: model.isDryRunMode ? "Preview Trash" : "Move to Trash",
                                     icon: model.isDryRunMode ? "eye" : "trash",
-                                    disabled: !canTrashSelected
+                                    disabled: removal == nil
                                 ) {
-                                    if let cur = selectedFile {
-                                        model.trashSinglePath(cur.path, title: "Large File Cleanup · \(cur.name)")
+                                    guard let removal else { return }
+                                    if removal.request.preview {
+                                        model.trashSinglePath(removal)
+                                    } else {
+                                        pendingRemoval = removal
                                     }
                                 }
                             }
@@ -1602,6 +1631,29 @@ struct FileRadarScreen: View {
             }
         }
         .padding(18)
+        .task(id: request) {
+            pendingRemoval = nil
+            verifiedRemoval = nil
+            checkedRequest = nil
+            guard let request else { return }
+            let verified = await request.prepare()
+            guard !Task.isCancelled else { return }
+            verifiedRemoval = verified
+            checkedRequest = request
+        }
+        .confirmationDialog(
+            "Move to Trash?",
+            isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }),
+            presenting: pendingRemoval
+        ) { plan in
+            Button("Move to Trash", role: .destructive) {
+                guard plan.request == request else { return }
+                model.trashSinglePath(plan)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { plan in
+            Text("\(plan.request.item.path) · \(model.formatBytes(plan.request.item.bytes))")
+        }
         .quickLookPreview($quickLookURL)
         .focusable()
         .focusEffectDisabled()
@@ -1637,7 +1689,9 @@ struct FileRadarScreen: View {
 struct DuplicatesStudioScreen: View {
     @Environment(\.uiTheme) private var theme
     let model: FerroAppModel
-    @State private var selectedClusterId: String? = nil
+    @State private var savedGroup: DuplicateCluster?
+    @State private var missingGroupID: String?
+    @State private var pendingRemoval: DuplicateRemoval?
     @State private var quickLookURL: URL? = nil
 
     private static let minSizeOptions: [ThemedMenuOption<Int>] = [
@@ -1652,14 +1706,12 @@ struct DuplicatesStudioScreen: View {
         ThemedMenuOption(value: "shortest", label: "Shortest Path"),
     ]
 
-    private var selectedCluster: DuplicateCluster? {
-        if let id = selectedClusterId, let hit = model.duplicateClusters.first(where: { $0.id == id }) { return hit }
-        return model.duplicateClusters.first
-    }
-
     private var toolbarStatusText: String {
-        if model.isScanningDuplicates {
-            return "Scope: \(compactDisplayPath(model.duplicateScanRoot))"
+        if model.isRestoringDuplicates { return "Loading saved results…" }
+        if model.duplicatePageBusy || model.duplicateScanFailed { return model.duplicateScanProgressText }
+        if !model.hasCurrentDuplicateResult, !model.duplicateClusters.isEmpty,
+           let saved = model.screenCachedAt["files_duplicates"] {
+            return "Saved \(saved.formatted(date: .abbreviated, time: .shortened))"
         }
         if !model.duplicateScanProgressText.isEmpty && model.totalDuplicateClusterCount == 0 {
             return model.duplicateScanProgressText
@@ -1670,26 +1722,22 @@ struct DuplicatesStudioScreen: View {
     private func stepClusterSelection(delta: Int) {
         let clusters = model.duplicateClusters
         guard !clusters.isEmpty else { return }
-        let curIndex = selectedClusterId.flatMap { id in clusters.firstIndex(where: { $0.id == id }) } ?? 0
+        let curIndex = model.selectedDuplicateClusterId.flatMap { id in clusters.firstIndex(where: { $0.id == id }) } ?? 0
         let nextIndex = min(clusters.count - 1, max(0, curIndex + delta))
-        selectedClusterId = clusters[nextIndex].id
-    }
-
-    private func keptCopyId(in cluster: DuplicateCluster) -> String {
-        switch model.dupRule {
-        case "oldest": return cluster.copies.min(by: { $0.modified < $1.modified })?.id ?? cluster.copies[0].id
-        case "shortest": return cluster.copies.min(by: { $0.path.count < $1.path.count })?.id ?? cluster.copies[0].id
-        default: return cluster.copies.max(by: { $0.modified < $1.modified })?.id ?? cluster.copies[0].id
-        }
+        model.selectedDuplicateClusterId = clusters[nextIndex].id
     }
 
     var body: some View {
+        let clusters = model.duplicateClusters
+        let selection = model.selectedDuplicateClusterId.flatMap { id in clusters.first(where: { $0.id == id }) } ?? clusters.first
+        let savedID = selection?.savedCopyCount == nil ? nil : selection?.id
+        let selectedCluster = savedID == nil ? selection : (savedGroup?.id == savedID ? savedGroup : nil)
         VStack(spacing: 14) {
             // Full-width top toolbar bar above 2-pane split (prevents wrapping inside narrow left rail)
             SurfacePanel(padding: 12) {
                 HStack(spacing: 10) {
                         Circle()
-                            .fill(model.isScanningDuplicates ? theme.accent : (model.totalDuplicateClusterCount == 0 ? theme.textMuted : theme.success))
+                            .fill(model.duplicatePageBusy ? theme.accent : (model.hasCurrentDuplicateResult && model.totalDuplicateClusterCount > 0 ? theme.success : theme.textMuted))
                             .frame(width: 7, height: 7)
 
                         if model.totalDuplicateClusterCount > 0 {
@@ -1697,7 +1745,7 @@ struct DuplicatesStudioScreen: View {
                                 Text(model.formatBytes(model.totalDuplicateWastedBytes))
                                     .font(theme.numericFont(14, weight: .bold))
                                     .foregroundStyle(theme.accent)
-                                Text("reclaimable")
+                                Text(model.canRemoveDuplicates ? "reclaimable" : "estimated")
                                     .font(theme.bodyFont(11.5))
                                     .foregroundStyle(theme.textMuted)
                                 Text("·")
@@ -1748,10 +1796,10 @@ struct DuplicatesStudioScreen: View {
                         }
 
                         SecondaryActionButton(
-                            title: model.isScanningDuplicates ? "Stop" : "Scan",
-                            icon: model.isScanningDuplicates ? "stop.fill" : "magnifyingglass"
+                            title: model.duplicatePageBusy ? "Stop" : "Scan",
+                            icon: model.duplicatePageBusy ? "stop.fill" : "magnifyingglass"
                         ) {
-                            if model.isScanningDuplicates {
+                            if model.duplicatePageBusy {
                                 model.cancelDuplicateScan()
                             } else {
                                 model.startDuplicateScan()
@@ -1768,19 +1816,19 @@ struct DuplicatesStudioScreen: View {
                                 .font(theme.monoFont(11, weight: .medium))
                                 .foregroundStyle(theme.textMuted)
                             Spacer()
-                            if model.isScanningDuplicates {
-                                Text("Scanning…")
+                            if model.duplicatePageBusy {
+                                Text(model.isRestoringDuplicates ? "Loading…" : "Scanning…")
                                     .font(theme.monoFont(11))
                                     .foregroundStyle(theme.accent)
                             } else if !model.duplicateClusters.isEmpty {
-                                Text("By wasted")
+                                Text(model.canRemoveDuplicates ? "By wasted space" : "Previous results")
                                     .font(theme.monoFont(11))
                                     .foregroundStyle(theme.textMuted)
                             }
                         }
 
-                        if model.isScanningDuplicates && model.duplicateClusters.isEmpty {
-                            Text("Duplicate groups will appear here once verification finishes.")
+                        if model.duplicatePageBusy && model.duplicateClusters.isEmpty {
+                            Text(model.isRestoringDuplicates ? "Loading saved results…" : "Checking files for matches…")
                                 .font(theme.bodyFont(12.5))
                                 .foregroundStyle(theme.textMuted)
                                 .padding(.top, 4)
@@ -1790,6 +1838,11 @@ struct DuplicatesStudioScreen: View {
                                 .font(theme.bodyFont(12.5))
                                 .foregroundStyle(theme.textSecondary)
                                 .padding(.top, 4)
+                            Spacer()
+                        } else if model.duplicateClusters.isEmpty && !model.hasCurrentDuplicateResult {
+                            Text("Scan to check this folder for duplicates.")
+                                .font(theme.bodyFont(12.5))
+                                .foregroundStyle(theme.textMuted)
                             Spacer()
                         } else if model.duplicateClusters.isEmpty {
                             Text("No exact SHA-256 duplicates \(duplicateMinSizeLabel(model.duplicateMinKB)) in \(compactDisplayPath(model.duplicateScanRoot)).")
@@ -1801,12 +1854,11 @@ struct DuplicatesStudioScreen: View {
                                 ScrollView {
                                     LazyVStack(spacing: 8) {
                                         ForEach(model.duplicateClusters) { c in
-                                            let active = c.id == selectedCluster?.id
-                                            Button { selectedClusterId = c.id } label: {
+                                            let active = c.id == selection?.id
+                                            Button { model.selectedDuplicateClusterId = c.id } label: {
                                                 HStack(spacing: 10) {
                                                     if let samplePath = c.copies.first?.path {
-                                                        Image(nsImage: IconCache.icon(forPath: samplePath, size: 24))
-                                                            .resizable()
+                                                        FileIcon(path: samplePath, size: 24)
                                                             .frame(width: 22, height: 22)
                                                     }
                                                     VStack(alignment: .leading, spacing: 3) {
@@ -1815,7 +1867,7 @@ struct DuplicatesStudioScreen: View {
                                                             .foregroundStyle(theme.textPrimary)
                                                             .lineLimit(1)
                                                             .truncationMode(.middle)
-                                                        Text("\(c.copies.count) copies · \(model.formatBytes(c.wastedBytes)) wasted")
+                                                        Text("\(c.copyCount) copies · \(model.formatBytes(c.wastedBytes)) wasted")
                                                             .font(theme.monoFont(11))
                                                             .foregroundStyle(active ? theme.accent : theme.textMuted)
                                                     }
@@ -1832,12 +1884,12 @@ struct DuplicatesStudioScreen: View {
                                                         )
                                                 )
                                             }
-                                            .buttonStyle(.plain)
+                                            .buttonStyle(.wholeArea)
                                             .id(c.id)
                                         }
                                     }
                                 }
-                                .onChange(of: selectedClusterId) { _, nextId in
+                                .onChange(of: model.selectedDuplicateClusterId) { _, nextId in
                                     if let nextId {
                                         proxy.scrollTo(nextId)
                                     }
@@ -1849,9 +1901,8 @@ struct DuplicatesStudioScreen: View {
                 .frame(width: 330)
 
                 SurfacePanel(padding: 18) {
-                    if let cur = selectedCluster {
-                        let keepId = keptCopyId(in: cur)
-                        let trashPaths = cur.copies.filter { $0.id != keepId }.map(\.path)
+                    if let cur = selectedCluster, let keepId = model.keptCopyId(in: cur) {
+                        let removalCount = cur.copies.count - 1
                         VStack(alignment: .leading, spacing: 14) {
                             HStack(spacing: 12) {
                                 VStack(alignment: .leading, spacing: 2) {
@@ -1860,7 +1911,7 @@ struct DuplicatesStudioScreen: View {
                                         .foregroundStyle(theme.textPrimary)
                                         .lineLimit(1)
                                         .truncationMode(.middle)
-                                    Text("\(model.formatBytes(cur.eachBytes)) each · SHA-256 verified identical").font(theme.monoFont(11.5)).foregroundStyle(theme.textMuted)
+                                    Text("\(model.formatBytes(cur.eachBytes)) each · \(model.hasCurrentDuplicateResult ? "SHA-256 verified identical" : "Awaiting verification")").font(theme.monoFont(11.5)).foregroundStyle(theme.textMuted)
                                 }
                                 Spacer()
                                 ThemedSegmentedControl(selection: model.dupRule, options: Self.keepRuleOptions) {
@@ -1869,7 +1920,7 @@ struct DuplicatesStudioScreen: View {
                             }
 
                             ScrollView {
-                                VStack(spacing: 8) {
+                                LazyVStack(spacing: 8) {
                                     ForEach(cur.copies) { copy in
                                         let kept = copy.id == keepId
                                         HStack(spacing: 12) {
@@ -1909,7 +1960,7 @@ struct DuplicatesStudioScreen: View {
                                                     .frame(width: 24, height: 24)
                                                     .contentShape(Rectangle())
                                             }
-                                            .buttonStyle(.plain)
+                                            .buttonStyle(.wholeArea)
                                             .help("Quick Look copy")
                                         }
                                         .padding(12)
@@ -1926,7 +1977,9 @@ struct DuplicatesStudioScreen: View {
                             }
 
                             HStack(spacing: 10) {
-                                Text("\(trashPaths.count) of \(cur.copies.count) copies selected · \(model.formatBytes(cur.wastedBytes)) \(model.isDryRunMode ? "preview" : "freed")")
+                                Text(model.canRemoveDuplicates
+                                    ? "\(removalCount) selected · \(model.formatBytes(cur.wastedBytes)) estimated"
+                                    : model.isVerifyingRemoval ? "Verifying copies…" : model.duplicatePageBusy ? "Checking files…" : "Scan to verify copies")
                                     .font(theme.monoFont(12))
                                     .foregroundStyle(theme.textSecondary)
                                 Spacer()
@@ -1936,20 +1989,32 @@ struct DuplicatesStudioScreen: View {
                                     }
                                 }
                                 PrimaryActionButton(
-                                    title: model.isDryRunMode ? "Preview Remove" : "Trash \(trashPaths.count) Copies",
+                                    title: model.isDryRunMode ? "Preview Remove" : "Trash \(removalCount) Copies",
                                     icon: model.isDryRunMode ? "eye" : "trash",
-                                    disabled: trashPaths.isEmpty
+                                    disabled: removalCount == 0 || !model.canRemoveDuplicates
                                 ) {
-                                    model.trashDuplicateCopies(trashPaths, clusterName: cur.name)
+                                    guard let plan = model.duplicateRemoval(for: cur) else { return }
+                                    if plan.preview {
+                                        model.confirmDuplicateRemoval(plan)
+                                    } else {
+                                        pendingRemoval = plan
+                                    }
                                 }
                             }
                         }
                     } else {
                         VStack(spacing: 10) {
                             Spacer()
-                            if model.isScanningDuplicates {
+                            if let savedID {
+                                if missingGroupID == savedID {
+                                    Text("Saved copies unavailable. Scan to refresh.")
+                                        .foregroundStyle(theme.textSecondary)
+                                } else {
+                                    ProgressView("Loading saved copies…")
+                                }
+                            } else if model.duplicatePageBusy {
                                 ProgressView()
-                                Text(model.duplicateScanProgressText.isEmpty ? "Hashing candidate duplicate buckets…" : model.duplicateScanProgressText)
+                                Text(model.isRestoringDuplicates ? "Loading saved results…" : model.duplicateScanProgressText)
                                     .font(theme.bodyFont(13))
                                     .foregroundStyle(theme.textSecondary)
                             } else if model.duplicateScanWasStopped {
@@ -1970,7 +2035,30 @@ struct DuplicatesStudioScreen: View {
             }
         }
         .padding(18)
+        .task(id: savedID) {
+            savedGroup = nil
+            missingGroupID = nil
+            guard let savedID, let selection else { return }
+            let detail = await model.savedDuplicateGroup(selection)
+            guard !Task.isCancelled else { return }
+            savedGroup = detail
+            if detail == nil { missingGroupID = savedID }
+        }
         .quickLookPreview($quickLookURL)
+        .confirmationDialog(
+            "Move duplicate copies to Trash?",
+            isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }),
+            titleVisibility: .visible,
+            presenting: pendingRemoval
+        ) { plan in
+            Button("Move \(plan.group.copies.count - 1) Copies to Trash", role: .destructive) {
+                guard selectedCluster?.id == plan.group.id else { return }
+                model.confirmDuplicateRemoval(plan)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { plan in
+            Text("Keep \(plan.keeper.path). FerroDisk will verify the other copies before moving them.")
+        }
         .focusable()
         .focusEffectDisabled()
         .onKeyPress(.space) {
@@ -1994,7 +2082,7 @@ struct DuplicatesStudioScreen: View {
 
 // MARK: - Screen 05: Storage -> Disk Sunburst (Live Interactive Drill-Down)
 
-private struct SunburstArc: Identifiable {
+struct SunburstArc: Identifiable, Sendable {
     let slice: FolderSlice
     let index: Int
     let startOffsetDeg: Double // [0, 360) clockwise from 12 o'clock
@@ -2041,7 +2129,7 @@ private struct SunburstCenterHubShape: Shape {
     }
 }
 
-private enum SunburstHitResult {
+enum SunburstHitResult: Sendable {
     case wedge(SunburstArc)
     case centerHub
     case outside
@@ -2083,76 +2171,52 @@ private struct SunburstBreadcrumbChip: View {
                         )
                 )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.wholeArea)
         .onHover { isHovered = $0 }
         .allowsHitTesting(!isCurrent)
     }
 }
 
-struct DiskSunburstScreen: View {
-    @Environment(\.uiTheme) private var theme
-    let model: FerroAppModel
-    @State private var selectedSliceId: String? = nil
-    @State private var hoveredSliceId: String? = nil
-    @State private var hoveredCenterHub: Bool = false
-    @State private var hoverLocation: CGPoint? = nil
+/// Rendering and hit testing consume the same immutable snapshot, including during pointer movement.
+struct SunburstChart: Sendable {
+    let topSlices: [FolderSlice]
+    let totalBytes: Int64
+    let totalFiles: Int64
+    let totalDirectories: Int64
+    let arcs: [SunburstArc]
 
-    private var breadcrumbSegments: [SunburstBreadcrumbSegment] {
-        let std = URL(fileURLWithPath: model.sunburstRoot).standardizedFileURL.path
-        var segments: [SunburstBreadcrumbSegment] = [
-            SunburstBreadcrumbSegment(id: "/", label: "/", path: "/"),
-        ]
-        guard std != "/" else { return segments }
-        var running = ""
-        for part in std.split(separator: "/") {
-            running += "/\(part)"
-            segments.append(SunburstBreadcrumbSegment(id: running, label: String(part), path: running))
+    init(slices: [FolderSlice]) {
+        var bytes: Int64 = 0
+        var files: Int64 = 0
+        var directories: Int64 = 0
+        for slice in slices {
+            bytes += slice.bytes
+            files += slice.fileCount
+            directories += slice.dirCount + (slice.isDirectory ? 1 : 0)
         }
-        return segments
-    }
+        totalBytes = bytes
+        totalFiles = files
+        totalDirectories = directories
+        topSlices = Array(slices.prefix(8))
 
-    private var topSlices: [FolderSlice] { Array(model.sunburstSlices.prefix(8)) }
-    private var totalBytes: Int64 { max(1, model.sunburstSlices.reduce(0) { $0 + $1.bytes }) }
-
-    /// Shared polar geometry used by both vector Shape rendering and interactive hit-testing so angles never drift.
-    private var sliceArcs: [SunburstArc] {
-        let slices = topSlices
-        guard !slices.isEmpty else { return [] }
-        let sum = Double(max(1, slices.reduce(0) { $0 + $1.bytes }))
-        let minDeg = slices.count <= 12 ? 6.0 : 3.0
-        let reserved = minDeg * Double(slices.count)
-        let distributable = max(0.0, 360.0 - reserved)
-
+        let shownBytes = Double(max(1, topSlices.reduce(0) { $0 + $1.bytes }))
+        let minimum = 6.0
+        let available = 360.0 - minimum * Double(topSlices.count)
         var cursor = 0.0
         var result: [SunburstArc] = []
-        result.reserveCapacity(slices.count)
-        for (idx, slice) in slices.enumerated() {
-            let frac = Double(slice.bytes) / sum
-            let sweep = minDeg + frac * distributable
-            let end = (idx == slices.count - 1) ? 360.0 : min(360.0, cursor + sweep)
+        for (index, slice) in topSlices.enumerated() {
+            let sweep = minimum + Double(slice.bytes) / shownBytes * available
+            let end = index == topSlices.count - 1 ? 360.0 : min(360.0, cursor + sweep)
             result.append(SunburstArc(
-                slice: slice,
-                index: idx,
-                startOffsetDeg: cursor,
-                endOffsetDeg: end,
-                fraction: Double(slice.bytes) / Double(totalBytes)
+                slice: slice, index: index, startOffsetDeg: cursor, endOffsetDeg: end,
+                fraction: Double(slice.bytes) / Double(max(1, bytes))
             ))
             cursor = end
         }
-        return result
+        arcs = result
     }
 
-    private var activeFocusSlice: FolderSlice? {
-        if let hoverId = hoveredSliceId, let hit = topSlices.first(where: { $0.id == hoverId }) {
-            return hit
-        }
-        if let selId = selectedSliceId, let hit = topSlices.first(where: { $0.id == selId }) {
-            return hit
-        }
-        return nil
-    }
-
-    private func hitTest(point: CGPoint, in size: CGSize) -> SunburstHitResult {
+    func hitTest(point: CGPoint, in size: CGSize) -> SunburstHitResult {
         let center = CGPoint(x: size.width / 2, y: size.height / 2)
         let dx = point.x - center.x
         let dy = point.y - center.y
@@ -2172,19 +2236,52 @@ struct DiskSunburstScreen: View {
         var clockwiseFromTop = rawDeg + 90.0
         if clockwiseFromTop < 0 { clockwiseFromTop += 360.0 }
 
-        for arc in sliceArcs {
+        for arc in arcs {
             if clockwiseFromTop >= arc.startOffsetDeg && clockwiseFromTop < arc.endOffsetDeg {
                 return .wedge(arc)
             }
         }
-        if let last = sliceArcs.last {
-            return .wedge(last)
-        }
         return .outside
+    }
+}
+
+struct DiskSunburstScreen: View {
+    let model: FerroAppModel
+
+    var body: some View {
+        InteractiveSunburst(model: model, chart: SunburstChart(slices: model.sunburstSlices))
+    }
+}
+
+private struct InteractiveSunburst: View {
+    @Environment(\.uiTheme) private var theme
+    let model: FerroAppModel
+    let chart: SunburstChart
+    @State private var selectedSliceId: String? = nil
+    @State private var hoveredSliceId: String? = nil
+    @State private var hoveredCenterHub: Bool = false
+    @State private var hoverLocation: CGPoint? = nil
+
+    private var breadcrumbSegments: [SunburstBreadcrumbSegment] {
+        let std = URL(fileURLWithPath: model.sunburstRoot).standardizedFileURL.path
+        var segments: [SunburstBreadcrumbSegment] = [
+            SunburstBreadcrumbSegment(id: "/", label: "/", path: "/"),
+        ]
+        guard std != "/" else { return segments }
+        var running = ""
+        for part in std.split(separator: "/") {
+            running += "/\(part)"
+            segments.append(SunburstBreadcrumbSegment(id: running, label: String(part), path: running))
+        }
+        return segments
+    }
+
+    private var activeFocusArc: SunburstArc? {
+        chart.arcs.first { $0.id == (hoveredSliceId ?? selectedSliceId) }
     }
 
     private func handleTap(at location: CGPoint, in size: CGSize) {
-        switch hitTest(point: location, in: size) {
+        switch chart.hitTest(point: location, in: size) {
         case .wedge(let arc):
             if selectedSliceId == arc.slice.id && arc.slice.isDirectory {
                 selectedSliceId = nil
@@ -2240,7 +2337,7 @@ struct DiskSunburstScreen: View {
                     .padding(.vertical, 1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if model.isAnalyzingSunburst && !topSlices.isEmpty {
+                if model.isAnalyzingSunburst && !chart.topSlices.isEmpty {
                     Circle()
                         .fill(theme.accent)
                         .frame(width: 6, height: 6)
@@ -2280,7 +2377,7 @@ struct DiskSunburstScreen: View {
             HStack(spacing: 18) {
                 SurfacePanel(padding: 20) {
                     GeometryReader { geo in
-                        let arcs = sliceArcs
+                        let arcs = chart.arcs
                         ZStack {
                             if model.isAnalyzingSunburst && arcs.isEmpty {
                                 VStack(spacing: 10) {
@@ -2358,7 +2455,7 @@ struct DiskSunburstScreen: View {
                                     switch phase {
                                     case .active(let loc):
                                         hoverLocation = loc
-                                        switch hitTest(point: loc, in: geo.size) {
+                                        switch chart.hitTest(point: loc, in: geo.size) {
                                         case .wedge(let arc):
                                             hoveredSliceId = arc.slice.id
                                             hoveredCenterHub = false
@@ -2390,8 +2487,9 @@ struct DiskSunburstScreen: View {
                                         Text("Parent Folder")
                                             .font(theme.bodyFont(11.5, weight: .semibold))
                                             .foregroundStyle(theme.textPrimary)
-                                    } else if let focus = activeFocusSlice {
-                                        let pct = Int((Double(focus.bytes) / Double(totalBytes) * 100.0).rounded())
+                                    } else if let arc = activeFocusArc {
+                                        let focus = arc.slice
+                                        let pct = Int((arc.fraction * 100.0).rounded())
                                         Text(model.formatBytes(focus.bytes))
                                             .font(theme.numericFont(19, weight: .bold))
                                             .foregroundStyle(theme.textPrimary)
@@ -2405,7 +2503,7 @@ struct DiskSunburstScreen: View {
                                             .font(theme.monoFont(10))
                                             .foregroundStyle(selectedSliceId == focus.id && focus.isDirectory ? theme.accent : theme.textMuted)
                                     } else {
-                                        Text(model.formatBytes(totalBytes))
+                                        Text(model.formatBytes(chart.totalBytes))
                                             .font(theme.numericFont(20, weight: .bold))
                                             .foregroundStyle(theme.textPrimary)
                                         Text(
@@ -2417,13 +2515,11 @@ struct DiskSunburstScreen: View {
                                         )
                                         .font(theme.monoFont(11))
                                         .foregroundStyle(model.sunburstBackedByLiveIndex ? theme.accent : theme.textMuted)
-                                        let totalFiles = model.sunburstSlices.reduce(0 as Int64) { $0 + $1.fileCount }
-                                        let totalDirs = model.sunburstSlices.reduce(0 as Int64) { $0 + $1.dirCount + ($1.isDirectory ? 1 : 0) }
-                                        if totalFiles > 0 {
+                                        if chart.totalFiles > 0 {
                                             Text(
                                                 model.sunburstRestrictedCount > 0
-                                                    ? "\(totalFiles.formatted()) files · \(model.sunburstRestrictedCount) restricted"
-                                                    : "\(totalFiles.formatted()) files · \(totalDirs.formatted()) dirs"
+                                                    ? "\(chart.totalFiles.formatted()) files · \(model.sunburstRestrictedCount) restricted"
+                                                    : "\(chart.totalFiles.formatted()) files · \(chart.totalDirectories.formatted()) dirs"
                                             )
                                                 .font(theme.monoFont(10))
                                                 .foregroundStyle(theme.textMuted)
@@ -2433,10 +2529,9 @@ struct DiskSunburstScreen: View {
                                 .allowsHitTesting(false)
 
                                 // Floating themed wedge hover tooltip (name · size · %)
-                                if let hoverId = hoveredSliceId,
-                                   let hovered = topSlices.first(where: { $0.id == hoverId }),
-                                   let loc = hoverLocation {
-                                    let rawPct = Double(hovered.bytes) / Double(totalBytes) * 100.0
+                                if hoveredSliceId != nil, let arc = activeFocusArc, let loc = hoverLocation {
+                                    let hovered = arc.slice
+                                    let rawPct = arc.fraction * 100.0
                                     let pctLabel = rawPct >= 1.0 ? "\(Int(rawPct.rounded()))%" : "<1%"
                                     let clampedX = min(max(loc.x, 118), max(118, geo.size.width - 118))
                                     let clampedY = loc.y < 52 ? loc.y + 30 : loc.y - 30
@@ -2487,8 +2582,8 @@ struct DiskSunburstScreen: View {
                     SurfacePanel(padding: 12) {
                         ScrollView {
                             LazyVStack(spacing: 8) {
-                                ForEach(topSlices) { f in
-                                    let isSelected = (selectedSliceId ?? topSlices.first?.id) == f.id
+                                ForEach(chart.topSlices) { f in
+                                    let isSelected = (selectedSliceId ?? chart.topSlices.first?.id) == f.id
                                     let isHovered = hoveredSliceId == f.id
                                     let active = isHovered || (hoveredSliceId == nil && isSelected)
                                     let staged = model.stagedSunburstPaths.contains(f.path)
@@ -2519,25 +2614,23 @@ struct DiskSunburstScreen: View {
                                                         Capsule().fill(theme.meterTrack)
                                                         Capsule()
                                                             .fill(active ? theme.accent : theme.borderStrong)
-                                                            .frame(width: max(8, geo.size.width * CGFloat(Double(f.bytes) / Double(max(1, topSlices.first?.bytes ?? 1)))))
+                                                            .frame(width: max(8, geo.size.width * CGFloat(Double(f.bytes) / Double(max(1, chart.topSlices.first?.bytes ?? 1)))))
                                                     }
                                                 }
                                                 .frame(height: 5)
                                             }
                                         }
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(.wholeArea)
 
                                         Button {
-                                            if staged {
-                                                model.stagedSunburstPaths.remove(f.path)
-                                            } else {
-                                                model.stagedSunburstPaths.insert(f.path)
-                                            }
+                                            Task { await model.toggleSunburstStage(f) }
                                         } label: {
-                                            Image(systemName: staged ? "checkmark.circle.fill" : "plus.circle")
+                                            Image(systemName: staged ? "checkmark.square.fill" : "square")
                                                 .foregroundStyle(staged ? theme.accent : theme.textMuted)
                                         }
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(.wholeArea)
+                                        .disabled(!model.canStageSunburst)
+                                        .accessibilityLabel(staged ? "Unstage \(f.name)" : "Stage \(f.name)")
                                     }
                                     .padding(9)
                                     .background(
@@ -2560,32 +2653,63 @@ struct DiskSunburstScreen: View {
                         }
                     }
 
-                    SurfacePanel(elevated: true, padding: 14) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("\(model.stagedSunburstPaths.count) items staged")
-                                    .font(theme.monoFont(12, weight: .medium))
-                                    .foregroundStyle(theme.textPrimary)
-                                Text(model.stagedSunburstPaths.isEmpty
-                                    ? "Click a wedge to inspect, or + to stage"
-                                    : (model.isDryRunMode ? "Dry-run preview ready (no files moved)" : "Ready to move staged items to Trash"))
-                                    .font(theme.bodyFont(11))
-                                    .foregroundStyle(theme.textMuted)
-                            }
-                            Spacer()
-                            PrimaryActionButton(
-                                title: model.isDryRunMode ? "Preview Staged" : "Trash Staged",
-                                icon: model.isDryRunMode ? "eye" : "trash",
-                                disabled: model.stagedSunburstPaths.isEmpty
-                            ) {
-                                model.trashStagedSunburst()
-                            }
-                        }
-                    }
+                    SunburstStagingBar(model: model)
                 }
                 .frame(width: 410)
             }
         }
         .padding(18)
+    }
+}
+
+private struct SunburstStagingBar: View {
+    @Environment(\.uiTheme) private var theme
+    let model: FerroAppModel
+    @State private var pending: SunburstRemoval?
+
+    private var detail: String {
+        if model.isMovingSunburst { return "Moving items to Trash…" }
+        if model.isStagingSunburst { return "Checking item…" }
+        if model.isAnalyzingSunburst { return "Wait for the scan to finish." }
+        if !model.canStageSunburst { return "Rescan to verify these items." }
+        if model.stagedSunburstPaths.isEmpty { return "Select items using the checkboxes." }
+        return model.isDryRunMode ? "Preview only" : "Review before moving to Trash."
+    }
+
+    var body: some View {
+        let plan = model.sunburstConfirmation
+        SurfacePanel(elevated: true, padding: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(model.stagedSunburstPaths.count) items staged")
+                        .font(theme.monoFont(12, weight: .medium))
+                        .foregroundStyle(theme.textPrimary)
+                    Text(detail).font(theme.bodyFont(11)).foregroundStyle(theme.textMuted)
+                }
+                Spacer()
+                PrimaryActionButton(
+                    title: model.isDryRunMode ? "Preview Staged" : "Trash Staged",
+                    icon: model.isDryRunMode ? "eye" : "trash",
+                    disabled: plan == nil
+                ) {
+                    guard let plan else { return }
+                    if plan.preview { model.trashStagedSunburst(plan) }
+                    else { pending = plan }
+                }
+            }
+        }
+        .onChange(of: plan) { _, current in
+            if pending != current { pending = nil }
+        }
+        .confirmationDialog(
+            "Move staged items to Trash?",
+            isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+            presenting: pending
+        ) { approval in
+            Button("Move to Trash", role: .destructive) { model.trashStagedSunburst(approval) }
+            Button("Cancel", role: .cancel) {}
+        } message: { approval in
+            Text(approval.paths.joined(separator: "\n"))
+        }
     }
 }
