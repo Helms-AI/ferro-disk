@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FerroDisk: take back your Mac's disk, one piece at a time</title>
+    <meta name="description" content="FerroDisk shows what fills your Mac, plans a cleanup before it touches anything, and moves files to the Trash instead of deleting them." />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon-32.png" sizes="32x32" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="preload" as="image" href="/images/closed.avif" type="image/avif" />
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body data-theme="dark">
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="bar">
+      <a class="name" href="#main"><svg viewBox="0 0 64 64" width="26" height="26" aria-hidden="true"><path fill="currentColor" d="M30.5 6.05A26 26 0 1 0 57.95 33.5H42.9A11 11 0 1 1 30.5 21.1Z"/><path fill="var(--color-accent)" d="M33.5 6.05A26 26 0 0 1 57.95 30.5H42.9A11 11 0 0 0 33.5 21.1Z"/></svg>FerroDisk</a>
+      <nav aria-label="Page"><a href="#try">Try it</a><a href="#speed">Speed</a><a href="#agents">Agents</a></nav>
+    </header>
+    <main id="main">
+      <section class="cut" data-scene>
+        <div class="hold" data-pin>
+          <div class="platter" role="img" aria-label="A steel disk made of seven fitted segments. One segment slides out with glowing red edges.">
+            <img class="closed" src="/images/closed.avif" alt="" width="1672" height="941" />
+            <img class="loose" src="/images/cut.avif" alt="" width="1672" height="941" />
+            <img class="open" src="/images/open.avif" alt="" width="1672" height="941" />
+          </div>
+          <div class="beat first">
+            <h1>Your disk is full. Of what?</h1>
+            <p class="lead">FerroDisk shows every piece, and cuts loose only the ones you pick.</p>
+            <p><a class="button" href="https://github.com/Helms-AI/ferro-disk">Get the source</a></p>
+          </div>
+          <div class="beat second">
+            <h2>Some of it was never yours</h2>
+            <p>Build folders, package caches and old container images pile up quietly. FerroDisk finds them and says what each one is.</p>
+          </div>
+          <div class="beat third">
+            <h2>Only that piece moves</h2>
+            <p>What you chose goes to the Trash. Everything else sits exactly where it was.</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="try" class="try" data-theme="light">
+        <div class="intro">
+          <h2>Plan first. Then decide.</h2>
+          <p>Pick pieces of this sample disk. The rules are the real ones: a plan comes before any change, the first run is a rehearsal, and system folders are refused.</p>
+        </div>
+        <div class="bench">
+          <svg id="disk" viewBox="-222 -200 444 400" role="group" aria-label="Sample disk. Choose the pieces to clean up."></svg>
+          <div class="plan">
+            <p class="total"><output id="total">0 GB</output><span id="what">Nothing picked yet</span></p>
+            <ul id="picked"></ul>
+            <p id="says" aria-live="polite">Choose a piece of the disk.</p>
+            <div class="controls"><button id="next" type="button" disabled>Rehearse the plan</button><button id="again" type="button" class="quiet" hidden>Start again</button></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="tray" data-theme="light" data-scene>
+        <figure><img src="/images/tray.avif" alt="A cut steel wedge, still warm at its edges, set down whole in a steel tray." width="1264" height="843" loading="lazy" /></figure>
+        <div class="words">
+          <h2>Set aside, not thrown away</h2>
+          <p>Files go to the macOS Trash, so you can put them back. Empty the Trash when you are sure, and the space is yours. Each run leaves a receipt that says what moved and when.</p>
+        </div>
+      </section>
+
+      <section id="speed" class="speed" data-theme="dark" data-scene>
+        <h2><span class="count">1.36 million</span> files measured in 6.86 seconds</h2>
+        <dl>
+          <div><dt>Scanning for large files</dt><dd>197,600 files a second</dd></div>
+          <div><dt>Mapping a whole disk</dt><dd>2.11 million files in 12.58 seconds</dd></div>
+          <div><dt>Waiting in the background</dt><dd>0.0% CPU, 38 MB of memory</dd></div>
+        </dl>
+        <p class="source">From the project's <a href="https://github.com/Helms-AI/ferro-disk/blob/main/OPTIMIZATION_LEDGER.md">benchmark ledger</a>.</p>
+      </section>
+
+      <section id="agents" class="agents" data-theme="dark">
+        <h2>Your coding agent can ask. It can't just delete.</h2>
+        <div class="columns">
+          <p>FerroDisk comes with a local tool server of 15 tools. Eleven only read. The cleanup tools need a plan, and a plan works once.</p>
+          <pre><span>agent</span>  ferro_plan_cleanup
+<span>disk</span>   plan ready, nothing moved
+<span>agent</span>  ferro_execute_cleanup
+<span>disk</span>   <mark>rehearsal only: confirm to move to Trash</mark></pre>
+        </div>
+      </section>
+
+      <section class="end" data-theme="light">
+        <h2>Build it on your Mac</h2>
+        <pre>git clone https://github.com/Helms-AI/ferro-disk
+cd ferro-disk
+./install.sh</pre>
+        <p><a class="button" href="https://github.com/Helms-AI/ferro-disk#readme">Read the setup guide</a></p>
+      </section>
+    </main>
+    <footer data-theme="light"><p>FerroDisk is made by Helms AI.</p><p><a href="https://ferro.helms.ai">More from Ferro</a></p></footer>
+  </body>
+</html>
