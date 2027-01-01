@@ -16,10 +16,9 @@ struct FerroIrPayloadDTO: Decodable, Sendable {
     let renderer: String
     let contractId: String
     let title: String
-    let theme: FerroThemeTokensDTO
 
     enum CodingKeys: String, CodingKey {
-        case renderer, title, theme
+        case renderer, title
         case schemaVersion = "schema_version"
         case contractId = "contract_id"
     }
@@ -29,12 +28,11 @@ struct FerroRenderEnvelopeDTO: Decodable, Sendable {
     let kind: String
     let screen: String
     let pillar: String
-    let theme: String
     let auditOk: Bool
     let ir: FerroIrPayloadDTO
 
     enum CodingKeys: String, CodingKey {
-        case kind, screen, pillar, theme, ir
+        case kind, screen, pillar, ir
         case auditOk = "audit_ok"
     }
 }
@@ -255,8 +253,8 @@ final class FerroAppModel {
     private var selectedPage: String { showPreferencesSheet ? "settings" : activeScreen }
     var activeScreen: String = "storage_cleanup"
     var activePillar: String = "storage"
-    var theme: UiThemeStyle = UiThemeStyle(from: .defaultFerro)
-    var themeId: String = "ferro"
+    let appearance: DiskAppearance?
+    var theme: UiThemeStyle { appearance?.current ?? UiThemeStyle.system }
     var bridgeConnected: Bool = false
     var auditPassed: Bool = true
     var showPreferencesSheet: Bool = false
@@ -706,7 +704,8 @@ final class FerroAppModel {
     private var devFootprintGeneration: Int = 0
     private var completedDevFootprintGeneration: Int?
 
-    init(screenCache: ScreenStateCacheStore = .shared, startServices: Bool = true) {
+    init(screenCache: ScreenStateCacheStore = .shared, startServices: Bool = true, appearance: DiskAppearance? = nil) {
+        self.appearance = appearance
         self.settingsWriter = startServices ? .standard : nil
         self.screenCache = screenCache
         self.duplicateArchive = DuplicateArchive(store: screenCache)
@@ -956,9 +955,8 @@ final class FerroAppModel {
         }
     }
 
-    func switchTheme(_ id: String) {
-        themeId = id
-        sendCommand(["op": "theme", "theme_id": id])
+    func switchTheme(_ id: String?) {
+        appearance?.select(id)
     }
 
     func toggle(_ id: String) {
@@ -4077,14 +4075,12 @@ final class FerroAppModel {
         try? handle.write(contentsOf: data)
     }
 
-    private func consumeIrLine(_ line: String) {
+    func consumeIrLine(_ line: String) {
         guard let data = line.data(using: .utf8),
               let env = try? JSONDecoder().decode(FerroRenderEnvelopeDTO.self, from: data) else { return }
         // Navigation is committed locally. Delayed core acknowledgements may describe an older tab.
         guard env.screen == activeScreen else { return }
-        themeId = env.theme
         auditPassed = env.auditOk
-        theme = UiThemeStyle(from: env.ir.theme)
     }
 
     private func resolveCoreBinaryPath() -> String {

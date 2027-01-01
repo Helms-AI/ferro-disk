@@ -1,5 +1,6 @@
 import AppKit
 import CoreText
+import FerroUIThemeKit
 import SwiftUI
 
 // MARK: - Font Registration (Bundled OFL Fonts)
@@ -22,63 +23,18 @@ enum ThemeFonts {
     }
 }
 
-// MARK: - Pluggable Theme Contract (@ferro/theme@1 -> SwiftUI Environment)
+// MARK: - SwiftUI presentation of resolved Ferro themes
 
-struct FerroThemeTokensDTO: Decodable, Sendable, Equatable {
-    let id: String
-    let name: String
-    let isDark: Bool
-    let bgCanvas: String
-    let bgSurface: String
-    let bgElevated: String
-    let borderSubtle: String
-    let borderStrong: String
-    let textPrimary: String
-    let textSecondary: String
-    let textMuted: String
-    let accent: String
-    let accentFg: String
-    let success: String
-    let warning: String
-    let danger: String
-    let fontDisplay: String
-    let fontSans: String
-    let fontMono: String
-
-    enum CodingKeys: String, CodingKey {
-        case id, name, accent, success, warning, danger
-        case isDark = "is_dark"
-        case bgCanvas = "bg_canvas"
-        case bgSurface = "bg_surface"
-        case bgElevated = "bg_elevated"
-        case borderSubtle = "border_subtle"
-        case borderStrong = "border_strong"
-        case textPrimary = "text_primary"
-        case textSecondary = "text_secondary"
-        case textMuted = "text_muted"
-        case accentFg = "accent_fg"
-        case fontDisplay = "font_display"
-        case fontSans = "font_sans"
-        case fontMono = "font_mono"
-    }
-
-    static let defaultFerro = FerroThemeTokensDTO(
-        id: "ferro", name: "Ferro", isDark: true,
-        bgCanvas: "#0b0d12", bgSurface: "#131720", bgElevated: "#1c212e",
-        borderSubtle: "#272e3f", borderStrong: "#3e4860",
-        textPrimary: "#f1f5f9", textSecondary: "#a1adbf", textMuted: "#7c879b",
-        accent: "#dc2626", accentFg: "#ffffff",
-        success: "#34d399", warning: "#fbbf24", danger: "#f87171",
-        fontDisplay: "Syne", fontSans: "SF Pro", fontMono: "IBM Plex Mono"
-    )
-}
-
-/// Pure, swappable UI theme style derived from @ferro/theme@1 tokens.
-/// All UI components are unthemed structural shells that read exclusively from this environment value.
 struct UiThemeStyle: Sendable, Equatable {
+    static let system = UiThemeStyle()
+
     let id: String
     let name: String
-    let isDark: Bool
+    let colorScheme: ColorScheme?
+    var isDark: Bool { colorScheme == .dark }
+    let reducedMotion: Bool
+    let mediumDuration: TimeInterval
+    let spaceMd: CGFloat
     let canvas: Color
     let surface: Color
     let elevated: Color
@@ -94,58 +50,80 @@ struct UiThemeStyle: Sendable, Equatable {
     let danger: Color
     let displayFamily: String
     let monoFamily: String
+    let sansFamily: String
+    let isHighContrast: Bool
+    let buttonRadius: CGFloat
+    let inputRadius: CGFloat
+    let badgeRadius: CGFloat
+    let fastDuration: TimeInterval
     let radiusSm: CGFloat
     let radiusMd: CGFloat
     let radiusLg: CGFloat
 
-    init(from dto: FerroThemeTokensDTO) {
-        id = dto.id
-        name = dto.name
-        isDark = dto.isDark
-        canvas = Color(ferroHex: dto.bgCanvas)
-        surface = Color(ferroHex: dto.bgSurface)
-        elevated = Color(ferroHex: dto.bgElevated)
-        borderSubtle = Color(ferroHex: dto.borderSubtle)
-        borderStrong = Color(ferroHex: dto.borderStrong)
-        textPrimary = Color(ferroHex: dto.textPrimary)
-        textSecondary = Color(ferroHex: dto.textSecondary)
-        textMuted = Color(ferroHex: dto.textMuted)
-        accent = Color(ferroHex: dto.accent)
-        accentFg = Color(ferroHex: dto.accentFg)
-        success = Color(ferroHex: dto.success)
-        warning = Color(ferroHex: dto.warning)
-        danger = Color(ferroHex: dto.danger)
-        displayFamily = dto.fontDisplay.contains("Syne") ? "Syne" : ""
-        monoFamily = dto.fontMono.contains("IBM Plex Mono") ? "IBM Plex Mono" : ""
-        radiusSm = dto.id == "high-contrast" ? 4 : 6
-        radiusMd = dto.id == "high-contrast" ? 6 : 10
-        radiusLg = dto.id == "high-contrast" ? 8 : 12
+    /// System colors keep the shell usable if the bundled engine cannot initialize.
+    init(from snapshot: FerroThemeSnapshot? = nil) {
+        let tokens = snapshot?.tokens
+        id = snapshot?.id ?? "system"
+        name = snapshot?.name ?? "System"
+        colorScheme = snapshot.map { $0.mode == .light ? .light : .dark }
+        isHighContrast = snapshot?.mode == .highContrast
+        canvas = tokens.map { Color(ferroHex: $0.bgCanvas) } ?? Color(nsColor: .windowBackgroundColor)
+        surface = tokens.map { Color(ferroHex: $0.bgSurface) } ?? Color(nsColor: .controlBackgroundColor)
+        elevated = tokens.map { Color(ferroHex: $0.bgElevated) } ?? Color(nsColor: .textBackgroundColor)
+        borderSubtle = tokens.map { Color(ferroHex: $0.borderSubtle) } ?? Color(nsColor: .separatorColor)
+        borderStrong = tokens.map { Color(ferroHex: $0.borderStrong) } ?? .secondary
+        textPrimary = tokens.map { Color(ferroHex: $0.textPrimary) } ?? .primary
+        textSecondary = tokens.map { Color(ferroHex: $0.textSecondary) } ?? .secondary
+        textMuted = tokens.map { Color(ferroHex: $0.textMuted) } ?? .secondary
+        accent = tokens.map { Color(ferroHex: $0.accent) } ?? Color(nsColor: .controlAccentColor)
+        accentFg = tokens.map { Color(ferroHex: $0.accentFg) } ?? Color(nsColor: .selectedMenuItemTextColor)
+        success = tokens.map { Color(ferroHex: $0.success) } ?? Color(nsColor: .systemGreen)
+        warning = tokens.map { Color(ferroHex: $0.warning) } ?? Color(nsColor: .systemOrange)
+        danger = tokens.map { Color(ferroHex: $0.danger) } ?? Color(nsColor: .systemRed)
+        displayFamily = Self.family(tokens?.fontDisplay)
+        monoFamily = Self.family(tokens?.fontMono)
+        sansFamily = Self.family(tokens?.fontSans)
+        radiusSm = CGFloat(tokens?.radiusSm ?? 4)
+        radiusMd = isHighContrast ? 6 : 10
+        radiusLg = isHighContrast ? 8 : 12
+        buttonRadius = CGFloat(tokens?.atomButtonRadiusPx ?? 4)
+        inputRadius = CGFloat(tokens?.atomInputRadiusPx ?? 4)
+        badgeRadius = CGFloat(tokens?.atomBadgeRadiusPx ?? 4)
+        spaceMd = CGFloat(tokens?.spaceMd ?? 12)
+        reducedMotion = snapshot?.reducedMotion ?? true
+        fastDuration = Double(tokens?.durFastMs ?? 0) / 1000
+        mediumDuration = Double(tokens?.durMedMs ?? 0) / 1000
+    }
+
+    private static func family(_ stack: String?) -> String {
+        guard let first = stack?.split(separator: ",").first else { return "" }
+        let name = first.trimmingCharacters(in: CharacterSet(charactersIn: " \""))
+        return name == "-apple-system" || name == "SF Pro" ? "" : name
     }
 
     func displayFont(_ size: CGFloat, weight: Font.Weight = .bold) -> Font {
-        if !displayFamily.isEmpty, ThemeFonts.hasSyne {
+        if !displayFamily.isEmpty, displayFamily != "Syne" || ThemeFonts.hasSyne {
             return .custom(displayFamily, size: size).weight(weight)
         }
         return .system(size: size, weight: weight)
     }
 
     func monoFont(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        if !monoFamily.isEmpty, ThemeFonts.hasIbmPlexMono {
+        if !monoFamily.isEmpty, monoFamily != "IBM Plex Mono" || ThemeFonts.hasIbmPlexMono {
             return .custom(monoFamily, size: size).weight(weight)
         }
         return .system(size: size, weight: weight, design: .monospaced)
     }
 
     func bodyFont(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        .system(size: size, weight: weight)
+        if !sansFamily.isEmpty { return .custom(sansFamily, size: size).weight(weight) }
+        return .system(size: size, weight: weight)
     }
 
     /// Crisp tabular numeral font for metrics and counts (avoids Syne Bold's tiny geometric `0` looking like `o`).
     func numericFont(_ size: CGFloat, weight: Font.Weight = .bold) -> Font {
         .system(size: size, weight: weight).monospacedDigit()
     }
-
-    var isHighContrast: Bool { id == "high-contrast" }
 
     /// Crisp adaptive panel border ensuring strong edge definition in Light and High Contrast modes.
     var panelBorder: Color {
@@ -164,7 +142,7 @@ struct UiThemeStyle: Sendable, Equatable {
 }
 
 private struct UiThemeStyleKey: EnvironmentKey {
-    static let defaultValue: UiThemeStyle = UiThemeStyle(from: .defaultFerro)
+    static let defaultValue = UiThemeStyle.system
 }
 
 extension EnvironmentValues {
@@ -248,12 +226,12 @@ struct PrimaryActionButton: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
             .background(
-                RoundedRectangle(cornerRadius: theme.radiusSm + 2, style: .continuous)
+                RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
                     .fill(disabled ? theme.surface : theme.accent)
                     .shadow(color: disabled ? Color.clear : theme.accent.opacity(theme.isDark ? 0.35 : 0.18), radius: 8, y: 2)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: theme.radiusSm + 2, style: .continuous)
+                RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
                     .strokeBorder(disabled ? theme.panelBorder : Color.clear, lineWidth: theme.isHighContrast ? 1.5 : 1)
             )
         }
@@ -287,11 +265,11 @@ struct SecondaryActionButton: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .background(
-                RoundedRectangle(cornerRadius: theme.radiusSm + 2, style: .continuous)
+                RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
                     .fill(disabled ? theme.surface : (theme.isDark ? theme.elevated : theme.surface))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: theme.radiusSm + 2, style: .continuous)
+                RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
                     .strokeBorder(disabled ? theme.panelBorder : theme.controlBorder, lineWidth: theme.isHighContrast ? 1.5 : 1)
             )
         }
@@ -344,7 +322,7 @@ struct ThemedMenuPicker<T: Hashable>: View {
     var body: some View {
         Button {
             guard !disabled else { return }
-            withAnimation(.easeOut(duration: 0.14)) {
+            withAnimation(.easeOut(duration: theme.fastDuration)) {
                 isOpen.toggle()
             }
         } label: {
@@ -366,18 +344,18 @@ struct ThemedMenuPicker<T: Hashable>: View {
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(isOpen ? theme.accent : theme.textMuted)
                     .rotationEffect(.degrees(isOpen ? 180 : 0))
-                    .animation(.easeOut(duration: 0.15), value: isOpen)
+                    .animation(.easeOut(duration: theme.fastDuration), value: isOpen)
             }
             .padding(.horizontal, 11)
             .padding(.vertical, 7)
             .frame(width: width)
             .frame(minWidth: width == nil ? minWidth : nil, maxWidth: width == nil ? maxWidth : nil)
             .background(
-                RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
+                RoundedRectangle(cornerRadius: theme.inputRadius, style: .continuous)
                     .fill(disabled ? theme.surface : (theme.isDark ? theme.elevated : theme.surface))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
+                RoundedRectangle(cornerRadius: theme.inputRadius, style: .continuous)
                     .strokeBorder(
                         disabled
                             ? theme.panelBorder
@@ -385,7 +363,7 @@ struct ThemedMenuPicker<T: Hashable>: View {
                         lineWidth: (isOpen || theme.isHighContrast) ? 1.5 : 1
                     )
             )
-            .contentShape(RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: theme.inputRadius, style: .continuous))
         }
         .buttonStyle(.plain)
         .onHover { isTriggerHovered = $0 }
@@ -399,12 +377,12 @@ struct ThemedMenuPicker<T: Hashable>: View {
                 panelWidth: popoverWidth
             ) { chosen in
                 onSelect(chosen)
-                withAnimation(.easeOut(duration: 0.12)) {
+                withAnimation(.easeOut(duration: theme.fastDuration)) {
                     isOpen = false
                 }
             }
             .environment(\.uiTheme, theme)
-            .preferredColorScheme(theme.isDark ? .dark : .light)
+            .preferredColorScheme(theme.colorScheme)
             .presentationCompactAdaptation(.popover)
             .presentationBackground(theme.surface)
         }
@@ -551,11 +529,11 @@ struct ThemedSegmentedControl<T: Hashable>: View {
         }
         .padding(3)
         .background(
-            RoundedRectangle(cornerRadius: theme.radiusSm + 2, style: .continuous)
+            RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
                 .fill(theme.isDark ? theme.canvas : theme.elevated.opacity(0.8))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: theme.radiusSm + 2, style: .continuous)
+            RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
                 .strokeBorder(theme.panelBorder, lineWidth: theme.isHighContrast ? 1.5 : 1)
         )
     }
@@ -618,7 +596,7 @@ struct ThemedSwitch: View {
             }
             .frame(width: trackWidth, height: trackHeight)
             .contentShape(Capsule(style: .continuous))
-            .animation(.easeOut(duration: 0.14), value: isOn)
+            .animation(.easeOut(duration: theme.fastDuration), value: isOn)
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
@@ -771,7 +749,9 @@ struct FerroOverlayProgressBar: View {
                                 )
                             )
                             .frame(width: totalWidth * CGFloat(clamped), height: 3)
-                            .animation(.easeOut(duration: 0.24), value: clamped)
+                            .animation(.easeOut(duration: theme.mediumDuration), value: clamped)
+                    } else if theme.reducedMotion {
+                        Rectangle().fill(theme.accent)
                     } else {
                         let barWidth = max(72, totalWidth * 0.28)
                         Capsule(style: .continuous)
@@ -814,7 +794,7 @@ struct FerroOverlayProgressBar: View {
         .frame(maxWidth: .infinity)
         .frame(height: 3)
         .allowsHitTesting(false)
-        .animation(.easeInOut(duration: 0.22), value: state.isActive)
+        .animation(.easeInOut(duration: theme.mediumDuration), value: state.isActive)
     }
 }
 
