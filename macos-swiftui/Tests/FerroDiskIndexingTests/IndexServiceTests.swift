@@ -223,4 +223,18 @@ final class IndexServiceTests: XCTestCase {
         XCTAssertEqual(backend.status(from: .notFound), .notRegistered)
         XCTAssertEqual(backend.status(from: .enabled), .enabled)
     }
+
+    /// A running process may not notice that access was allowed. A new one does.
+    func testServiceEndsItsRunToPickUpNewDiskAccess() async throws {
+        let fixture = try makeFixture()
+        let blocked = IndexService(paths: fixture.paths, accessRetrySeconds: 0.1, hasFullDiskAccess: { false })
+        let ended = Flag(false)
+        let run = Task {
+            await blocked.run()
+            ended.current = true
+        }
+        let stopped = try await eventually { ended.current }
+        run.cancel()
+        XCTAssertTrue(stopped)
+    }
 }

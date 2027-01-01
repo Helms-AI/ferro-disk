@@ -13,6 +13,7 @@ public actor IndexService {
     private let coordinator: DiskIndexCoordinator
     private let writerLock: IndexWriterLock
     private let hasFullDiskAccess: @Sendable () -> Bool
+    private let accessRetrySeconds: TimeInterval
     private let startedAt = Date()
     private var settings: IndexServiceSettings
     private var state: IndexServiceState = .waitingForApp
@@ -20,11 +21,13 @@ public actor IndexService {
 
     public init(
         paths: IndexServicePaths = IndexServicePaths(),
+        accessRetrySeconds: TimeInterval = 60,
         hasFullDiskAccess: @escaping @Sendable () -> Bool = { FerroSafetyPolicy.hasFullDiskAccess() }
     ) {
         self.paths = paths
         self.coordinator = DiskIndexCoordinator(baseDirectory: paths.indexes)
         self.writerLock = IndexWriterLock(url: paths.writerLock)
+        self.accessRetrySeconds = accessRetrySeconds
         self.hasFullDiskAccess = hasFullDiskAccess
         self.settings = (try? Data(contentsOf: paths.settings))
             .flatMap { try? JSONDecoder().decode(IndexServiceSettings.self, from: $0) } ?? IndexServiceSettings()
@@ -61,14 +64,24 @@ public actor IndexService {
         activeVolumes = wanted
     }
 
+    /// Ends when cancelled, or after a while without Full Disk Access. macOS may
+    /// apply new access only to a new process, so the helper then starts again.
     public func run() async {
         let watchdog = Task.detached(priority: .background) { [coordinator] in
             await SentinelIndexWatchdog.monitor(coordinator)
         }
         defer { watchdog.cancel() }
+        var blockedSince: Date?
         while !Task.isCancelled {
             await refresh()
-            try? await Task.sleep(for: .seconds(3))
+            if state == .needsFullDiskAccess {
+                let since = blockedSince ?? Date()
+                blockedSince = since
+                if Date().timeIntervalSince(since) >= accessRetrySeconds { return }
+            } else {
+                blockedSince = nil
+            }
+            try? await Task.sleep(for: .seconds(min(3, accessRetrySeconds)))
         }
     }
 

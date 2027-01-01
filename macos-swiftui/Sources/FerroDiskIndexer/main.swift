@@ -41,14 +41,29 @@ private func serve(_ paths: IndexServicePaths) async {
             source.resume()
         }
     }
-    let work = Task.detached(priority: .utility) { await service.run() }
-    for await _ in stopped {}
+    let (asked, finish) = AsyncStream<Bool>.makeStream()
+    let work = Task.detached(priority: .utility) {
+        await service.run()
+        finish.yield(false)
+    }
+    let listener = Task.detached {
+        for await _ in stopped {}
+        finish.yield(true)
+    }
+    var wasAsked = true
+    for await value in asked {
+        wasAsked = value
+        break
+    }
     // Keeps the signal sources alive until here. Without this, no signal arrives.
     sources.forEach { $0.cancel() }
+    listener.cancel()
     work.cancel()
     await work.value
     server.stop()
     await service.shutDown()
+    // launchd starts the helper again after a failure, but not after a normal stop.
+    if !wasAsked { exit(EX_TEMPFAIL) }
 }
 
 private func show(_ status: IndexServiceStatus, asJSON: Bool) throws {
