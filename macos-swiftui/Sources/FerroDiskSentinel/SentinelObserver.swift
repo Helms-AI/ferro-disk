@@ -222,13 +222,13 @@ public actor SentinelObserver {
         self.baseline = Self.loadBaseline(from: self.baselineURL)
     }
 
-    /// The UI already owns a live index. Read only the five watched directories under
-    /// one coordinator isolation boundary and retain the last result on repeated visits.
-    public func appAnomalies(using coordinator: DiskIndexCoordinator) async -> [SentinelVelocityAnomaly]? {
+    /// The app already has an index. Read only the five watched directories
+    /// and retain the last result on repeated visits.
+    public func appAnomalies(using index: any DiskIndexReading) async -> [SentinelVelocityAnomaly]? {
         let previous = appRevision
         let roots = [homeDirectory, homeDirectory + "/Library/Caches", homeDirectory + "/Library/Developer",
                      homeDirectory + "/.config", "/private/var/folders"]
-        let sample = await coordinator.sentinelSample(roots: roots, previous: previous)
+        let sample = await index.sentinelSample(roots: roots, previous: previous)
         guard let sample, !Task.isCancelled else { return nil }
         if sample.revision != previous {
             _ = observeSlices(sample.slices, indexRevision: sample.revision)
@@ -702,13 +702,16 @@ private struct SentinelIndexSample: Sendable {
     let slices: [IndexedFolderSlice]
 }
 
-private extension DiskIndexCoordinator {
-    func sentinelSample(roots: [String], previous: UInt64?) -> SentinelIndexSample? {
-        guard let stats = stats(forRoot: "/"), !stats.isBuilding, isReady(forPath: "/") else { return nil }
+private extension DiskIndexReading {
+    func sentinelSample(roots: [String], previous: UInt64?) async -> SentinelIndexSample? {
+        guard let stats = await stats(forRoot: "/"), !stats.isBuilding else { return nil }
         if previous == stats.revision { return SentinelIndexSample(revision: stats.revision, slices: []) }
         var seen = Set<String>()
-        let slices = roots.flatMap { directChildren(atPath: $0)?.children ?? [] }
-            .filter { seen.insert($0.path).inserted }
+        var slices: [IndexedFolderSlice] = []
+        for root in roots {
+            let children = await directChildren(atPath: root, excludedPatterns: [])?.children ?? []
+            slices += children.filter { seen.insert($0.path).inserted }
+        }
         guard !slices.isEmpty else { return nil }
         return SentinelIndexSample(revision: stats.revision, slices: slices)
     }

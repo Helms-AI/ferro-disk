@@ -1,4 +1,5 @@
 import FerroDiskScanner
+import FerroDiskIndexing
 import FerroDiskSentinel
 import Foundation
 
@@ -65,7 +66,7 @@ struct SentinelPageReader: Sendable {
             profiles: { store.loadAll() },
             events: { try? SentinelEventLogStore.loadRecentEvents() },
             proposals: { await learning.listProposals() },
-            anomalies: { await observer.value.appAnomalies(using: .shared) }
+            anomalies: { await observer.value.appAnomalies(using: DiskIndexAccess.shared) }
         )
     }
 }

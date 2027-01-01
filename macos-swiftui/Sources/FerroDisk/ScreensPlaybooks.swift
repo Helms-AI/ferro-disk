@@ -292,7 +292,7 @@ private struct PlaybookGroupRow: View {
                     }
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.wholeArea)
                 .accessibilityValue(Text(isOpen ? "Open" : "Closed"))
 
                 if isOpen { items }
@@ -325,7 +325,7 @@ private struct PlaybookGroupRow: View {
                     } label: {
                         Image(systemName: "folder").font(.system(size: 11.5)).foregroundStyle(theme.textSecondary)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.wholeArea)
                     .help("Show in Finder")
                     .accessibilityLabel(Text("Show in Finder"))
                 }

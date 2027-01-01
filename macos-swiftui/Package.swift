@@ -10,6 +10,7 @@ let package = Package(
         .executable(name: "FerroDisk", targets: ["FerroDisk"]),
         .executable(name: "ferrodisk-mcp", targets: ["FerroDiskMcp"]),
         .executable(name: "ferrodisk-sentinel", targets: ["FerroDiskSentinelDaemon"]),
+        .executable(name: "ferrodisk-indexer", targets: ["FerroDiskIndexer"]),
         .library(name: "FerroDiskScanner", targets: ["FerroDiskScanner"]),
         .library(name: "FerroDiskAcp", targets: ["FerroDiskAcp"]),
         .library(name: "FerroDiskSentinel", targets: ["FerroDiskSentinel"]),
@@ -32,14 +33,22 @@ let package = Package(
             name: "FerroDiskSentinelDaemon",
             dependencies: ["FerroDiskSentinel", "FerroDiskScanner", "FerroDiskAcp"]
         ),
+        .target(
+            name: "FerroDiskIndexing",
+            dependencies: ["FerroDiskScanner", "FerroDiskSentinel"]
+        ),
+        .executableTarget(
+            name: "FerroDiskIndexer",
+            dependencies: ["FerroDiskIndexing", "FerroDiskScanner", "FerroDiskSentinel"]
+        ),
         .executableTarget(
             name: "FerroDiskMcp",
-            dependencies: ["FerroDiskScanner", "FerroDiskAcp", "FerroDiskSentinel"]
+            dependencies: ["FerroDiskScanner", "FerroDiskAcp", "FerroDiskSentinel", "FerroDiskIndexing"]
         ),
         .executableTarget(
             name: "FerroDisk",
             dependencies: [
-                "FerroDiskScanner", "FerroDiskAcp", "FerroDiskSentinel",
+                "FerroDiskScanner", "FerroDiskAcp", "FerroDiskSentinel", "FerroDiskIndexing",
                 .product(name: "FerroUIThemeKit", package: "ferro-ui"),
             ],
             resources: [
@@ -53,6 +62,10 @@ let package = Package(
         .testTarget(
             name: "FerroDiskScannerTests",
             dependencies: ["FerroDiskScanner"]
+        ),
+        .testTarget(
+            name: "FerroDiskIndexingTests",
+            dependencies: ["FerroDiskIndexing", "FerroDiskScanner", "FerroDiskSentinel"]
         ),
         .testTarget(
             name: "FerroDiskAcpTests",

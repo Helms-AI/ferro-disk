@@ -152,7 +152,7 @@ struct SentinelNumericStepperControl: View {
                     .foregroundStyle(canDecrement ? theme.textPrimary : theme.textMuted)
                     .frame(width: 28, height: 28)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.wholeArea)
             .allowsHitTesting(canDecrement)
 
             Rectangle().fill(theme.panelBorder).frame(width: 1, height: 18)
@@ -171,7 +171,7 @@ struct SentinelNumericStepperControl: View {
                     .foregroundStyle(canIncrement ? theme.textPrimary : theme.textMuted)
                     .frame(width: 28, height: 28)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.wholeArea)
             .allowsHitTesting(canIncrement)
         }
         .background(
@@ -215,7 +215,7 @@ struct SentinelChipListControl: View {
                                     .foregroundStyle(theme.textMuted)
                                     .frame(width: 18, height: 18)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.wholeArea)
                         }
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5)
@@ -239,6 +239,7 @@ struct SentinelChipListControl: View {
                     .onSubmit { appendChip() }
                     .padding(.horizontal, 9)
                     .padding(.vertical, 6)
+                    .clickToType()
                     .background(
                         RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
                             .fill(theme.isDark ? theme.canvas : theme.surface)
@@ -657,6 +658,7 @@ private struct SentinelProfilesTabView: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 11))
                         .foregroundStyle(theme.textMuted)
+                        .allowsHitTesting(false)
                     TextField("Filter profiles…", text: $searchQuery)
                         .textFieldStyle(.plain)
                         .font(theme.bodyFont(12.5))
@@ -666,13 +668,15 @@ private struct SentinelProfilesTabView: View {
                             Image(systemName: "xmark.circle.fill")
                                 .font(.system(size: 11))
                                 .foregroundStyle(theme.textMuted)
+                                .frame(width: 18, height: 18)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.wholeArea)
                     }
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .frame(maxWidth: 260)
+                .clickToType()
                 .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.surface))
                 .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.controlBorder, lineWidth: 1))
 
@@ -1207,6 +1211,7 @@ private struct SentinelProfileBuilderSheet: View {
                                 .onSubmit { runAiGeneration() }
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 7)
+                                .clickToType()
                                 .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.surface))
                                 .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.controlBorder, lineWidth: 1))
 
@@ -1268,6 +1273,7 @@ private struct SentinelProfileBuilderSheet: View {
                                     .foregroundStyle(theme.textPrimary)
                                     .padding(.horizontal, 9)
                                     .padding(.vertical, 6)
+                                    .clickToType()
                                     .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.surface))
                                     .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.controlBorder, lineWidth: 1))
                                 }
@@ -1287,6 +1293,7 @@ private struct SentinelProfileBuilderSheet: View {
                                     .foregroundStyle(theme.textPrimary)
                                     .padding(.horizontal, 9)
                                     .padding(.vertical, 6)
+                                    .clickToType()
                                     .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.surface))
                                     .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.controlBorder, lineWidth: 1))
                                 }
@@ -1389,7 +1396,7 @@ private struct SentinelProfileBuilderSheet: View {
                                                 .foregroundStyle(theme.textPrimary)
                                         }
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(.wholeArea)
                                     Spacer()
                                     if showRawToml {
                                         SecondaryActionButton(title: "Apply TOML", icon: "checkmark") {

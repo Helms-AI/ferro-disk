@@ -12,6 +12,18 @@ FerroDisk groups changes under the same summarized directory or new subtree befo
 
 Sentinel samples FerroDisk's process CPU every ten seconds. Three consecutive samples at or above 50% of one core during background indexing pause automatic repairs and defer new automatic work for 90 seconds. Two consecutive samples below 20% confirm recovery. Filter Console by the `SentinelIndexWatchdog` category to see these decisions. This guard runs inside FerroDisk independently of the cleanup daemon.
 
+### Index while FerroDisk is closed
+
+Turn on **Background Indexing** under Settings > Scanning. macOS then runs `ferrodisk-indexer`, a bundled helper that keeps the index current when the app is closed. It only reads your files. It needs its own Full Disk Access; until you allow that, FerroDisk keeps indexing while it is open. Only one process updates the index at a time.
+
+Control it from the app, from the `ferro_index_service` MCP tool, or from a terminal:
+
+```sh
+/Applications/FerroDisk.app/Contents/Resources/ferrodisk-indexer status
+```
+
+Other commands are `pause`, `resume`, `priority low|balanced|high`, `rebuild` and `save`.
+
 ## Highlights (`ferrodisk-v0.3.0`)
 
 - **FERRO AI Disk & System Detective (`DevFootprintDetective` + `FerroSystemDossier`):**

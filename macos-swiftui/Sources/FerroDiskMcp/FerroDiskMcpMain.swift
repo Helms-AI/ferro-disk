@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import FerroDiskAcp
+import FerroDiskIndexing
 import FerroDiskScanner
 import Foundation
 import os
@@ -301,7 +302,7 @@ private func toolDefinitions() -> [[String: Any]] {
             ],
             "annotations": nonDestructiveActionHints,
         ],
-    ] + SentinelMcpTools.toolDefinitions()
+    ] + SentinelMcpTools.toolDefinitions() + [IndexServiceMcpTool.definition()]
 }
 
 // MARK: - Subprocess & Hashing Helpers
@@ -515,6 +516,8 @@ private func handleToolCall(name: String, args: McpToolArgs) async -> [String: A
     case "ferro_drill_directory":
         let path = expandUserPath(args.path)
         let maxEntries = args.maxEntries
+        // Ask a running service for its latest results first.
+        _ = try? await IndexServiceClient().save()
         if let snap = VolumeIndexSnapshotStore.loadSnapshot(forPath: path),
            let listing = snap.directChildren(atPath: path) {
             let ageSeconds = max(0, Int(Date().timeIntervalSince1970 - snap.capturedAtEpoch))
@@ -625,6 +628,8 @@ private func handleToolCall(name: String, args: McpToolArgs) async -> [String: A
         let minBytes = MangoByteFormat.decimalMegabytes(minMB)
         let limit = args.limit
         let iso = ISO8601DateFormatter()
+        // Ask a running service for its latest results first.
+        _ = try? await IndexServiceClient().save()
         if let snap = VolumeIndexSnapshotStore.loadSnapshot(forPath: path),
            minBytes >= snap.config.largeFileThresholdBytes,
            let indexed = snap.largeFiles(under: path, minimumBytes: minBytes, includeHidden: true, limit: limit) {
@@ -686,6 +691,8 @@ private func handleToolCall(name: String, args: McpToolArgs) async -> [String: A
         let deadline = CFAbsoluteTimeGetCurrent() + min(args.maxSeconds, 12.0)
         let bucketSource: String
         let buckets: [Int64: [DuplicateCandidateFile]]
+        // Ask a running service for its latest results first.
+        _ = try? await IndexServiceClient().save()
         if let snap = VolumeIndexSnapshotStore.loadSnapshot(forPath: path),
            minBytes >= snap.config.duplicateMinBytes,
            let indexedBuckets = snap.duplicateSizeBuckets(under: path, minimumBytes: minBytes, includeHidden: true) {
@@ -1262,7 +1269,14 @@ struct FerroDiskMcpMain {
                 }
                 let rawArgsDict = (params["arguments"] as? [String: Any]) ?? [:]
                 let toolResult: [String: Any]
-                if SentinelMcpTools.toolNames.contains(toolName) {
+                if toolName == IndexServiceMcpTool.name {
+                    let (payload, isErr) = await IndexServiceMcpTool.handle(
+                        action: rawArgsDict["action"] as? String ?? "",
+                        priority: rawArgsDict["priority"] as? String,
+                        volume: rawArgsDict["volume"] as? String
+                    )
+                    toolResult = toolTextResult(jsonObject: payload, isError: isErr)
+                } else if SentinelMcpTools.toolNames.contains(toolName) {
                     let sArgs = SentinelMcpArgs(from: rawArgsDict)
                     let (payload, isErr) = await SentinelMcpTools.handle(name: toolName, args: sArgs)
                     toolResult = toolTextResult(jsonObject: payload, isError: isErr)

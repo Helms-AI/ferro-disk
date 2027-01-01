@@ -81,7 +81,7 @@ final class SentinelPageLoadTests: XCTestCase {
         }
         let probe = FolderProbe()
         let collector = WorktreeFactCollector(homeDirectory: root)
-        let items = await collector.collect(roots: [root], coordinator: DiskIndexCoordinator()) { done, total in
+        let items = await collector.collect(roots: [root], index: DiskIndexCoordinator()) { done, total in
             await probe.record(done, total)
         }
         let steps = await probe.steps

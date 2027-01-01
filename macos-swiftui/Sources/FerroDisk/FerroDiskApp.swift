@@ -78,7 +78,7 @@ struct FerroRootShell: View {
                                 }
                             }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.wholeArea)
                     }
                     Spacer()
                 }
@@ -243,7 +243,7 @@ struct FerroDiskHeader: View {
                 }
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.wholeArea)
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier("pillar.\(pillar)")
     }
@@ -290,7 +290,7 @@ struct FerroDiskHeader: View {
             .background(shape.fill(active ? theme.accent : theme.surface))
             .overlay(shape.strokeBorder(active ? theme.accent : theme.panelBorder))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.wholeArea)
         .fixedSize()
         .accessibilityLabel("AI Core")
         .accessibilityAddTraits(active ? .isSelected : [])
@@ -306,7 +306,7 @@ struct FerroDiskHeader: View {
                 .contentShape(Rectangle())
                 .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.wholeArea)
         .accessibilityLabel("Settings")
         .accessibilityIdentifier("topbar.settings")
         .help("Settings")

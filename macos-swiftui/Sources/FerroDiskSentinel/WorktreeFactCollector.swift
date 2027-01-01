@@ -37,7 +37,7 @@ public struct WorktreeFactCollector: Sendable {
     /// Interactive reports use the running index. Child tasks inherit cancellation,
     /// and only the next available slot starts a folder's Git queries.
     func collect(
-        roots: [String], coordinator: DiskIndexCoordinator, progress: @Sendable (Int, Int) async -> Void
+        roots: [String], index diskIndex: any DiskIndexReading, progress: @Sendable (Int, Int) async -> Void
     ) async -> [SentinelPlaybookItem] {
         guard !Task.isCancelled else { return [] }
         let expanded = roots.map { SentinelTomlCodec.expandPathPrefix($0, homeDirectory: homeDirectory) }
@@ -56,7 +56,7 @@ public struct WorktreeFactCollector: Sendable {
                 }
                 guard !Task.isCancelled else { break }
                 group.addTask {
-                    let bytes = await coordinator.subtreeTotals(atPath: folder.path)?.bytes
+                    let bytes = await diskIndex.subtreeBytes(atPath: folder.path)
                     return inspect(folder, usage: usage, bytes: bytes, now: now)
                 }
             }

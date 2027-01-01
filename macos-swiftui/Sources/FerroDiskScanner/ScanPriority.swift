@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 import os
 
-public enum ScanPriority: String, CaseIterable, Sendable {
+public enum ScanPriority: String, CaseIterable, Codable, Sendable {
     case low, balanced, high
 
     public static let preferenceKey = "ferro.scanPriority"

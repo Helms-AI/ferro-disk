@@ -25,6 +25,7 @@ final class FerroDiskMcpServerTests: XCTestCase {
         "ferro_sentinel_generate_profile",
         "ferro_sentinel_proposals",
         "ferro_sentinel_service",
+        "ferro_index_service",
     ]
 
     private static let expectedPrompts: Set<String> = [
@@ -159,7 +160,7 @@ final class FerroDiskMcpServerTests: XCTestCase {
         XCTAssertNotNil(byId[2]?["result"])
 
         let tools = (byId[3]?["result"] as? [String: Any])?["tools"] as? [[String: Any]] ?? []
-        XCTAssertEqual(tools.count, 22)
+        XCTAssertEqual(tools.count, Self.expectedTools.count)
         XCTAssertEqual(Set(tools.compactMap { $0["name"] as? String }), Self.expectedTools)
         let execTool = tools.first { ($0["name"] as? String) == "ferro_execute_cleanup" }
         XCTAssertEqual((execTool?["annotations"] as? [String: Any])?["destructiveHint"] as? Bool, true)

@@ -20,7 +20,7 @@ public final class SentinelPlaybookSession {
     public private(set) var isMeasuring = false
     public private(set) var checkedCount = 0
     public private(set) var folderCount = 0
-    private var coordinator: DiskIndexCoordinator?
+    private var index: (any DiskIndexReading)?
     public private(set) var isWriting = false
     public private(set) var errorMessage: String?
 
@@ -47,11 +47,11 @@ public final class SentinelPlaybookSession {
         if loadImmediately { reload() } else { playbooks = [.worktrees] }
     }
 
-    public convenience init(coordinator: DiskIndexCoordinator) {
+    public convenience init(index: any DiskIndexReading) {
         self.init(loadImmediately: false, measure: { playbook in
-            await WorktreeFactCollector().collect(roots: playbook.roots, coordinator: coordinator) { _, _ in }
+            await WorktreeFactCollector().collect(roots: playbook.roots, index: index) { _, _ in }
         })
-        self.coordinator = coordinator
+        self.index = index
     }
 
     public convenience init(observer: SentinelObserver) {
@@ -141,11 +141,11 @@ public final class SentinelPlaybookSession {
         folderCount = 0
         let playbook = selected
         measuringRoots = playbook.roots
-        measureTask = Task { [weak self, measureItems, coordinator] in
+        measureTask = Task { [weak self, measureItems, index] in
             guard !Task.isCancelled else { return }
             let items: [SentinelPlaybookItem]
-            if let coordinator {
-                items = await WorktreeFactCollector().collect(roots: playbook.roots, coordinator: coordinator) {
+            if let index {
+                items = await WorktreeFactCollector().collect(roots: playbook.roots, index: index) {
                     [weak self] checked, count in
                     await self?.setProgress(checked, total: count)
                 }

@@ -36,12 +36,12 @@ if [[ "$PACKAGE_ONLY" -eq 1 && "$INSTALL_APPLICATIONS" -eq 1 ]]; then
 fi
 
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
-  echo "Building FerroDisk, ferrodisk-mcp, and ferrodisk-sentinel (Release)..."
+  echo "Building FerroDisk, ferrodisk-mcp, ferrodisk-sentinel, and ferrodisk-indexer (Release)..."
   (cd "$PKG_DIR" && swift build -j 2 -c release -Xswiftc -warnings-as-errors)
 fi
 
 REL_DIR="$PKG_DIR/.build/release"
-if [[ ! -x "$REL_DIR/FerroDisk" || ! -x "$REL_DIR/ferrodisk-mcp" || ! -x "$REL_DIR/ferrodisk-sentinel" ]]; then
+if [[ ! -x "$REL_DIR/FerroDisk" || ! -x "$REL_DIR/ferrodisk-mcp" || ! -x "$REL_DIR/ferrodisk-sentinel" || ! -x "$REL_DIR/ferrodisk-indexer" ]]; then
   echo "Missing release binaries in $REL_DIR" >&2
   exit 1
 fi
@@ -60,9 +60,8 @@ fi
 cp "$REL_DIR/FerroDisk" "$APP_BUNDLE/Contents/MacOS/FerroDisk"
 cp "$REL_DIR/ferrodisk-mcp" "$APP_BUNDLE/Contents/Resources/ferrodisk-mcp"
 cp "$REL_DIR/ferrodisk-sentinel" "$APP_BUNDLE/Contents/Resources/ferrodisk-sentinel"
-if [[ -f "$ROOT_DIR/LaunchAgents/ai.helms.ferrodisk.sentinel.plist" ]]; then
-  cp "$ROOT_DIR/LaunchAgents/ai.helms.ferrodisk.sentinel.plist" "$APP_BUNDLE/Contents/Library/LaunchAgents/ai.helms.ferrodisk.sentinel.plist"
-fi
+cp "$REL_DIR/ferrodisk-indexer" "$APP_BUNDLE/Contents/Resources/ferrodisk-indexer"
+cp "$ROOT_DIR"/LaunchAgents/ai.helms.ferrodisk.*.plist "$APP_BUNDLE/Contents/Library/LaunchAgents/"
 for bundle in FerroDisk_FerroDisk.bundle "$THEME_BUNDLE"; do
   rm -rf "$APP_BUNDLE/Contents/Resources/$bundle"
   cp -R "$REL_DIR/$bundle" "$APP_BUNDLE/Contents/Resources/$bundle"
@@ -90,7 +89,7 @@ if [[ -f "$ICON_PNG" && ! -f "$APP_BUNDLE/Contents/Resources/AppIcon.icns" ]] &&
   iconutil -c icns "$ICONSET_DIR" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
   rm -rf "$(dirname "$ICONSET_DIR")"
 fi
-chmod +x "$APP_BUNDLE/Contents/MacOS/FerroDisk" "$APP_BUNDLE/Contents/Resources/ferrodisk-mcp" "$APP_BUNDLE/Contents/Resources/ferrodisk-sentinel"
+chmod +x "$APP_BUNDLE/Contents/MacOS/FerroDisk" "$APP_BUNDLE/Contents/Resources/ferrodisk-indexer" "$APP_BUNDLE/Contents/Resources/ferrodisk-mcp" "$APP_BUNDLE/Contents/Resources/ferrodisk-sentinel"
 
 if [[ "$PACKAGE_ONLY" -eq 1 ]]; then
   exit 0
@@ -106,6 +105,7 @@ echo "Signing $APP_BUNDLE (identity: $SIGN_IDENTITY)..."
 if [[ "$SIGN_IDENTITY" != "-" ]]; then
   codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_BUNDLE/Contents/Resources/ferrodisk-mcp"
   codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_BUNDLE/Contents/Resources/ferrodisk-sentinel"
+  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_BUNDLE/Contents/Resources/ferrodisk-indexer"
   codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_BUNDLE/Contents/MacOS/FerroDisk"
   codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
 else
