@@ -45,7 +45,21 @@ struct FerroThemeTokensDTO: Decodable, Sendable, Equatable {
     let fontSans: String
     let fontMono: String
 
+    // The core IR omits these resolved presentation values.
+    var isHighContrast: Bool?
+    var radiusSm: Int?
+    var atomButtonRadiusPx: Int?
+    var atomInputRadiusPx: Int?
+    var atomBadgeRadiusPx: Int?
+    var durFastMs: Int?
+
     enum CodingKeys: String, CodingKey {
+        case isHighContrast = "is_high_contrast"
+        case radiusSm = "radius_sm"
+        case atomButtonRadiusPx = "atom_button_radius_px"
+        case atomInputRadiusPx = "atom_input_radius_px"
+        case atomBadgeRadiusPx = "atom_badge_radius_px"
+        case durFastMs = "dur_fast_ms"
         case id, name, accent, success, warning, danger
         case isDark = "is_dark"
         case bgCanvas = "bg_canvas"
@@ -94,6 +108,12 @@ struct UiThemeStyle: Sendable, Equatable {
     let danger: Color
     let displayFamily: String
     let monoFamily: String
+    let sansFamily: String
+    let isHighContrast: Bool
+    let buttonRadius: CGFloat
+    let inputRadius: CGFloat
+    let badgeRadius: CGFloat
+    let fastDuration: TimeInterval
     let radiusSm: CGFloat
     let radiusMd: CGFloat
     let radiusLg: CGFloat
@@ -115,37 +135,42 @@ struct UiThemeStyle: Sendable, Equatable {
         success = Color(ferroHex: dto.success)
         warning = Color(ferroHex: dto.warning)
         danger = Color(ferroHex: dto.danger)
-        displayFamily = dto.fontDisplay.contains("Syne") ? "Syne" : ""
-        monoFamily = dto.fontMono.contains("IBM Plex Mono") ? "IBM Plex Mono" : ""
-        radiusSm = dto.id == "high-contrast" ? 4 : 6
-        radiusMd = dto.id == "high-contrast" ? 6 : 10
-        radiusLg = dto.id == "high-contrast" ? 8 : 12
+        displayFamily = dto.fontDisplay.contains(",") ? "Syne" : dto.fontDisplay
+        monoFamily = dto.fontMono.contains(",") ? "IBM Plex Mono" : dto.fontMono
+        sansFamily = dto.fontSans.contains(",") || dto.fontSans == "SF Pro" ? "" : dto.fontSans
+        isHighContrast = dto.isHighContrast ?? (dto.id == "high-contrast")
+        radiusSm = CGFloat(dto.radiusSm ?? (isHighContrast ? 4 : 6))
+        radiusMd = isHighContrast ? 6 : 10
+        radiusLg = isHighContrast ? 8 : 12
+        buttonRadius = dto.atomButtonRadiusPx.map { CGFloat($0) } ?? (radiusSm + 2)
+        inputRadius = dto.atomInputRadiusPx.map { CGFloat($0) } ?? radiusSm
+        badgeRadius = dto.atomBadgeRadiusPx.map { CGFloat($0) } ?? radiusSm
+        fastDuration = Double(dto.durFastMs ?? 140) / 1000
     }
 
     func displayFont(_ size: CGFloat, weight: Font.Weight = .bold) -> Font {
-        if !displayFamily.isEmpty, ThemeFonts.hasSyne {
+        if !displayFamily.isEmpty, displayFamily != "Syne" || ThemeFonts.hasSyne {
             return .custom(displayFamily, size: size).weight(weight)
         }
         return .system(size: size, weight: weight)
     }
 
     func monoFont(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        if !monoFamily.isEmpty, ThemeFonts.hasIbmPlexMono {
+        if !monoFamily.isEmpty, monoFamily != "IBM Plex Mono" || ThemeFonts.hasIbmPlexMono {
             return .custom(monoFamily, size: size).weight(weight)
         }
         return .system(size: size, weight: weight, design: .monospaced)
     }
 
     func bodyFont(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        .system(size: size, weight: weight)
+        if !sansFamily.isEmpty { return .custom(sansFamily, size: size).weight(weight) }
+        return .system(size: size, weight: weight)
     }
 
     /// Crisp tabular numeral font for metrics and counts (avoids Syne Bold's tiny geometric `0` looking like `o`).
     func numericFont(_ size: CGFloat, weight: Font.Weight = .bold) -> Font {
         .system(size: size, weight: weight).monospacedDigit()
     }
-
-    var isHighContrast: Bool { id == "high-contrast" }
 
     /// Crisp adaptive panel border ensuring strong edge definition in Light and High Contrast modes.
     var panelBorder: Color {
@@ -248,12 +273,12 @@ struct PrimaryActionButton: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
             .background(
-                RoundedRectangle(cornerRadius: theme.radiusSm + 2, style: .continuous)
+                RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
                     .fill(disabled ? theme.surface : theme.accent)
                     .shadow(color: disabled ? Color.clear : theme.accent.opacity(theme.isDark ? 0.35 : 0.18), radius: 8, y: 2)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: theme.radiusSm + 2, style: .continuous)
+                RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
                     .strokeBorder(disabled ? theme.panelBorder : Color.clear, lineWidth: theme.isHighContrast ? 1.5 : 1)
             )
         }
@@ -287,11 +312,11 @@ struct SecondaryActionButton: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .background(
-                RoundedRectangle(cornerRadius: theme.radiusSm + 2, style: .continuous)
+                RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
                     .fill(disabled ? theme.surface : (theme.isDark ? theme.elevated : theme.surface))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: theme.radiusSm + 2, style: .continuous)
+                RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
                     .strokeBorder(disabled ? theme.panelBorder : theme.controlBorder, lineWidth: theme.isHighContrast ? 1.5 : 1)
             )
         }
@@ -344,7 +369,7 @@ struct ThemedMenuPicker<T: Hashable>: View {
     var body: some View {
         Button {
             guard !disabled else { return }
-            withAnimation(.easeOut(duration: 0.14)) {
+            withAnimation(.easeOut(duration: theme.fastDuration)) {
                 isOpen.toggle()
             }
         } label: {
@@ -366,18 +391,18 @@ struct ThemedMenuPicker<T: Hashable>: View {
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(isOpen ? theme.accent : theme.textMuted)
                     .rotationEffect(.degrees(isOpen ? 180 : 0))
-                    .animation(.easeOut(duration: 0.15), value: isOpen)
+                    .animation(.easeOut(duration: theme.fastDuration), value: isOpen)
             }
             .padding(.horizontal, 11)
             .padding(.vertical, 7)
             .frame(width: width)
             .frame(minWidth: width == nil ? minWidth : nil, maxWidth: width == nil ? maxWidth : nil)
             .background(
-                RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
+                RoundedRectangle(cornerRadius: theme.inputRadius, style: .continuous)
                     .fill(disabled ? theme.surface : (theme.isDark ? theme.elevated : theme.surface))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
+                RoundedRectangle(cornerRadius: theme.inputRadius, style: .continuous)
                     .strokeBorder(
                         disabled
                             ? theme.panelBorder
@@ -385,7 +410,7 @@ struct ThemedMenuPicker<T: Hashable>: View {
                         lineWidth: (isOpen || theme.isHighContrast) ? 1.5 : 1
                     )
             )
-            .contentShape(RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: theme.inputRadius, style: .continuous))
         }
         .buttonStyle(.plain)
         .onHover { isTriggerHovered = $0 }
@@ -399,7 +424,7 @@ struct ThemedMenuPicker<T: Hashable>: View {
                 panelWidth: popoverWidth
             ) { chosen in
                 onSelect(chosen)
-                withAnimation(.easeOut(duration: 0.12)) {
+                withAnimation(.easeOut(duration: theme.fastDuration)) {
                     isOpen = false
                 }
             }
@@ -551,11 +576,11 @@ struct ThemedSegmentedControl<T: Hashable>: View {
         }
         .padding(3)
         .background(
-            RoundedRectangle(cornerRadius: theme.radiusSm + 2, style: .continuous)
+            RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
                 .fill(theme.isDark ? theme.canvas : theme.elevated.opacity(0.8))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: theme.radiusSm + 2, style: .continuous)
+            RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
                 .strokeBorder(theme.panelBorder, lineWidth: theme.isHighContrast ? 1.5 : 1)
         )
     }
@@ -618,7 +643,7 @@ struct ThemedSwitch: View {
             }
             .frame(width: trackWidth, height: trackHeight)
             .contentShape(Capsule(style: .continuous))
-            .animation(.easeOut(duration: 0.14), value: isOn)
+            .animation(.easeOut(duration: theme.fastDuration), value: isOn)
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }

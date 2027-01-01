@@ -1990,7 +1990,7 @@ struct PreferencesUtilitySheet: View {
 
     // MARK: Tab 4 — Appearance
 
-    private var appearanceTab: some View {
+    private var coreThemePresets: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Theme Presets")
@@ -2056,12 +2056,34 @@ struct PreferencesUtilitySheet: View {
                     .buttonStyle(.plain)
                 }
             }
+        }
+    }
+
+    private var appearanceTab: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let appearance = model.appearance {
+                let shared = ThemedMenuOption<String?>(value: nil, label: "Follow Ferro appearance")
+                let local = appearance.presets.map { ThemedMenuOption<String?>(value: $0.id, label: $0.name) }
+                HStack {
+                    Text("Theme for FerroDisk")
+                        .font(theme.bodyFont(13, weight: .semibold))
+                        .foregroundStyle(theme.textPrimary)
+                    Spacer()
+                    ThemedMenuPicker(
+                        selection: appearance.overrideID, options: [shared] + local,
+                        width: 236, onSelect: model.switchTheme
+                    )
+                    .accessibilityLabel("Theme for FerroDisk")
+                }
+            } else {
+                coreThemePresets
+            }
 
             SurfacePanel(padding: 14) {
                 VStack(spacing: 8) {
                     aboutRow("Active Theme", theme.name)
                     aboutRow("Color Appearance", theme.isDark ? "Dark" : "Light")
-                    aboutRow("Contrast", theme.isHighContrast ? "AAA High Contrast" : "AA Standard")
+                    aboutRow("Contrast", theme.isHighContrast ? "High contrast" : "Standard")
                     aboutRow("Typography", "\(theme.displayFamily.isEmpty ? "SF Pro" : theme.displayFamily) · \(theme.monoFamily.isEmpty ? "SF Mono" : theme.monoFamily)")
                 }
             }

@@ -59,7 +59,7 @@ struct FerroRootShell: View {
                                         .padding(.horizontal, 5)
                                         .padding(.vertical, 1)
                                         .background(
-                                            RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
+                                            RoundedRectangle(cornerRadius: theme.badgeRadius, style: .continuous)
                                                 .fill(theme.accent.opacity(theme.isHighContrast ? 0.25 : 0.14))
                                         )
                                 }

@@ -255,8 +255,10 @@ final class FerroAppModel {
     private var selectedPage: String { showPreferencesSheet ? "settings" : activeScreen }
     var activeScreen: String = "storage_cleanup"
     var activePillar: String = "storage"
-    var theme: UiThemeStyle = UiThemeStyle(from: .defaultFerro)
-    var themeId: String = "ferro"
+    let appearance: DiskAppearance?
+    private var coreTheme = UiThemeStyle(from: .defaultFerro)
+    var theme: UiThemeStyle { appearance?.current() ?? coreTheme }
+    var themeId: String? { appearance == nil ? coreTheme.id : appearance?.overrideID }
     var bridgeConnected: Bool = false
     var auditPassed: Bool = true
     var showPreferencesSheet: Bool = false
@@ -706,7 +708,8 @@ final class FerroAppModel {
     private var devFootprintGeneration: Int = 0
     private var completedDevFootprintGeneration: Int?
 
-    init(screenCache: ScreenStateCacheStore = .shared, startServices: Bool = true) {
+    init(screenCache: ScreenStateCacheStore = .shared, startServices: Bool = true, appearance: DiskAppearance? = nil) {
+        self.appearance = appearance
         self.settingsWriter = startServices ? .standard : nil
         self.screenCache = screenCache
         self.duplicateArchive = DuplicateArchive(store: screenCache)
@@ -956,9 +959,12 @@ final class FerroAppModel {
         }
     }
 
-    func switchTheme(_ id: String) {
-        themeId = id
-        sendCommand(["op": "theme", "theme_id": id])
+    func switchTheme(_ id: String?) {
+        if let appearance {
+            appearance.select(id)
+        } else if let id {
+            sendCommand(["op": "theme", "theme_id": id])
+        }
     }
 
     func toggle(_ id: String) {
@@ -4077,14 +4083,13 @@ final class FerroAppModel {
         try? handle.write(contentsOf: data)
     }
 
-    private func consumeIrLine(_ line: String) {
+    func consumeIrLine(_ line: String) {
         guard let data = line.data(using: .utf8),
               let env = try? JSONDecoder().decode(FerroRenderEnvelopeDTO.self, from: data) else { return }
         // Navigation is committed locally. Delayed core acknowledgements may describe an older tab.
         guard env.screen == activeScreen else { return }
-        themeId = env.theme
         auditPassed = env.auditOk
-        theme = UiThemeStyle(from: env.ir.theme)
+        if appearance == nil { coreTheme = UiThemeStyle(from: env.ir.theme) }
     }
 
     private func resolveCoreBinaryPath() -> String {
