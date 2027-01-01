@@ -15,6 +15,9 @@ let package = Package(
         .library(name: "FerroDiskAcp", targets: ["FerroDiskAcp"]),
         .library(name: "FerroDiskSentinel", targets: ["FerroDiskSentinel"]),
     ],
+    dependencies: [
+        .package(url: "https://github.com/Helms-AI/ferro-ui.git", revision: "d4effeb127ad0d6b619fdebb2a2c95e30be5d7fe"),
+    ],
     targets: [
         .target(
             name: "FerroDiskScanner"
@@ -44,7 +47,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "FerroDisk",
-            dependencies: ["FerroDiskScanner", "FerroDiskAcp", "FerroDiskSentinel", "FerroDiskIndexing"],
+            dependencies: [
+                "FerroDiskScanner", "FerroDiskAcp", "FerroDiskSentinel", "FerroDiskIndexing",
+                .product(name: "FerroUIThemeKit", package: "ferro-ui"),
+            ],
             resources: [
                 .process("Resources"),
             ]

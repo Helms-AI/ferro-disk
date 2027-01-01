@@ -2,28 +2,24 @@
 set -euo pipefail
 
 # FerroDisk Universal Installer
-# Builds/packages FerroDisk.app, optionally installs into /Applications, and ALWAYS installs
-# + registers ferrodisk-mcp across every detected AI coding harness by default.
+# By default, package and sign FerroDisk.app and register ferrodisk-mcp.
+# --package-only stops after assembling the local app bundle.
 
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PKG_DIR="$ROOT_DIR/macos-swiftui"
 APP_BUNDLE="$ROOT_DIR/dist/FerroDisk.app"
 SKIP_BUILD=0
 INSTALL_APPLICATIONS=0
-SIGN_IDENTITY=""
-if [[ -z "${FERRO_CODESIGN_IDENTITY+x}" ]]; then
-  DETECTED_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Developer ID Application:/ { print $2; exit }' || true)"
-  SIGN_IDENTITY="${DETECTED_ID:--}"
-else
-  SIGN_IDENTITY="$FERRO_CODESIGN_IDENTITY"
-fi
+PACKAGE_ONLY=0
 
 for arg in "$@"; do
   case "$arg" in
     --skip-build) SKIP_BUILD=1 ;;
+    --package-only) PACKAGE_ONLY=1 ;;
     --applications) INSTALL_APPLICATIONS=1 ;;
     --help|-h)
-      echo "Usage: ./install.sh [--skip-build] [--applications]"
+      echo "Usage: ./install.sh [--skip-build] [--package-only | --applications]"
+      echo "  --package-only  Assemble the app without signing, installing or registering helpers"
       echo "Env: FERRO_CODESIGN_IDENTITY (auto-detects Developer ID Application, falls back to ad-hoc '-')"
       exit 0
       ;;
@@ -34,14 +30,25 @@ for arg in "$@"; do
   esac
 done
 
+if [[ "$PACKAGE_ONLY" -eq 1 && "$INSTALL_APPLICATIONS" -eq 1 ]]; then
+  echo "Choose either --package-only or --applications." >&2
+  exit 2
+fi
+
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
   echo "Building FerroDisk, ferrodisk-mcp, ferrodisk-sentinel, and ferrodisk-indexer (Release)..."
-  (cd "$PKG_DIR" && swift build -c release -Xswiftc -warnings-as-errors)
+  (cd "$PKG_DIR" && swift build -j 2 -c release -Xswiftc -warnings-as-errors)
 fi
 
 REL_DIR="$PKG_DIR/.build/release"
 if [[ ! -x "$REL_DIR/FerroDisk" || ! -x "$REL_DIR/ferrodisk-mcp" || ! -x "$REL_DIR/ferrodisk-sentinel" || ! -x "$REL_DIR/ferrodisk-indexer" ]]; then
   echo "Missing release binaries in $REL_DIR" >&2
+  exit 1
+fi
+
+THEME_BUNDLE="ferro-ui_FerroUIThemeKit.bundle"
+if [[ ! -s "$REL_DIR/$THEME_BUNDLE/Contents/Resources/theme.wasm" && ! -s "$REL_DIR/$THEME_BUNDLE/theme.wasm" ]]; then
+  echo "Missing theme.wasm in $REL_DIR/$THEME_BUNDLE" >&2
   exit 1
 fi
 
@@ -55,8 +62,10 @@ cp "$REL_DIR/ferrodisk-mcp" "$APP_BUNDLE/Contents/Resources/ferrodisk-mcp"
 cp "$REL_DIR/ferrodisk-sentinel" "$APP_BUNDLE/Contents/Resources/ferrodisk-sentinel"
 cp "$REL_DIR/ferrodisk-indexer" "$APP_BUNDLE/Contents/Resources/ferrodisk-indexer"
 cp "$ROOT_DIR"/LaunchAgents/ai.helms.ferrodisk.*.plist "$APP_BUNDLE/Contents/Library/LaunchAgents/"
-rm -rf "$APP_BUNDLE/Contents/Resources/FerroDisk_FerroDisk.bundle"
-cp -R "$REL_DIR/FerroDisk_FerroDisk.bundle" "$APP_BUNDLE/Contents/Resources/FerroDisk_FerroDisk.bundle"
+for bundle in FerroDisk_FerroDisk.bundle "$THEME_BUNDLE"; do
+  rm -rf "$APP_BUNDLE/Contents/Resources/$bundle"
+  cp -R "$REL_DIR/$bundle" "$APP_BUNDLE/Contents/Resources/$bundle"
+done
 if [[ -d "$ROOT_DIR/rules/filesystem/macos" ]]; then
   rm -rf "$APP_BUNDLE/Contents/Resources/rules/filesystem/macos"
   mkdir -p "$APP_BUNDLE/Contents/Resources/rules/filesystem"
@@ -82,6 +91,16 @@ if [[ -f "$ICON_PNG" && ! -f "$APP_BUNDLE/Contents/Resources/AppIcon.icns" ]] &&
 fi
 chmod +x "$APP_BUNDLE/Contents/MacOS/FerroDisk" "$APP_BUNDLE/Contents/Resources/ferrodisk-indexer" "$APP_BUNDLE/Contents/Resources/ferrodisk-mcp" "$APP_BUNDLE/Contents/Resources/ferrodisk-sentinel"
 
+if [[ "$PACKAGE_ONLY" -eq 1 ]]; then
+  exit 0
+fi
+
+if [[ -z "${FERRO_CODESIGN_IDENTITY+x}" ]]; then
+  DETECTED_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Developer ID Application:/ { print $2; exit }' || true)"
+  SIGN_IDENTITY="${DETECTED_ID:--}"
+else
+  SIGN_IDENTITY="$FERRO_CODESIGN_IDENTITY"
+fi
 echo "Signing $APP_BUNDLE (identity: $SIGN_IDENTITY)..."
 if [[ "$SIGN_IDENTITY" != "-" ]]; then
   codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_BUNDLE/Contents/Resources/ferrodisk-mcp"
