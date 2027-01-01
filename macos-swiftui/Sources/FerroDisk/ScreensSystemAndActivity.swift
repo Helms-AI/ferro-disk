@@ -1433,14 +1433,6 @@ private enum PreferencesTab: String, CaseIterable, Identifiable {
     }
 }
 
-private struct ThemeSwatchSpec: Identifiable, Sendable {
-    let id: String
-    let name: String
-    let bgHex: String
-    let surfaceHex: String
-    let accentHex: String
-    let mutedHex: String
-}
 
 struct PreferencesUtilitySheet: View {
     @Environment(\.uiTheme) private var theme
@@ -1448,14 +1440,6 @@ struct PreferencesUtilitySheet: View {
     @State private var activeTab: PreferencesTab = .general
     @State private var newExclusionDraft: String = ""
 
-    private static let themeSwatches: [ThemeSwatchSpec] = [
-        ThemeSwatchSpec(id: "ferro", name: "Ferro Dark", bgHex: "#0b0d12", surfaceHex: "#131720", accentHex: "#dc2626", mutedHex: "#7c879b"),
-        ThemeSwatchSpec(id: "ferro-light", name: "Ferro Light", bgHex: "#f8fafc", surfaceHex: "#ffffff", accentHex: "#dc2626", mutedHex: "#64748b"),
-        ThemeSwatchSpec(id: "obsidian", name: "Obsidian", bgHex: "#0b0f17", surfaceHex: "#121826", accentHex: "#38bdf8", mutedHex: "#7c8ea8"),
-        ThemeSwatchSpec(id: "helms", name: "Helms", bgHex: "#090d16", surfaceHex: "#111827", accentHex: "#60a5fa", mutedHex: "#7b8ba6"),
-        ThemeSwatchSpec(id: "paper", name: "Paper", bgHex: "#f8fafc", surfaceHex: "#ffffff", accentHex: "#1d4ed8", mutedHex: "#64748b"),
-        ThemeSwatchSpec(id: "high-contrast", name: "High Contrast", bgHex: "#000000", surfaceHex: "#0a0a0a", accentHex: "#ffd400", mutedHex: "#cccccc"),
-    ]
 
     private static let intervalOptions: [ThemedMenuOption<Int>] = [
         ThemedMenuOption(value: 200, label: "200 ms (5 Hz)"),
@@ -1990,95 +1974,28 @@ struct PreferencesUtilitySheet: View {
 
     // MARK: Tab 4 — Appearance
 
-    private var coreThemePresets: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Theme Presets")
+    private var appearanceTab: some View {
+        VStack(alignment: .leading, spacing: theme.spaceMd) {
+            if let appearance = model.appearance, appearance.lastError != .engineUnavailable {
+                Text("Theme for FerroDisk")
                     .font(theme.bodyFont(13, weight: .semibold))
                     .foregroundStyle(theme.textPrimary)
-                Text("Instant live preview across all screens")
-                    .font(theme.bodyFont(11.5))
-                    .foregroundStyle(theme.textMuted)
-            }
-
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), spacing: 12) {
-                ForEach(Self.themeSwatches) { swatch in
-                    let active = model.themeId == swatch.id
-                    Button { model.switchTheme(swatch.id) } label: {
-                        VStack(spacing: 7) {
-                            RoundedRectangle(cornerRadius: theme.radiusMd, style: .continuous)
-                                .fill(Color(ferroHex: swatch.bgHex))
-                                .frame(height: 64)
-                                .overlay(
-                                    VStack(spacing: 6) {
-                                        RoundedRectangle(cornerRadius: 4)
-                                            .fill(Color(ferroHex: swatch.surfaceHex))
-                                            .frame(height: 22)
-                                            .padding(.horizontal, 12)
-                                            .overlay(
-                                                HStack(spacing: 6) {
-                                                    RoundedRectangle(cornerRadius: 2.5)
-                                                        .fill(Color(ferroHex: swatch.accentHex))
-                                                        .frame(width: 24, height: 7)
-                                                    RoundedRectangle(cornerRadius: 2.5)
-                                                        .fill(Color(ferroHex: swatch.mutedHex).opacity(0.6))
-                                                        .frame(width: 42, height: 7)
-                                                }
-                                            )
-                                        HStack(spacing: 6) {
-                                            RoundedRectangle(cornerRadius: 2.5)
-                                                .fill(Color(ferroHex: swatch.mutedHex).opacity(0.45))
-                                                .frame(width: 34, height: 6)
-                                            RoundedRectangle(cornerRadius: 2.5)
-                                                .fill(Color(ferroHex: swatch.accentHex).opacity(0.75))
-                                                .frame(width: 18, height: 6)
-                                        }
-                                    }
-                                )
-                                .overlay(alignment: .topTrailing) {
-                                    if active {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .font(.system(size: 13))
-                                            .foregroundStyle(theme.accent)
-                                            .padding(6)
-                                    }
-                                }
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: theme.radiusMd, style: .continuous)
-                                        .strokeBorder(active ? theme.accent : theme.borderStrong, lineWidth: active ? 2 : (theme.isHighContrast ? 1.5 : 1))
-                                )
-
-                            Text(swatch.name)
-                                .font(theme.bodyFont(12, weight: active ? .semibold : .regular))
-                                .foregroundStyle(active ? theme.textPrimary : theme.textSecondary)
-                        }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 156), spacing: 12)], spacing: 12) {
+                    themeChoice(nil, selected: appearance.overrideID == nil)
+                    ForEach(DiskAppearance.presets, id: \.id) { preset in
+                        themeChoice(preset, selected: appearance.overrideID == preset.id)
                     }
-                    .buttonStyle(.plain)
                 }
-            }
-        }
-    }
-
-    private var appearanceTab: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if let appearance = model.appearance {
-                let shared = ThemedMenuOption<String?>(value: nil, label: "Follow Ferro appearance")
-                let local = appearance.presets.map { ThemedMenuOption<String?>(value: $0.id, label: $0.name) }
-                HStack {
-                    Text("Theme for FerroDisk")
-                        .font(theme.bodyFont(13, weight: .semibold))
-                        .foregroundStyle(theme.textPrimary)
-                    Spacer()
-                    ThemedMenuPicker(
-                        selection: appearance.overrideID, options: [shared] + local,
-                        width: 236, onSelect: model.switchTheme
-                    )
-                    .accessibilityLabel("Theme for FerroDisk")
+                if appearance.lastError != nil {
+                    Text("The shared appearance couldn’t load. FerroDisk is keeping the last working theme.")
+                        .font(theme.bodyFont(12))
+                        .foregroundStyle(theme.warning)
                 }
             } else {
-                coreThemePresets
+                Text("Themes are unavailable. FerroDisk is using system colors.")
+                    .font(theme.bodyFont(12))
+                    .foregroundStyle(theme.textSecondary)
             }
-
             SurfacePanel(padding: 14) {
                 VStack(spacing: 8) {
                     aboutRow("Active Theme", theme.name)
@@ -2088,6 +2005,46 @@ struct PreferencesUtilitySheet: View {
                 }
             }
         }
+    }
+
+    private func themeChoice(_ preset: UiThemeStyle?, selected: Bool) -> some View {
+        let label = preset?.name ?? "Follow shared appearance"
+        let frame = RoundedRectangle(cornerRadius: theme.radiusMd, style: .continuous)
+        return Button { model.switchTheme(preset?.id) } label: {
+            VStack(spacing: 7) {
+                frame.fill(preset?.canvas ?? theme.surface)
+                    .frame(height: 64)
+                    .overlay {
+                        if let preset {
+                            HStack(spacing: 8) {
+                                RoundedRectangle(cornerRadius: preset.buttonRadius)
+                                    .fill(preset.accent)
+                                    .frame(width: 32, height: 16)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Rectangle().fill(preset.textPrimary).frame(width: 44, height: 5)
+                                    Rectangle().fill(preset.textMuted).frame(width: 32, height: 4)
+                                }
+                            }
+                            .padding(10)
+                            .background(preset.surface, in: RoundedRectangle(cornerRadius: preset.radiusSm))
+                        } else {
+                            Image(systemName: "link")
+                                .font(.system(size: 20))
+                                .foregroundStyle(theme.textPrimary)
+                        }
+                    }
+                    .overlay {
+                        frame.strokeBorder(selected ? theme.accent : theme.borderStrong, lineWidth: selected ? 2 : 1)
+                    }
+                Text(label)
+                    .font(theme.bodyFont(12, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? theme.textPrimary : theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     // MARK: Tab 5 — Voice Profiles (Shared System Voice Catalog)

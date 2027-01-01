@@ -1,39 +1,69 @@
+import Combine
+import FerroUIThemeKit
 import Foundation
 import Observation
 
-/// Local selection belongs to FerroDisk. The reader owns all resolved values and shared files.
+/// Bridges the reader's main-actor publications to Swift Observation. Only the local
+/// preset choice belongs to FerroDisk. The reader owns resolution and file watching.
 @MainActor
 @Observable
 final class DiskAppearance {
     private static let key = "ferro.themeOverride"
     private let defaults: UserDefaults
-    let presets: [UiThemeStyle]
-    let current: @MainActor () -> UiThemeStyle
-    private let setOverride: @MainActor (String?) -> Void
+    private let reader: FerroThemeReader?
+    @ObservationIgnored private var observations = Set<AnyCancellable>()
+
+    private(set) var current = UiThemeStyle()
+    private(set) var lastError: FerroThemeError?
     private(set) var overrideID: String?
 
-    init(
-        defaults: UserDefaults, presets: [UiThemeStyle],
-        current: @escaping @MainActor () -> UiThemeStyle,
-        setOverride: @escaping @MainActor (String?) -> Void
-    ) {
+    // Preview each preset in its own mode even when macOS requests higher contrast.
+    static let presets: [UiThemeStyle] = FerroThemeResolver.builtInIDs.compactMap { id in
+        guard let snapshot = try? FerroThemeResolver.shared.resolve(
+            preferences: preferences(for: id), system: FerroThemeSystem(isDark: true)
+        ) else { return nil }
+        return UiThemeStyle(from: snapshot)
+    }
+
+    private static func preferences(for id: String) -> FerroThemePreferences {
+        let mode: FerroThemePreferences.Mode = switch id {
+        case "ferro-light", "paper", "cobalt-light": .light
+        case "high-contrast": .highContrast
+        default: .dark
+        }
+        return FerroThemePreferences(theme: id, mode: mode)
+    }
+
+    init(defaults: UserDefaults, home: URL? = nil) {
         self.defaults = defaults
-        self.presets = presets
-        self.current = current
-        self.setOverride = setOverride
         let saved = defaults.string(forKey: Self.key)
-        overrideID = presets.first { $0.id == saved }?.id
-        setOverride(overrideID)
+        let id = saved == "helms" ? "cobalt" : saved
+        let choice = id.flatMap { FerroThemeResolver.builtInIDs.contains($0) ? $0 : nil }
+        overrideID = choice
+        do {
+            reader = try FerroThemeReader(home: home, override: choice.map(Self.preferences(for:)))
+        } catch {
+            reader = nil
+            lastError = .engineUnavailable
+            return
+        }
+        reader?.$snapshot.sink { [weak self] snapshot in
+            self?.current = UiThemeStyle(from: snapshot)
+        }.store(in: &observations)
+        reader?.$lastError.sink { [weak self] error in
+            self?.lastError = error
+        }.store(in: &observations)
     }
 
     func select(_ id: String?) {
+        guard let reader else { return }
         if let id {
-            guard presets.contains(where: { $0.id == id }) else { return }
+            guard FerroThemeResolver.builtInIDs.contains(id) else { return }
             defaults.set(id, forKey: Self.key)
         } else {
             defaults.removeObject(forKey: Self.key)
         }
         overrideID = id
-        setOverride(id)
+        reader.override = id.map(Self.preferences(for:))
     }
 }

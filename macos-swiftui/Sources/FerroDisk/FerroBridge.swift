@@ -16,10 +16,9 @@ struct FerroIrPayloadDTO: Decodable, Sendable {
     let renderer: String
     let contractId: String
     let title: String
-    let theme: FerroThemeTokensDTO
 
     enum CodingKeys: String, CodingKey {
-        case renderer, title, theme
+        case renderer, title
         case schemaVersion = "schema_version"
         case contractId = "contract_id"
     }
@@ -29,12 +28,11 @@ struct FerroRenderEnvelopeDTO: Decodable, Sendable {
     let kind: String
     let screen: String
     let pillar: String
-    let theme: String
     let auditOk: Bool
     let ir: FerroIrPayloadDTO
 
     enum CodingKeys: String, CodingKey {
-        case kind, screen, pillar, theme, ir
+        case kind, screen, pillar, ir
         case auditOk = "audit_ok"
     }
 }
@@ -256,9 +254,7 @@ final class FerroAppModel {
     var activeScreen: String = "storage_cleanup"
     var activePillar: String = "storage"
     let appearance: DiskAppearance?
-    private var coreTheme = UiThemeStyle(from: .defaultFerro)
-    var theme: UiThemeStyle { appearance?.current() ?? coreTheme }
-    var themeId: String? { appearance == nil ? coreTheme.id : appearance?.overrideID }
+    var theme: UiThemeStyle { appearance?.current ?? UiThemeStyle.system }
     var bridgeConnected: Bool = false
     var auditPassed: Bool = true
     var showPreferencesSheet: Bool = false
@@ -960,11 +956,7 @@ final class FerroAppModel {
     }
 
     func switchTheme(_ id: String?) {
-        if let appearance {
-            appearance.select(id)
-        } else if let id {
-            sendCommand(["op": "theme", "theme_id": id])
-        }
+        appearance?.select(id)
     }
 
     func toggle(_ id: String) {
@@ -4089,7 +4081,6 @@ final class FerroAppModel {
         // Navigation is committed locally. Delayed core acknowledgements may describe an older tab.
         guard env.screen == activeScreen else { return }
         auditPassed = env.auditOk
-        if appearance == nil { coreTheme = UiThemeStyle(from: env.ir.theme) }
     }
 
     private func resolveCoreBinaryPath() -> String {

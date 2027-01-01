@@ -3,7 +3,7 @@ import SwiftUI
 
 @main
 struct FerroDiskApp: App {
-    @State private var model = FerroAppModel()
+    @State private var model = FerroAppModel(appearance: DiskAppearance(defaults: .standard))
 
     init() {
         ThemeFonts.registerBundledFonts()
@@ -14,7 +14,8 @@ struct FerroDiskApp: App {
         WindowGroup("FerroDisk") {
             FerroRootShell(model: model)
                 .environment(\.uiTheme, model.theme)
-                .preferredColorScheme(model.theme.isDark ? .dark : .light)
+                .preferredColorScheme(model.theme.colorScheme)
+                .tint(model.theme.accent)
                 .frame(minWidth: 1080, minHeight: 680)
                 .onAppear {
                     NSApp.activate(ignoringOtherApps: true)
@@ -134,7 +135,8 @@ struct FerroRootShell: View {
             PreferencesUtilitySheet(model: model)
                 .onAppear { model.performance.appear("settings") }
                 .environment(\.uiTheme, model.theme)
-                .preferredColorScheme(model.theme.isDark ? .dark : .light)
+                .preferredColorScheme(model.theme.colorScheme)
+                .tint(model.theme.accent)
         }
     }
 
