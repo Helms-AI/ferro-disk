@@ -1706,6 +1706,22 @@ struct PreferencesUtilitySheet: View {
                             }
                         }
 
+                        Divider().overlay(theme.borderSubtle)
+                        BackgroundIndexingRow(
+                            registration: model.indexServiceRegistration,
+                            state: model.indexServiceStatus?.state,
+                            toggle: model.toggleIndexService,
+                            togglePause: model.toggleIndexServicePause,
+                            openLoginItems: model.openSentinelLoginItemsSettings,
+                            openDiskAccess: model.openFullDiskAccessSettings
+                        )
+                        .task {
+                            while !Task.isCancelled {
+                                await model.refreshIndexService()
+                                try? await Task.sleep(for: .seconds(3))
+                            }
+                        }
+
                         let externalVols = model.mountedVolumes.filter { $0.id != "/" && $0.id != NSHomeDirectory() && !$0.id.hasPrefix(NSHomeDirectory() + "/") }
                         if !externalVols.isEmpty {
                             Divider().overlay(theme.borderSubtle)

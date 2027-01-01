@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import FerroDiskAcp
+import FerroDiskIndexing
 import FerroDiskScanner
 import FerroDiskSentinel
 import Foundation
@@ -280,7 +281,7 @@ final class FerroAppModel {
     var scanPriority = ScanPriority.load(from: .standard) {
         didSet {
             UserDefaults.standard.set(scanPriority.rawValue, forKey: ScanPriority.preferenceKey)
-            Task { await DiskIndexCoordinator.shared.setScanPriority(scanPriority) }
+            Task { await DiskIndexAccess.shared.setScanPriority(scanPriority) }
         }
     }
     var useBinaryUnits: Bool = UserDefaults.standard.bool(forKey: SettingsKey.useBinaryUnits) {
@@ -322,6 +323,8 @@ final class FerroAppModel {
 
     // Real-time FSEvents Disk Index & TCC Status
     var bootIndexStats: VolumeIndexStats? = nil
+    var indexServiceRegistration: SentinelServiceRegistrationStatus = .notRegistered
+    var indexServiceStatus: IndexServiceStatus? = nil
     var fullDiskAccessGranted: Bool = FerroSafetyPolicy.hasFullDiskAccess()
     var indexedExternalVolumes: Set<String> = Set(
         (UserDefaults.standard.array(forKey: SettingsKey.indexedExternalVolumes) as? [String]) ?? []
@@ -1589,9 +1592,7 @@ final class FerroAppModel {
 
     func startLiveDiskIndex() {
         if indexWatchdog == nil {
-            indexWatchdog = Task.detached(priority: .background) {
-                await SentinelIndexWatchdog.monitor(.shared)
-            }
+            indexWatchdog = Task.detached(priority: .background) { await DiskIndexAccess.shared.monitorCPU() }
         }
         if terminateObserver == nil {
             terminateObserver = NotificationCenter.default.addObserver(
@@ -1599,65 +1600,53 @@ final class FerroAppModel {
                 object: nil,
                 queue: .main
             ) { _ in
-                Task {
-                    await DiskIndexCoordinator.shared.flushCheckpoints()
+                // Quitting does not wait for tasks, so hold it briefly to save.
+                let saved = DispatchSemaphore(value: 0)
+                Task.detached(priority: .userInitiated) {
+                    await DiskIndexAccess.shared.stop()
+                    saved.signal()
                 }
+                _ = saved.wait(timeout: .now() + 2)
             }
         }
-        let concurrency = effectiveScanConcurrency
+        let concurrency = effectiveScanConcurrency, priority = scanPriority, volumes = indexedVolumes
         let onStats: @Sendable (VolumeIndexStats) -> Void = { [weak self] stats in
             guard let model = self else { return }
             Task { @MainActor in
                 model.handleLiveIndexStatsUpdate(stats)
             }
         }
-        let extVolumes = Array(indexedExternalVolumes).sorted()
         Task {
-            await DiskIndexCoordinator.shared.setScanPriority(scanPriority)
-            await DiskIndexCoordinator.shared.startBootVolume(maxConcurrency: concurrency, onChange: onStats)
-            for ext in extVolumes where ext != "/" {
-                await DiskIndexCoordinator.shared.enableVolume(rootPath: ext, maxConcurrency: concurrency, onChange: onStats)
-            }
+            await DiskIndexAccess.shared.start(volumes: volumes, priority: priority, maxConcurrency: concurrency, onStats: onStats)
         }
     }
 
+    private var indexedVolumes: [String] { ["/"] + indexedExternalVolumes.sorted().filter { $0 != "/" } }
+
     func rebuildLiveIndex() {
-        let concurrency = effectiveScanConcurrency
-        let onStats: @Sendable (VolumeIndexStats) -> Void = { [weak self] stats in
-            guard let model = self else { return }
-            Task { @MainActor in
-                model.handleLiveIndexStatsUpdate(stats)
+        Task {
+            do {
+                try await DiskIndexAccess.shared.rebuild(volume: "/")
+                showToast("Rebuilding real-time boot volume index…")
+            } catch {
+                showToast("Could not rebuild the index: \(error.localizedDescription)")
             }
         }
-        Task {
-            await DiskIndexCoordinator.shared.rebuildVolume(rootPath: "/", maxConcurrency: concurrency, onChange: onStats)
-        }
-        showToast("Rebuilding real-time boot volume index…")
     }
 
     func toggleExternalVolumeIndexing(_ mountPoint: String) {
         let clean = VolumeDiskIndex.canonicalizePath(mountPoint)
         guard clean != "/" else { return }
+        let name = URL(fileURLWithPath: clean).lastPathComponent
         if indexedExternalVolumes.contains(clean) {
             indexedExternalVolumes.remove(clean)
-            Task {
-                await DiskIndexCoordinator.shared.disableVolume(rootPath: clean)
-            }
-            showToast("Disabled real-time indexing for \(URL(fileURLWithPath: clean).lastPathComponent)")
+            showToast("Disabled real-time indexing for \(name)")
         } else {
             indexedExternalVolumes.insert(clean)
-            let concurrency = effectiveScanConcurrency
-            let onStats: @Sendable (VolumeIndexStats) -> Void = { [weak self] stats in
-                guard let model = self else { return }
-                Task { @MainActor in
-                    model.handleLiveIndexStatsUpdate(stats)
-                }
-            }
-            Task {
-                await DiskIndexCoordinator.shared.enableVolume(rootPath: clean, maxConcurrency: concurrency, onChange: onStats)
-            }
-            showToast("Indexing \(URL(fileURLWithPath: clean).lastPathComponent) in real time…")
+            showToast("Indexing \(name) in real time…")
         }
+        let volumes = indexedVolumes
+        Task { await DiskIndexAccess.shared.setVolumes(volumes) }
     }
 
     func refreshFullDiskAccessStatus() {
@@ -1679,7 +1668,7 @@ final class FerroAppModel {
             let root = sunburstRoot
             let excludes = Self.effectiveExcludedPaths(excludedPaths, forRoot: root)
             Task { [weak self] in
-                guard let listing = await DiskIndexCoordinator.shared.directChildren(atPath: root, excludedPatterns: excludes) else {
+                guard let listing = await DiskIndexAccess.shared.directChildren(atPath: root, excludedPatterns: excludes) else {
                     return
                 }
                 guard let self, self.activeScreen == "storage_sunburst", self.sunburstRoot == root else { return }
@@ -1704,7 +1693,7 @@ final class FerroAppModel {
             let incHidden = includeHiddenInScans
             let excludes = Self.effectiveExcludedPaths(excludedPaths, forRoot: root)
             Task { [weak self] in
-                guard let indexed = await DiskIndexCoordinator.shared.largeFiles(
+                guard let indexed = await DiskIndexAccess.shared.largeFiles(
                     under: root,
                     minimumBytes: minBytes,
                     includeHidden: incHidden,
@@ -1771,7 +1760,7 @@ final class FerroAppModel {
         // Fast path: serve immediately (< 1 ms) from unified live FSEvents directory index.
         if !forceRescan {
             sunburstTask = Task { [weak self] in
-                if let listing = await DiskIndexCoordinator.shared.directChildren(atPath: resolvedPath, excludedPatterns: activeExclusions) {
+                if let listing = await DiskIndexAccess.shared.directChildren(atPath: resolvedPath, excludedPatterns: activeExclusions) {
                     guard let self, !Task.isCancelled, self.sunburstGeneration == gen else { return }
                     let slices = listing.children.map {
                         FolderSlice(
@@ -1969,7 +1958,7 @@ final class FerroAppModel {
 
         largeScanTask = Task { [weak self] in
             if minBytes >= 10_000_000,
-               let indexed = await DiskIndexCoordinator.shared.largeFiles(
+               let indexed = await DiskIndexAccess.shared.largeFiles(
                    under: targetRoot,
                    minimumBytes: minBytes,
                    includeHidden: incHidden,
@@ -1987,7 +1976,7 @@ final class FerroAppModel {
                         modified: $0.modifiedDate
                     )
                 }
-                let idxStats = await DiskIndexCoordinator.shared.stats(forRoot: "/")
+                let idxStats = await DiskIndexAccess.shared.stats(forRoot: "/")
                 guard !Task.isCancelled, self.largeScanGeneration == gen else { return }
                 self.largeScanGeneration &+= 1
                 self.largeScanTask = nil
@@ -2123,7 +2112,7 @@ final class FerroAppModel {
         duplicateScanTask = Task { [weak self] in
             let clusters: [DuplicateCluster]
             if minBytes >= 1_000_000,
-               let indexedBuckets = await DiskIndexCoordinator.shared.duplicateSizeBuckets(
+               let indexedBuckets = await DiskIndexAccess.shared.duplicateSizeBuckets(
                    under: targetRoot,
                    minimumBytes: minBytes,
                    includeHidden: incHidden

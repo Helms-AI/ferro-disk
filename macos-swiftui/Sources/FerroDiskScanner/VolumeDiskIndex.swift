@@ -109,7 +109,7 @@ public struct IndexedSubtreeTotals: Sendable, Equatable {
     }
 }
 
-public struct VolumeIndexStats: Sendable, Equatable {
+public struct VolumeIndexStats: Codable, Sendable, Equatable {
     public let rootPath: String
     public let volumeUUID: String
     public let totalBytes: Int64

@@ -1202,6 +1202,11 @@ public actor DiskIndexCoordinator {
         }
     }
 
+    /// Stop every volume and keep what was indexed so far.
+    public func stopAll() {
+        for root in Set(slots.keys).union(buildingRoots) { disableVolume(rootPath: root) }
+    }
+
     public func enabledVolumes() -> [String] {
         slots.keys.sorted()
     }

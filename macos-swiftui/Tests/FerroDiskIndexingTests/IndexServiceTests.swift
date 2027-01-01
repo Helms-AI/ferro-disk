@@ -1,0 +1,211 @@
+import Darwin
+import FerroDiskScanner
+import FerroDiskSentinel
+import Foundation
+import XCTest
+@testable import FerroDiskIndexing
+
+final class IndexServiceTests: XCTestCase {
+    private final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: Bool
+        init(_ value: Bool) { self.value = value }
+        var current: Bool {
+            get { lock.withLock { value } }
+            set { lock.withLock { value = newValue } }
+        }
+    }
+
+    private struct Fixture {
+        let paths: IndexServicePaths
+        let root: String
+    }
+
+    private func makeFixture() throws -> Fixture {
+        // Socket paths are limited to 103 bytes.
+        let base = URL(fileURLWithPath: "/tmp/fdx-" + UUID().uuidString.prefix(8))
+        let root = base.appendingPathComponent("root", isDirectory: true)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("a"), withIntermediateDirectories: true)
+        try Data(count: 5_000).write(to: root.appendingPathComponent("a/file"))
+        addTeardownBlock { try? FileManager.default.removeItem(at: base) }
+        let paths = IndexServicePaths(directory: base.appendingPathComponent("support", isDirectory: true))
+        try FileManager.default.createDirectory(at: paths.directory, withIntermediateDirectories: true)
+        let settings = IndexServiceSettings(priority: .high, volumes: [VolumeDiskIndex.canonicalizePath(root.path)])
+        try JSONEncoder().encode(settings).write(to: paths.settings)
+        return Fixture(paths: paths, root: settings.volumes[0])
+    }
+
+    private func serve(_ service: IndexService, _ paths: IndexServicePaths) throws -> SentinelIpcServer {
+        let server = SentinelIpcServer(socketURL: paths.socket, priority: .high) { await service.handle($0) }
+        try server.start()
+        return server
+    }
+
+    private func eventually(_ condition: () async -> Bool) async throws -> Bool {
+        for _ in 0..<1_000 {
+            if await condition() { return true }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return false
+    }
+
+    func testOnlyOneWriterHoldsTheIndex() throws {
+        let fixture = try makeFixture()
+        let first = IndexWriterLock(url: fixture.paths.writerLock), second = IndexWriterLock(url: fixture.paths.writerLock)
+        XCTAssertTrue(first.acquire())
+        XCTAssertFalse(second.acquire())
+        first.release()
+        XCTAssertTrue(second.acquire())
+    }
+
+    func testServiceCanBeQueriedPausedAndResumed() async throws {
+        let fixture = try makeFixture()
+        let service = IndexService(paths: fixture.paths, hasFullDiskAccess: { true })
+        let server = try serve(service, fixture.paths)
+        defer { server.stop() }
+        let client = IndexServiceClient(paths: fixture.paths)
+        await service.refresh()
+        let indexed = try await eventually { (try? await client.status())?.volumes.first?.totalFiles == 1 }
+        XCTAssertTrue(indexed)
+
+        let paused = try await client.pause()
+        XCTAssertEqual(paused.state, .paused)
+        do {
+            try await client.rebuild()
+            XCTFail("A paused service must refuse to rebuild")
+        } catch {}
+        // The choice holds after a restart.
+        let restarted = IndexService(paths: fixture.paths, hasFullDiskAccess: { true })
+        await restarted.refresh()
+        let held = await restarted.status()
+        XCTAssertEqual(held.state, .paused)
+
+        let resumed = try await client.resume()
+        XCTAssertEqual(resumed.state, .indexing)
+        let prioritized = try await client.setPriority(.balanced)
+        XCTAssertEqual(prioritized.settings.priority, .balanced)
+        await service.shutDown()
+    }
+
+    func testServiceWithoutDiskAccessLeavesTheIndexAlone() async throws {
+        let fixture = try makeFixture()
+        let access = Flag(false)
+        let service = IndexService(paths: fixture.paths, hasFullDiskAccess: { access.current })
+        await service.refresh()
+        let refused = await service.status()
+        XCTAssertEqual(refused.state, .needsFullDiskAccess)
+        let other = IndexWriterLock(url: fixture.paths.writerLock)
+        XCTAssertTrue(other.acquire(), "The app must still be able to index")
+        other.release()
+        access.current = true
+        await service.refresh()
+        let granted = await service.status()
+        XCTAssertEqual(granted.state, .indexing)
+        await service.shutDown()
+    }
+
+    func testAppHandsOverToTheServiceAndTakesBackWhenItStops() async throws {
+        let fixture = try makeFixture()
+        let access = DiskIndexAccess(paths: fixture.paths, isServiceEnabled: { true })
+        await access.start(volumes: [fixture.root], priority: .high, maxConcurrency: 1, onStats: { _ in })
+        let first = await access.host
+        XCTAssertEqual(first, .app)
+
+        let service = IndexService(paths: fixture.paths, hasFullDiskAccess: { true })
+        let server = try serve(service, fixture.paths)
+        await service.refresh()
+        let waiting = await service.status()
+        XCTAssertEqual(waiting.state, .waitingForApp)
+        let handedOver = try await eventually {
+            await access.refresh()
+            await service.refresh()
+            return await service.status().state == .indexing
+        }
+        XCTAssertTrue(handedOver)
+        let host = await access.host
+        XCTAssertEqual(host, .service)
+        // The app still answers, now from what the service saved.
+        let answers = try await eventually { await access.directChildren(atPath: fixture.root)?.fileCount == 1 }
+        XCTAssertTrue(answers)
+
+        server.stop()
+        await access.refresh()
+        let busy = await access.host
+        XCTAssertEqual(busy, .service, "A silent service that still holds the index must not be doubled")
+        await service.shutDown()
+        await access.refresh()
+        let last = await access.host
+        XCTAssertEqual(last, .app)
+        await access.stop()
+    }
+
+    func testInvalidRequestsAreRefused() async throws {
+        let fixture = try makeFixture()
+        let service = IndexService(paths: fixture.paths, hasFullDiskAccess: { true })
+        let server = try serve(service, fixture.paths)
+        defer { server.stop() }
+        let client = SentinelIpcClient(socketURL: fixture.paths.socket)
+        for (method, params) in [("index.erase", [:]), ("index.set_priority", ["priority": "max"]),
+                                 ("index.set_volumes", ["volumes": "[\"relative\"]"])] {
+            do {
+                let _: IndexServiceStatus? = try await client.call(method: method, params: params)
+                XCTFail("\(method) must be refused")
+            } catch {}
+        }
+    }
+
+    /// Writing to a closed socket raises SIGPIPE, which ends the whole process.
+    func testServerSurvivesAClientThatLeavesEarly() async throws {
+        let fixture = try makeFixture()
+        let server = SentinelIpcServer(socketURL: fixture.paths.socket, priority: .high) { request in
+            try? await Task.sleep(for: .milliseconds(100))
+            return .success(id: request.id, payload: ["pong": "ok"])
+        }
+        try server.start()
+        defer { server.stop() }
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: Array(fixture.paths.socket.path.utf8)) }
+        let connected = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        XCTAssertEqual(connected, 0)
+        let request = Array(#"{"jsonrpc":"2.0","id":"1","method":"sentinel.ping"}"#.utf8) + [0x0A]
+        XCTAssertEqual(write(fd, request, request.count), request.count)
+        close(fd)
+        try await Task.sleep(for: .milliseconds(300))
+        let reachable = await SentinelIpcClient(socketURL: fixture.paths.socket).isDaemonReachable()
+        XCTAssertTrue(reachable)
+    }
+
+    func testHelperStopsWhenAsked() async throws {
+        let fixture = try makeFixture()
+        let helper = Process()
+        helper.executableURL = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("ferrodisk-indexer")
+        helper.arguments = ["serve", "--directory", fixture.paths.directory.path]
+        try helper.run()
+        defer { if helper.isRunning { kill(helper.processIdentifier, SIGKILL) } }
+        let client = IndexServiceClient(paths: fixture.paths)
+        let answered = try await eventually { (try? await client.status()) != nil }
+        XCTAssertTrue(answered)
+        helper.terminate()
+        let stopped = try await eventually { !helper.isRunning }
+        XCTAssertTrue(stopped)
+        XCTAssertEqual(helper.terminationReason, .exit)
+        XCTAssertEqual(helper.terminationStatus, 0)
+    }
+
+    func testCheckingStatusNeverStartsIndexing() async throws {
+        let fixture = try makeFixture()
+        let access = DiskIndexAccess(paths: fixture.paths, isServiceEnabled: { false })
+        await access.refresh()
+        let before = await access.host
+        XCTAssertEqual(before, .none)
+        await access.start(volumes: [fixture.root], priority: .high, maxConcurrency: 1, onStats: { _ in })
+        await access.stop()
+        await access.refresh()
+        let after = await access.host
+        XCTAssertEqual(after, .none, "Quitting must not start it again")
+    }
+}
