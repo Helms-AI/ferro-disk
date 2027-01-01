@@ -19,6 +19,7 @@ struct SentinelMcpArgs: Sendable {
     let includeDisabled: Bool
     let maxSeconds: Double
     let playbookId: String
+    let goal: String?
     let questionId: String?
     let answer: SentinelPlaybookAnswer?
 
@@ -36,6 +37,7 @@ struct SentinelMcpArgs: Sendable {
         self.includeDisabled = (dict["include_disabled"] as? Bool) ?? false
         self.maxSeconds = max(0.5, min(30.0, (dict["max_seconds"] as? NSNumber)?.doubleValue ?? 4.0))
         self.playbookId = (dict["playbook_id"] as? String) ?? SentinelPlaybook.worktrees.id
+        self.goal = dict["goal"] as? String
         self.questionId = dict["question_id"] as? String
         self.answer = dict["answer"]
             .flatMap { try? JSONSerialization.data(withJSONObject: [$0]) }
@@ -169,13 +171,14 @@ enum SentinelMcpTools {
             ],
             [
                 "name": "ferro_sentinel_playbooks",
-                "description": "Sentinel playbooks sort items such as Git worktrees into groups, each with its own treatment. Report-only: nothing is removed. Actions: list, report, answer (saves one setting).",
+                "description": "Sentinel playbooks sort items such as Git worktrees into groups, each with its own treatment. Report-only: nothing is removed. Actions: list, report, answer (saves one setting), draft (a local AI model writes a playbook for your goal, tests it on real data and saves it for review, in up to three minutes), accept or discard (a draft).",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
-                        "action": ["type": "string", "enum": ["list", "report", "answer"],
+                        "action": ["type": "string", "enum": ["list", "report", "answer", "draft", "accept", "discard"],
                                    "description": "Operation (default: list)."],
-                        "playbook_id": ["type": "string", "description": "Playbook to use (default: worktrees)."],
+                        "playbook_id": ["type": "string", "description": "Playbook or draft to use (default: worktrees)."],
+                        "goal": ["type": "string", "description": "What the playbook should do. Needed for action=draft."],
                         "question_id": ["type": "string", "description": "Question to answer. Needed for action=answer."],
                         "answer": ["description": "A number, true or false, or a list of text, to suit the question."],
                     ],
@@ -667,10 +670,15 @@ enum SentinelMcpTools {
                         "questions": json(playbook.questions), "answers": json(store.answers(for: playbook)),
                     ] as [String: Any]
                 },
+                "drafts": json(store.drafts()),
                 "rejected_files": loaded.rejected,
             ], false)
         }
-        guard let playbook = loaded.playbooks.first(where: { $0.id == args.playbookId }) else {
+        if ["draft", "accept", "discard"].contains(args.action) {
+            return await handlePlaybookDraft(args: args, store: store, observer: observer)
+        }
+        let candidates = loaded.playbooks + store.drafts().map(\.playbook)
+        guard let playbook = candidates.first(where: { $0.id == args.playbookId }) else {
             return (["error": "There is no playbook '\(args.playbookId)'."], true)
         }
         switch args.action {
@@ -681,17 +689,7 @@ enum SentinelMcpTools {
                 "playbook_id": playbook.id,
                 "report_only": true,
                 "item_count": items.count,
-                "groups": report.groups.map { group in
-                    [
-                        "id": group.id, "title": group.title, "reason": group.reason,
-                        "treatment": group.treatment.rawValue, "treatment_label": group.treatment.displayLabel,
-                        "count": group.items.count, "known_bytes": group.knownBytes,
-                        "size": FerroSystemDossier.formatBytes(group.knownBytes),
-                        "unsized_count": group.items.filter { $0.bytes == nil }.count,
-                        // Largest first. The count above is always complete.
-                        "largest_items": json(Array(group.items.sorted { ($0.bytes ?? 0) > ($1.bytes ?? 0) }.prefix(10))),
-                    ] as [String: Any]
-                },
+                "groups": serializeGroups(report),
             ], false)
         case "answer":
             guard let questionId = args.questionId, let answer = args.answer else {
@@ -704,7 +702,53 @@ enum SentinelMcpTools {
                 return (["error": error.localizedDescription], true)
             }
         default:
-            return (["error": "Unknown action '\(args.action)'. Use list, report or answer."], true)
+            return (["error": "Unknown action '\(args.action)'. Use list, report, answer, draft, accept or discard."], true)
+        }
+    }
+
+    @MainActor
+    private static func handlePlaybookDraft(
+        args: SentinelMcpArgs, store: SentinelPlaybookStore, observer: SentinelObserver
+    ) async -> (payload: [String: Any], isError: Bool) {
+        do {
+            switch args.action {
+            case "accept":
+                try store.acceptDraft(id: args.playbookId)
+                return (["accepted": args.playbookId, "report_only": true], false)
+            case "discard":
+                try store.discardDraft(id: args.playbookId)
+                return (["discarded": args.playbookId], false)
+            default:
+                guard let goal = args.goal else { return (["error": "action=draft needs a goal."], true) }
+                let base = SentinelPlaybook.worktrees
+                let model = try await LocalPlaybookModel.find()
+                let items = await observer.playbookItems(for: base)
+                let draft = try await SentinelPlaybookComposer(model: model)
+                    .compose(goal: goal, id: store.newDraftId(), roots: base.roots, items: items)
+                try store.save(draft)
+                return ([
+                    "draft_id": draft.playbook.id, "name": draft.playbook.name, "summary": draft.playbook.summary,
+                    "model": draft.model, "rounds": draft.rounds, "concerns": draft.concerns,
+                    "questions": json(draft.playbook.questions), "report_only": true,
+                    "groups": serializeGroups(draft.playbook.report(on: items)),
+                ], false)
+            }
+        } catch {
+            return (["error": error.localizedDescription], true)
+        }
+    }
+
+    private static func serializeGroups(_ report: SentinelPlaybookReport) -> [[String: Any]] {
+        report.groups.map { group in
+            [
+                "id": group.id, "title": group.title, "reason": group.reason,
+                "treatment": group.treatment.rawValue, "treatment_label": group.treatment.displayLabel,
+                "count": group.items.count, "known_bytes": group.knownBytes,
+                "size": FerroSystemDossier.formatBytes(group.knownBytes),
+                "unsized_count": group.items.filter { $0.bytes == nil }.count,
+                // Largest first. The count above is always complete.
+                "largest_items": json(Array(group.items.sorted { ($0.bytes ?? 0) > ($1.bytes ?? 0) }.prefix(10))),
+            ]
         }
     }
 
