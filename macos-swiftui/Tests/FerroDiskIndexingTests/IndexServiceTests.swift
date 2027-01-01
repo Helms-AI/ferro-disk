@@ -2,6 +2,7 @@ import Darwin
 import FerroDiskScanner
 import FerroDiskSentinel
 import Foundation
+import ServiceManagement
 import XCTest
 @testable import FerroDiskIndexing
 
@@ -207,5 +208,19 @@ final class IndexServiceTests: XCTestCase {
         await access.refresh()
         let after = await access.host
         XCTAssertEqual(after, .none, "Quitting must not start it again")
+    }
+
+    /// macOS answers "not found" both for a missing helper and for one that
+    /// was never turned on. Only the first must disable the switch.
+    func testHelperThatWasNeverTurnedOnCountsAsOff() throws {
+        let app = URL(fileURLWithPath: "/tmp/fdx-" + UUID().uuidString.prefix(8))
+        addTeardownBlock { try? FileManager.default.removeItem(at: app) }
+        let backend = LiveSMAppServiceBackend(plistName: "test.plist", bundleURL: app)
+        XCTAssertEqual(backend.status(from: .notFound), .notFound)
+        let agents = app.appendingPathComponent("Contents/Library/LaunchAgents", isDirectory: true)
+        try FileManager.default.createDirectory(at: agents, withIntermediateDirectories: true)
+        try Data().write(to: agents.appendingPathComponent("test.plist"))
+        XCTAssertEqual(backend.status(from: .notFound), .notRegistered)
+        XCTAssertEqual(backend.status(from: .enabled), .enabled)
     }
 }
