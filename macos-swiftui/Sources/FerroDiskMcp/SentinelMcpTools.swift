@@ -654,6 +654,7 @@ enum SentinelMcpTools {
 
     // MARK: - Playbooks
 
+    @MainActor
     private static func handlePlaybooks(
         args: SentinelMcpArgs, store: SentinelPlaybookStore, observer: SentinelObserver
     ) async -> (payload: [String: Any], isError: Bool) {
