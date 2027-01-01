@@ -376,9 +376,7 @@ public struct LiveGitSafetyProbe: SentinelGitSafetyProbe {
         ) else {
             return .indeterminate("unable to list ignored files")
         }
-        let personal = listing.split(separator: "\0").filter { entry in
-            !entry.split(separator: "/").contains { LinkedWorktreeDiscovery.rebuildableNames.contains(String($0)) }
-        }
+        let personal = LinkedWorktreeDiscovery.personalFiles(inListing: listing)
         guard let first = personal.first else { return .cleanMergedSecondary }
         let more = personal.count > 1 ? " and \(personal.count - 1) more" : ""
         return .ignoredFiles("ignored files would be lost: \(first)\(more)")

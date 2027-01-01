@@ -55,6 +55,40 @@ public struct LinkedWorktreeDiscovery: Sendable {
         return found.sorted()
     }
 
+    public struct Folder: Sendable, Equatable {
+        public let path: String
+        public let isWorktree: Bool
+    }
+
+    /// Worktrees, plus project folders (`root/repository/name`) that hold no
+    /// checkout at all, so leftovers are visible too.
+    func folders(underRoots roots: [String]) -> [Folder] {
+        var result: [Folder] = []
+        for root in roots {
+            let profile = SentinelJobProfile(
+                id: "folders", name: "Folders", category: .worktrees,
+                triggers: [SentinelTrigger(kind: .pathWatch, pathGlob: root + "/**")])
+            let worktrees = worktreeRoots(for: profile)
+            result += worktrees.map { Folder(path: $0, isWorktree: true) }
+            for group in Self.childDirectories(ofPath: root) where Self.gitMarkerType(atPath: group) == nil {
+                for path in Self.childDirectories(ofPath: group) where Self.gitMarkerType(atPath: path) == nil {
+                    if !worktrees.contains(where: { $0.hasPrefix(path + "/") }) {
+                        result.append(Folder(path: path, isWorktree: false))
+                    }
+                }
+            }
+        }
+        var seen: Set<String> = []
+        return result.filter { seen.insert($0.path).inserted }.sorted { $0.path < $1.path }
+    }
+
+    /// Entries of a NUL-separated ignored-file listing that are not build output.
+    static func personalFiles(inListing listing: String) -> [Substring] {
+        listing.split(separator: "\0").filter { entry in
+            !entry.split(separator: "/").contains { rebuildableNames.contains(String($0)) }
+        }
+    }
+
     /// Oldest activity first, so a bounded run reaches the most abandoned ones.
     public func candidates(
         for profile: SentinelJobProfile,

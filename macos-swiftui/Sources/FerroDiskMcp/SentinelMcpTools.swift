@@ -3,7 +3,7 @@ import FerroDiskScanner
 import FerroDiskSentinel
 import Foundation
 
-// MARK: - 6 Sentinel MCP Tools (ferro_sentinel_*)
+// MARK: - 7 Sentinel MCP Tools (ferro_sentinel_*)
 
 struct SentinelMcpArgs: Sendable {
     let action: String
@@ -18,6 +18,9 @@ struct SentinelMcpArgs: Sendable {
     let markKeep: Bool
     let includeDisabled: Bool
     let maxSeconds: Double
+    let playbookId: String
+    let questionId: String?
+    let answer: SentinelPlaybookAnswer?
 
     init(from dict: [String: Any]) {
         self.action = (dict["action"] as? String) ?? ""
@@ -32,6 +35,11 @@ struct SentinelMcpArgs: Sendable {
         self.markKeep = (dict["mark_keep"] as? Bool) ?? false
         self.includeDisabled = (dict["include_disabled"] as? Bool) ?? false
         self.maxSeconds = max(0.5, min(30.0, (dict["max_seconds"] as? NSNumber)?.doubleValue ?? 4.0))
+        self.playbookId = (dict["playbook_id"] as? String) ?? SentinelPlaybook.worktrees.id
+        self.questionId = dict["question_id"] as? String
+        self.answer = dict["answer"]
+            .flatMap { try? JSONSerialization.data(withJSONObject: [$0]) }
+            .flatMap { try? JSONDecoder().decode([SentinelPlaybookAnswer].self, from: $0).first }
     }
 }
 
@@ -43,6 +51,7 @@ enum SentinelMcpTools {
         "ferro_sentinel_generate_profile",
         "ferro_sentinel_proposals",
         "ferro_sentinel_service",
+        "ferro_sentinel_playbooks",
     ]
 
     static func toolDefinitions() -> [[String: Any]] {
@@ -158,6 +167,22 @@ enum SentinelMcpTools {
                 ],
                 "annotations": guardedMutationHints,
             ],
+            [
+                "name": "ferro_sentinel_playbooks",
+                "description": "Sentinel playbooks sort items such as Git worktrees into groups, each with its own treatment. Report-only: nothing is removed. Actions: list, report, answer (saves one setting).",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "action": ["type": "string", "enum": ["list", "report", "answer"],
+                                   "description": "Operation (default: list)."],
+                        "playbook_id": ["type": "string", "description": "Playbook to use (default: worktrees)."],
+                        "question_id": ["type": "string", "description": "Question to answer. Needed for action=answer."],
+                        "answer": ["description": "A number, true or false, or a list of text, to suit the question."],
+                    ],
+                    "additionalProperties": false,
+                ],
+                "annotations": guardedMutationHints,
+            ],
         ]
     }
 
@@ -180,6 +205,9 @@ enum SentinelMcpTools {
         let observer = SentinelObserver(homeDirectory: home)
 
         switch name {
+        case "ferro_sentinel_playbooks":
+            return await handlePlaybooks(args: args, store: SentinelPlaybookStore(homeDirectory: home), observer: observer)
+
         case "ferro_sentinel_status":
             let config = store.loadConfig()
             let loaded = store.loadAll()
@@ -622,6 +650,65 @@ enum SentinelMcpTools {
         default:
             return (["error": "Unknown service action: \(action)"], true)
         }
+    }
+
+    // MARK: - Playbooks
+
+    private static func handlePlaybooks(
+        args: SentinelMcpArgs, store: SentinelPlaybookStore, observer: SentinelObserver
+    ) async -> (payload: [String: Any], isError: Bool) {
+        let loaded = store.load()
+        if args.action.isEmpty || args.action == "list" {
+            return ([
+                "playbooks": loaded.playbooks.map { playbook in
+                    [
+                        "id": playbook.id, "name": playbook.name, "summary": playbook.summary, "roots": playbook.roots,
+                        "questions": json(playbook.questions), "answers": json(store.answers(for: playbook)),
+                    ] as [String: Any]
+                },
+                "rejected_files": loaded.rejected,
+            ], false)
+        }
+        guard let playbook = loaded.playbooks.first(where: { $0.id == args.playbookId }) else {
+            return (["error": "There is no playbook '\(args.playbookId)'."], true)
+        }
+        switch args.action {
+        case "report":
+            let items = await observer.playbookItems(for: playbook)
+            let report = playbook.report(on: items, answers: store.answers(for: playbook))
+            return ([
+                "playbook_id": playbook.id,
+                "report_only": true,
+                "item_count": items.count,
+                "groups": report.groups.map { group in
+                    [
+                        "id": group.id, "title": group.title, "reason": group.reason,
+                        "treatment": group.treatment.rawValue, "treatment_label": group.treatment.displayLabel,
+                        "count": group.items.count, "known_bytes": group.knownBytes,
+                        "size": FerroSystemDossier.formatBytes(group.knownBytes),
+                        "unsized_count": group.items.filter { $0.bytes == nil }.count,
+                        // Largest first. The count above is always complete.
+                        "largest_items": json(Array(group.items.sorted { ($0.bytes ?? 0) > ($1.bytes ?? 0) }.prefix(10))),
+                    ] as [String: Any]
+                },
+            ], false)
+        case "answer":
+            guard let questionId = args.questionId, let answer = args.answer else {
+                return (["error": "action=answer needs question_id and answer."], true)
+            }
+            do {
+                try store.save(answer, to: questionId, in: playbook)
+                return (["saved": true, "answers": json(store.answers(for: playbook))], false)
+            } catch {
+                return (["error": error.localizedDescription], true)
+            }
+        default:
+            return (["error": "Unknown action '\(args.action)'. Use list, report or answer."], true)
+        }
+    }
+
+    private static func json<Value: Encodable>(_ value: Value) -> Any {
+        (try? JSONEncoder().encode(value)).flatMap { try? JSONSerialization.jsonObject(with: $0) } ?? NSNull()
     }
 
     // MARK: - Serialization & Env Helpers
