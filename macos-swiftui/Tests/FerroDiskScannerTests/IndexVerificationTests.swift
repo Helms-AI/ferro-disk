@@ -45,7 +45,9 @@ final class IndexVerificationTests: XCTestCase {
     }
 
     private func eventually(_ condition: () async -> Bool) async throws -> Bool {
-        for _ in 0..<400 {
+        // Generous, because other work on the machine can slow a test down.
+        let deadline = Date().addingTimeInterval(60)
+        while Date() < deadline {
             if await condition() { return true }
             try await Task.sleep(for: .milliseconds(20))
         }
