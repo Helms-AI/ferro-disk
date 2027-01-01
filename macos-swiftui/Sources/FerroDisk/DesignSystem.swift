@@ -257,7 +257,7 @@ struct PrimaryActionButton: View {
                     .strokeBorder(disabled ? theme.panelBorder : Color.clear, lineWidth: theme.isHighContrast ? 1.5 : 1)
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.wholeArea)
         .allowsHitTesting(!disabled)
         .accessibilityAddTraits(.isButton)
         .accessibilityValue(Text(disabled ? "Disabled" : ""))
@@ -295,7 +295,7 @@ struct SecondaryActionButton: View {
                     .strokeBorder(disabled ? theme.panelBorder : theme.controlBorder, lineWidth: theme.isHighContrast ? 1.5 : 1)
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.wholeArea)
         .allowsHitTesting(!disabled)
         .accessibilityAddTraits(.isButton)
         .accessibilityValue(Text(disabled ? "Disabled" : ""))
@@ -387,7 +387,7 @@ struct ThemedMenuPicker<T: Hashable>: View {
             )
             .contentShape(RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.wholeArea)
         .onHover { isTriggerHovered = $0 }
         .fixedSize(horizontal: width == nil && maxWidth == nil, vertical: true)
         .layoutPriority(1)
@@ -514,7 +514,7 @@ private struct ThemedMenuPopoverRow<T: Hashable>: View {
             )
             .contentShape(RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.wholeArea)
         .onHover { isHovered = $0 }
     }
 }
@@ -546,7 +546,7 @@ struct ThemedSegmentedControl<T: Hashable>: View {
                                 .strokeBorder(active ? theme.accent : Color.clear, lineWidth: theme.isHighContrast ? 1.5 : 1)
                         )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.wholeArea)
             }
         }
         .padding(3)
@@ -620,7 +620,7 @@ struct ThemedSwitch: View {
             .contentShape(Capsule(style: .continuous))
             .animation(.easeOut(duration: 0.14), value: isOn)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.wholeArea)
         .onHover { isHovered = $0 }
         .allowsHitTesting(!disabled)
         .accessibilityLabel(Text(accessibilityLabel))

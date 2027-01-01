@@ -33,7 +33,7 @@ struct TelemetryDeckScreen: View {
 
             HStack(spacing: 10) {
                 HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(theme.textMuted)
+                    Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(theme.textMuted).allowsHitTesting(false)
                     TextField("Filter processes or PID…", text: $query)
                         .textFieldStyle(.plain)
                         .font(theme.bodyFont(12.5))
@@ -43,11 +43,13 @@ struct TelemetryDeckScreen: View {
                             Image(systemName: "xmark.circle.fill")
                                 .font(.system(size: 11))
                                 .foregroundStyle(theme.textMuted)
+                                .frame(width: 18, height: 18)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.wholeArea)
                     }
                 }
                 .padding(.horizontal, 10).padding(.vertical, 6)
+                .clickToType()
                 .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.surface))
                 .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
                 .frame(width: 240)
@@ -364,7 +366,7 @@ private struct ProcessRowView: View, Equatable {
                                 .frame(width: 14, height: 16)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.wholeArea)
                         .help(entry.isCollapsed
                             ? "Expand \(entry.siblingCount) grouped processes in \(key)"
                             : "Collapse \(entry.siblingCount) grouped processes in \(key)")
@@ -431,7 +433,7 @@ private struct ProcessRowView: View, Equatable {
             )
             .contentShape(RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.wholeArea)
     }
 }
 
@@ -583,7 +585,7 @@ private struct ProcessStreamSplitView: View {
             .frame(width: width, alignment: alignment)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.wholeArea)
     }
 
     var body: some View {
@@ -740,10 +742,14 @@ struct AppVaultScreen: View {
         VStack(spacing: 12) {
             HStack(spacing: 10) {
                 HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(theme.textMuted)
-                    TextField("Search installed apps…", text: $query).textFieldStyle(.plain).font(theme.bodyFont(12.5)).foregroundStyle(theme.textPrimary)
+                    Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(theme.textMuted).allowsHitTesting(false)
+                    TextField("Search installed apps…", text: $query)
+                        .textFieldStyle(.plain)
+                        .font(theme.bodyFont(12.5))
+                        .foregroundStyle(theme.textPrimary)
                 }
                 .padding(.horizontal, 10).padding(.vertical, 6)
+                .clickToType()
                 .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.surface))
                 .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: theme.isHighContrast ? 1.5 : 1))
                 .frame(width: 240)
@@ -839,7 +845,7 @@ struct AppVaultScreen: View {
                                         }
                                     }
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.wholeArea)
                             }
                         }
                     }
@@ -1073,7 +1079,7 @@ struct BootTimelineScreen: View {
                                     } label: {
                                         Image(systemName: "folder").font(.system(size: 12)).foregroundStyle(theme.textSecondary)
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(.wholeArea)
                                     .help("Reveal in Finder")
                                 }
                             }
@@ -1336,7 +1342,7 @@ struct AuditTimelineScreen: View {
                                                     )
                                             )
                                         }
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(.wholeArea)
                                         .padding(.vertical, 5)
                                     }
                                     .fixedSize(horizontal: false, vertical: true)
@@ -1533,10 +1539,8 @@ struct PreferencesUtilitySheet: View {
                     .font(theme.displayFont(16, weight: .bold))
                     .foregroundStyle(theme.textPrimary)
                 Spacer()
-                Button("Done") { model.showPreferencesSheet = false }
-                    .buttonStyle(.plain)
-                    .font(theme.bodyFont(13, weight: .semibold))
-                    .foregroundStyle(theme.accent)
+                SecondaryActionButton(title: "Done") { model.showPreferencesSheet = false }
+                    .keyboardShortcut(.cancelAction)
             }
             .padding(.horizontal, 20)
             .padding(.top, 16)
@@ -1567,7 +1571,7 @@ struct PreferencesUtilitySheet: View {
                                 .strokeBorder(active ? theme.accent.opacity(theme.isHighContrast ? 1.0 : 0.75) : Color.clear, lineWidth: theme.isHighContrast ? 1.5 : 1)
                         )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.wholeArea)
                 }
             }
             .padding(.horizontal, 16)
@@ -1858,7 +1862,7 @@ struct PreferencesUtilitySheet: View {
                                             .font(.system(size: 9, weight: .bold))
                                             .foregroundStyle(theme.textMuted)
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(.wholeArea)
                                 }
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 4)
@@ -1875,6 +1879,7 @@ struct PreferencesUtilitySheet: View {
                             .foregroundStyle(theme.textPrimary)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
+                            .clickToType()
                             .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.elevated.opacity(0.65)))
                             .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
                             .onSubmit { addExclusionToken() }
@@ -2062,7 +2067,7 @@ struct PreferencesUtilitySheet: View {
                                 .foregroundStyle(active ? theme.textPrimary : theme.textSecondary)
                         }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.wholeArea)
                 }
             }
 
@@ -2213,7 +2218,7 @@ struct PreferencesUtilitySheet: View {
                                     }
                                     .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.wholeArea)
 
                                 Spacer(minLength: 8)
 
@@ -2457,7 +2462,7 @@ struct PreferencesUtilitySheet: View {
                                                 .foregroundStyle(theme.textMuted)
                                                 .padding(4)
                                         }
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(.wholeArea)
                                     }
                                 }
                             }
@@ -2490,7 +2495,7 @@ struct PreferencesUtilitySheet: View {
                                                 .foregroundStyle(theme.textMuted)
                                                 .padding(4)
                                         }
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(.wholeArea)
                                     }
                                 }
                             }

@@ -295,6 +295,8 @@ struct AiCommandStudioScreen: View {
                             .font(theme.bodyFont(13))
                             .foregroundStyle(theme.textPrimary)
                             .onSubmit { submit() }
+                            .padding(.vertical, 4)
+                            .clickToType()
                         HStack(spacing: 10) {
                             ThemedMenuPicker(
                                 selection: model.selectedAiAgent,
@@ -382,7 +384,7 @@ struct AiCommandStudioScreen: View {
                                     .font(theme.monoFont(10.5, weight: .medium))
                                     .foregroundStyle(model.isScanningDevFootprints ? theme.textMuted : theme.accent)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.wholeArea)
                             .allowsHitTesting(!model.isScanningDevFootprints)
                         }
 
@@ -487,7 +489,7 @@ struct AiCommandStudioScreen: View {
                                         .font(theme.monoFont(10.5, weight: .medium))
                                         .foregroundStyle(model.isSyncingMcpHarnesses ? theme.textMuted : theme.accent)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.wholeArea)
                                 .allowsHitTesting(!model.isSyncingMcpHarnesses)
                             }
                             let harnessNote: String = {
@@ -571,7 +573,7 @@ struct AiCommandStudioScreen: View {
                                         .foregroundStyle(theme.textSecondary)
                                 }
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.wholeArea)
 
                             if isExpanded {
                                 Text(msg.thinkingText)
@@ -801,7 +803,7 @@ struct AiCommandStudioScreen: View {
                 .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.surface))
                 .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: theme.isHighContrast ? 1.5 : 1))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.wholeArea)
     }
 
     private func scrollTranscriptToBottom(_ proxy: ScrollViewProxy) {
@@ -861,7 +863,7 @@ private struct AiStreamingMessageCard: View {
                                         .foregroundStyle(theme.textSecondary)
                                 }
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.wholeArea)
 
                             if expandThinking {
                                 Text(draft.thinkingText)
@@ -1162,7 +1164,7 @@ private struct ExpandableStrataCard: View {
                         }
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.wholeArea)
                     .help(ruleSummary.isEmpty ? item.subtitle : ruleSummary)
 
                     ThemedSwitch(
@@ -1238,7 +1240,7 @@ private struct ExpandableStrataCard: View {
                                 )
                                 .opacity(isOn ? 1.0 : 0.55)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.wholeArea)
                             .help(tooltipText)
                         }
                     }
@@ -1388,6 +1390,7 @@ struct FileRadarScreen: View {
                             Image(systemName: "magnifyingglass")
                                 .font(.system(size: 11))
                                 .foregroundStyle(theme.textMuted)
+                                .allowsHitTesting(false)
                             TextField("Filter large files…", text: $searchQuery)
                                 .textFieldStyle(.plain)
                                 .font(theme.bodyFont(12.5))
@@ -1398,12 +1401,14 @@ struct FileRadarScreen: View {
                                     Image(systemName: "xmark.circle.fill")
                                         .font(.system(size: 11))
                                         .foregroundStyle(theme.textMuted)
+                                        .frame(width: 18, height: 18)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.wholeArea)
                             }
                         }
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5)
+                        .clickToType()
                         .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.elevated.opacity(0.65)))
                         .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
                         .frame(width: 210)
@@ -1511,7 +1516,7 @@ struct FileRadarScreen: View {
                                                     .strokeBorder(active ? theme.accent : theme.panelBorder, lineWidth: active ? (theme.isHighContrast ? 1.5 : 1.2) : 1)
                                             )
                                         }
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(.wholeArea)
                                         .id(item.id)
                                     }
                                 }
@@ -1832,7 +1837,7 @@ struct DuplicatesStudioScreen: View {
                                                         )
                                                 )
                                             }
-                                            .buttonStyle(.plain)
+                                            .buttonStyle(.wholeArea)
                                             .id(c.id)
                                         }
                                     }
@@ -1909,7 +1914,7 @@ struct DuplicatesStudioScreen: View {
                                                     .frame(width: 24, height: 24)
                                                     .contentShape(Rectangle())
                                             }
-                                            .buttonStyle(.plain)
+                                            .buttonStyle(.wholeArea)
                                             .help("Quick Look copy")
                                         }
                                         .padding(12)
@@ -2083,7 +2088,7 @@ private struct SunburstBreadcrumbChip: View {
                         )
                 )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.wholeArea)
         .onHover { isHovered = $0 }
         .allowsHitTesting(!isCurrent)
     }
@@ -2525,7 +2530,7 @@ struct DiskSunburstScreen: View {
                                                 .frame(height: 5)
                                             }
                                         }
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(.wholeArea)
 
                                         Button {
                                             if staged {
@@ -2537,7 +2542,7 @@ struct DiskSunburstScreen: View {
                                             Image(systemName: staged ? "checkmark.circle.fill" : "plus.circle")
                                                 .foregroundStyle(staged ? theme.accent : theme.textMuted)
                                         }
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(.wholeArea)
                                     }
                                     .padding(9)
                                     .background(
