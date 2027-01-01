@@ -342,6 +342,9 @@ final class FerroAppModel {
             }
             return "Indexing boot volume…"
         }
+        if let progress = st.checkProgress {
+            return "Live · checking folders, \(progress.formatted(.percent.precision(.fractionLength(0)))) done"
+        }
         if st.isCatchingUp { return "Catching up (\(st.totalDirs.formatted()) dirs)…" }
         if st.isWatchingLive {
             return "Live · \(st.totalDirs.formatted()) dirs · \(st.totalFiles.formatted()) files"

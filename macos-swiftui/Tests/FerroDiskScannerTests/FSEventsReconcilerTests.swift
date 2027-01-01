@@ -212,95 +212,6 @@ final class FSEventsReconcilerTests: XCTestCase {
         XCTAssertFalse(config.excludesTemporaryDirectory("/Users/me/tmp", root: "/"))
     }
 
-    func testAutomaticRepairUsesLowPriorityAndCollectsEventsDuringScan() async throws {
-        let root = try makeTempDir("automatic-repair")
-        let storage = try makeTempDir("repair-storage")
-        defer {
-            try? FileManager.default.removeItem(at: root)
-            try? FileManager.default.removeItem(at: storage)
-        }
-        let path = VolumeDiskIndex.canonicalizePath(root.path)
-        let started = AsyncGate()
-        let finish = AsyncGate()
-        let builds = AtomicCounter()
-        let coordinator = DiskIndexCoordinator(baseDirectory: storage, startLiveWatcher: false,
-            fullBuildExecutor: { path, cfg, workers, cancelled, _ in
-                var built = VolumeDiskIndex.buildFull(rootPath: path, config: cfg, maxConcurrency: workers,
-                                                      isCancelled: cancelled)
-                if builds.increment() == 1 {
-                    _ = built?.reconcileSubtree(atPath: path)
-                } else {
-                    XCTAssertEqual(workers, 1)
-                    XCTAssertEqual(cfg.repairPriority, .low)
-                    started.open()
-                    await finish.wait()
-                }
-                return built
-            })
-        await coordinator.enableVolume(rootPath: path)
-        for _ in 0..<100 {
-            if await coordinator.isReady(forPath: path) { break }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        let loss = UInt32(kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagMustScanSubDirs)
-        await coordinator.ingestBatch(FSEventsBatch(paths: [path], flags: [loss], eventIds: [1]), forRoot: path)
-        await coordinator.flushPendingEvents(forRoot: path)
-        await started.wait()
-        try Data([1]).write(to: root.appendingPathComponent("late"))
-        await coordinator.ingestBatch(FSEventsBatch(paths: [path], flags: [0], eventIds: [2]), forRoot: path)
-        let queued = await coordinator.slotDiagnostics(forRoot: path)
-        XCTAssertEqual(queued?.pendingDirtyPathCount, 1)
-        finish.open()
-        for _ in 0..<100 {
-            if await coordinator.backgroundWork() == .idle { break }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        await coordinator.flushPendingEvents(forRoot: path)
-        let after = await coordinator.stats(forRoot: path)
-        XCTAssertEqual(after?.totalFiles, 1)
-        await coordinator.disableVolume(rootPath: path)
-    }
-
-    func testRepairReplaysLostEventsOnceBeforeSchedulingAnotherBuild() async throws {
-        let root = try makeTempDir("repair-replay")
-        let storage = try makeTempDir("repair-replay-storage")
-        defer {
-            try? FileManager.default.removeItem(at: root)
-            try? FileManager.default.removeItem(at: storage)
-        }
-        let path = VolumeDiskIndex.canonicalizePath(root.path)
-        var index = try XCTUnwrap(VolumeDiskIndex.buildFull(rootPath: path))
-        _ = index.reconcileSubtree(atPath: path)
-        let file = VolumeIndexSnapshotStore.snapshotURL(forRootPath: path, baseDirectory: storage)
-        try index.save(to: file)
-        let coordinator = DiskIndexCoordinator(baseDirectory: storage, startLiveWatcher: false)
-        await coordinator.enableVolume(rootPath: path)
-        let loss = UInt32(kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagMustScanSubDirs)
-        let gap = FSEventsBatch(paths: [path], flags: [loss], eventIds: [index.lastEventId + 1])
-        await coordinator.ingestBatch(gap, forRoot: path)
-        await coordinator.flushPendingEvents(forRoot: path)
-        for _ in 0..<100 {
-            if await coordinator.backgroundWork() == .idle { break }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        try Data([1]).write(to: root.appendingPathComponent("late"))
-        await coordinator.ingestBatch(gap, forRoot: path)
-        await coordinator.flushPendingEvents(forRoot: path)
-        let replay = await coordinator.stats(forRoot: path)
-        XCTAssertEqual(replay?.isCatchingUp, true)
-        let done = UInt32(kFSEventStreamEventFlagHistoryDone)
-        let since = try XCTUnwrap(replay?.lastEventId)
-        await coordinator.ingestBatch(FSEventsBatch(paths: [path, path], flags: [0, done],
-            eventIds: [since + 1, since + 2]), forRoot: path)
-        await coordinator.flushPendingEvents(forRoot: path)
-        XCTAssertEqual(VolumeDiskIndex.load(from: file)?.stats().totalFiles, 1)
-        await coordinator.ingestBatch(gap, forRoot: path)
-        await coordinator.flushPendingEvents(forRoot: path)
-        let retry = await coordinator.slotDiagnostics(forRoot: path)
-        XCTAssertEqual(retry?.isFullRescanPending, true)
-        await coordinator.disableVolume(rootPath: path)
-    }
-
     func testSiblingSubtreesDrainWithinDebounceWindow() {
         let count = 4_000
         var queue = AdaptiveBurstCoalescer(canonicalizePath: { $0 })
@@ -483,12 +394,12 @@ final class FSEventsReconcilerTests: XCTestCase {
 
     // MARK: - AdaptiveBurstCoalescer Tests
 
-    func testAdaptiveBurstCoalescerCapsDirtyPathsAtDefaultLimitAndClearsBuffers() {
-        var coalescer = AdaptiveBurstCoalescer()
-        XCTAssertEqual(coalescer.maxDirtyPaths, 10_000)
+    func testAdaptiveBurstCoalescerCapsDirtyPathsAndClearsBuffers() {
+        XCTAssertEqual(AdaptiveBurstCoalescer().maxDirtyPaths, 50_000)
+        var coalescer = AdaptiveBurstCoalescer(maxDirtyPaths: 10_000)
         let baseTime: CFAbsoluteTime = 1_000.0
 
-        // Ingest 205 batches x 50 unique paths = 10,250 unique paths (> 10,000 default cap).
+        // Ingest 205 batches x 50 unique paths = 10,250 unique paths (> 10,000 cap).
         var nextEventId: UInt64 = 1
         for batchIndex in 0..<205 {
             var paths: [String] = []
@@ -525,7 +436,7 @@ final class FSEventsReconcilerTests: XCTestCase {
         XCTAssertEqual(coalescer.latestEventId, nextEventId + 42)
 
         let plan = coalescer.drain()
-        XCTAssertTrue(plan.needsFullRescan, "Exceeding default maxDirtyPaths (10_000) must escalate to full rescan")
+        XCTAssertTrue(plan.needsFullRescan, "Exceeding maxDirtyPaths must escalate to full rescan")
         XCTAssertTrue(plan.dirtyDirs.isEmpty, "Escalation to full rescan must clear dirtyDirs")
         XCTAssertTrue(plan.dirtySubtrees.isEmpty, "Escalation to full rescan must clear dirtySubtrees")
         XCTAssertEqual(plan.maxEventId, nextEventId + 42, "maxEventId must continue advancing after full-rescan escalation")
@@ -596,7 +507,7 @@ final class FSEventsReconcilerTests: XCTestCase {
         XCTAssertTrue(plan.sawHistoryDone)
     }
 
-    func testKernelDroppedFlagClearsBufferedDirtyPathsImmediatelyAndSkipsCanonicalize() {
+    func testKernelDroppedFlagKeepsReportedPathsAndRequestsACheck() {
         let canonicalizeCounter = AtomicCounter()
         var coalescer = AdaptiveBurstCoalescer(
             canonicalizePath: { path in
@@ -623,7 +534,7 @@ final class FSEventsReconcilerTests: XCTestCase {
             now: 100.1
         )
         XCTAssertTrue(coalescer.isFullRescanPending)
-        XCTAssertEqual(coalescer.pendingDirtyPathCount, 0)
+        XCTAssertEqual(coalescer.pendingDirtyPathCount, 2)
         XCTAssertEqual(canonicalizeCounter.current, 2)
 
         coalescer.ingest(
@@ -634,12 +545,12 @@ final class FSEventsReconcilerTests: XCTestCase {
             ),
             now: 100.2
         )
-        XCTAssertEqual(canonicalizeCounter.current, 2)
+        XCTAssertEqual(canonicalizeCounter.current, 3)
 
         let plan = coalescer.drain()
         XCTAssertTrue(plan.needsFullRescan)
-        XCTAssertTrue(plan.dirtyDirs.isEmpty)
-        XCTAssertTrue(plan.dirtySubtrees.isEmpty)
+        XCTAssertEqual(plan.dirtyDirs, ["/tmp/ferrodisk-a", "/tmp/ferrodisk-c"])
+        XCTAssertEqual(plan.dirtySubtrees, ["/tmp/ferrodisk-b"])
         XCTAssertEqual(plan.maxEventId, 13)
     }
 
@@ -1113,7 +1024,7 @@ final class FSEventsReconcilerTests: XCTestCase {
         XCTAssertNotNil(throttle.nextEligibleAt(forPath: "/repo/node_modules", now: t0 + 1.0), "Longest-cooled hot entry must be retained")
     }
 
-    func testReplayLossAfterBuildSchedulesRepairAndKeepsLiveUpdatesFlowing() async throws {
+    func testReplayLossAfterBuildSchedulesACheckAndKeepsSavingLiveUpdates() async throws {
         let root = try makeTempDir("replay")
         let snapshots = try makeTempDir("replay-snapshots")
         defer {
@@ -1142,9 +1053,9 @@ final class FSEventsReconcilerTests: XCTestCase {
         XCTAssertEqual(current?.totalFiles, 1)
         await coordinator.flushCheckpoints()
         let snapshot = VolumeIndexSnapshotStore.snapshotURL(forRootPath: path, baseDirectory: snapshots)
-        XCTAssertEqual(VolumeDiskIndex.load(from: snapshot)?.lastEventId, watermark)
+        XCTAssertEqual(VolumeDiskIndex.load(from: snapshot)?.lastEventId, watermark + 2)
         await coordinator.disableVolume(rootPath: path)
-        XCTAssertEqual(VolumeDiskIndex.load(from: snapshot)?.lastEventId, watermark)
+        XCTAssertEqual(VolumeDiskIndex.load(from: snapshot)?.lastEventId, watermark + 2)
     }
 
     func testWatchdogDefersQueuedAndIncomingWorkWithoutLosingEvents() async throws {

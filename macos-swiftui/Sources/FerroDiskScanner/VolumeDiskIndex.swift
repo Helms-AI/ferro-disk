@@ -125,6 +125,8 @@ public struct VolumeIndexStats: Sendable, Equatable {
     public let isWatchingLive: Bool
     public let lastUpdatedAt: Date
     public let sampleRestrictedPaths: [String]
+    /// Share of the folder check that is done, or nil when none is running.
+    public let checkProgress: Double?
 
     public init(
         rootPath: String,
@@ -141,7 +143,8 @@ public struct VolumeIndexStats: Sendable, Equatable {
         isCatchingUp: Bool,
         isWatchingLive: Bool,
         lastUpdatedAt: Date,
-        sampleRestrictedPaths: [String]
+        sampleRestrictedPaths: [String],
+        checkProgress: Double? = nil
     ) {
         self.rootPath = rootPath
         self.volumeUUID = volumeUUID
@@ -158,6 +161,7 @@ public struct VolumeIndexStats: Sendable, Equatable {
         self.isWatchingLive = isWatchingLive
         self.lastUpdatedAt = lastUpdatedAt
         self.sampleRestrictedPaths = sampleRestrictedPaths
+        self.checkProgress = checkProgress
     }
 }
 
@@ -339,7 +343,9 @@ public struct VolumeDiskIndex: Sendable {
     public typealias DirId = UInt32
     public static let noNode: DirId = UInt32.max
     private static let snapshotMagic: [UInt8] = Array("FRIDX001".utf8)
-    private static let snapshotVersion: UInt32 = 2
+    private static let snapshotVersion: UInt32 = 3
+    /// Version 2 files lack pending work but are otherwise identical.
+    private static let oldestReadableSnapshotVersion: UInt32 = 2
 
     private static let flagRestricted: UInt8 = 1 << 0
     private static let flagRemoved: UInt8 = 1 << 1
@@ -437,7 +443,7 @@ public struct VolumeDiskIndex: Sendable {
         let inode: UInt64
     }
 
-    private struct HardlinkKey: Hashable, Sendable {
+    struct HardlinkKey: Hashable, Sendable {
         let dev: Int32
         let objId: UInt64
     }
@@ -450,6 +456,8 @@ public struct VolumeDiskIndex: Sendable {
     public private(set) var revision: UInt64
     public private(set) var capturedAtEpoch: Double
     public private(set) var sampleRestrictedPaths: [String]
+
+    var pendingWork = PendingIndexWork()
 
     private var nodes: [DirNode]
     private var namePool: [UInt8]
@@ -567,7 +575,8 @@ public struct VolumeDiskIndex: Sendable {
                 isCatchingUp: isCatchingUp,
                 isWatchingLive: isWatchingLive,
                 lastUpdatedAt: Date(timeIntervalSince1970: capturedAtEpoch),
-                sampleRestrictedPaths: sampleRestrictedPaths
+                sampleRestrictedPaths: sampleRestrictedPaths,
+            checkProgress: pendingWork.checkProgress
             )
         }
         return VolumeIndexStats(
@@ -585,7 +594,8 @@ public struct VolumeDiskIndex: Sendable {
             isCatchingUp: isCatchingUp,
             isWatchingLive: isWatchingLive,
             lastUpdatedAt: Date(timeIntervalSince1970: capturedAtEpoch),
-            sampleRestrictedPaths: sampleRestrictedPaths
+            sampleRestrictedPaths: sampleRestrictedPaths,
+            checkProgress: pendingWork.checkProgress
         )
     }
 
@@ -630,7 +640,7 @@ public struct VolumeDiskIndex: Sendable {
         }
         malloc_zone_pressure_relief(nil, 0)
 
-        return VolumeDiskIndex(
+        var index = VolumeDiskIndex(
             rootPath: canonicalRoot,
             volumeUUID: volUUID,
             rootDev: rootDev,
@@ -644,6 +654,8 @@ public struct VolumeDiskIndex: Sendable {
             largeFilesByDir: built.largeFilesByDir,
             dupCandidatesByDir: built.dupCandidatesByDir
         )
+        index.pendingWork.lastFullCheck = index.capturedAtEpoch
+        return index
     }
 
     /// Scan policy belongs to the live session. An on-disk index stores
@@ -842,7 +854,24 @@ public struct VolumeDiskIndex: Sendable {
         reconcileInternal(atPath: rawPath, forceRecursiveSubtree: true)
     }
 
-    private mutating func reconcileInternal(atPath rawPath: String, forceRecursiveSubtree: Bool) -> IndexReconcileResult {
+    var nodeCount: Int { nodes.count }
+
+    /// The folder behind a record, or nil if it is gone or never indexed in the background.
+    func checkablePath(for dirId: DirId, cache: inout [DirId: String]) -> String? {
+        guard Int(dirId) < nodes.count, !nodes[Int(dirId)].isRemoved else { return nil }
+        let path = buildPath(for: dirId, cache: &cache)
+        return config.excludesTemporaryDirectory(path, root: rootPath) ? nil : path
+    }
+
+    mutating func checkDirectory(atPath path: String, ledger: HardlinkLedger) -> IndexReconcileResult {
+        reconcileInternal(atPath: path, forceRecursiveSubtree: false, hardlinkDeduper: { ledger.admit($0) })
+    }
+
+    private mutating func reconcileInternal(
+        atPath rawPath: String,
+        forceRecursiveSubtree: Bool,
+        hardlinkDeduper: (@Sendable (HardlinkKey) -> Bool)? = nil
+    ) -> IndexReconcileResult {
         let canonical = Self.canonicalizePath(rawPath)
         guard contains(path: canonical) else { return IndexReconcileResult(didChange: false) }
         if canonical != rootPath && Self.shouldSkipDirectory(path: canonical, scanRoot: rootPath, purpose: config.purpose) {
@@ -863,7 +892,7 @@ public struct VolumeDiskIndex: Sendable {
 
         // If `canonical` sits inside (or equals) an existing rolled-up leaf node, reconcile that leaf directly.
         if let leafHit = findRolledUpLeafCovering(canonical) {
-            return reconcileRolledUpLeaf(dirId: leafHit.id, dirPath: leafHit.path)
+            return reconcileRolledUpLeaf(dirId: leafHit.id, dirPath: leafHit.path, hardlinkDeduper: hardlinkDeduper)
         }
 
         // Ensure node and ancestor chain exist (handles newly created nested directories).
@@ -874,7 +903,7 @@ public struct VolumeDiskIndex: Sendable {
         let nodeDepth = depthOf(dirId)
         let leafName = Self.lastPathSegment(canonical)
         if nodes[Int(dirId)].isRolledUpLeaf || (dirId != 0 && (nodeDepth >= config.maxArenaDepth || Self.isRolledUpLeafName(leafName))) {
-            return reconcileRolledUpLeaf(dirId: dirId, dirPath: canonical)
+            return reconcileRolledUpLeaf(dirId: dirId, dirPath: canonical, hardlinkDeduper: hardlinkDeduper)
         }
 
         if forceRecursiveSubtree {
@@ -890,7 +919,8 @@ public struct VolumeDiskIndex: Sendable {
             rootDev: rootDev,
             config: config,
             buffer: buf,
-            bufferSize: Self.bufferByteSize
+            bufferSize: Self.bufferByteSize,
+            hardlinkDeduper: hardlinkDeduper
         )
 
         var totalDeltaBytes: Int64 = 0
@@ -958,7 +988,8 @@ public struct VolumeDiskIndex: Sendable {
                         rootDev: rootDev,
                         config: config,
                         buffer: buf,
-                        bufferSize: Self.bufferByteSize
+                        bufferSize: Self.bufferByteSize,
+                        hardlinkDeduper: hardlinkDeduper
                     )
                     nodes[Int(childId)].directBytes = rolled.totalBytes
                     nodes[Int(childId)].directFiles = rolled.totalFiles
@@ -973,7 +1004,7 @@ public struct VolumeDiskIndex: Sendable {
                         sampleRestrictedPaths.append(rPath)
                     }
                 } else {
-                    _ = populateNewSubtree(dirId: childId, dirPath: sub.path, depth: childDepth, buffer: buf, bufferSize: Self.bufferByteSize)
+                    _ = populateNewSubtree(dirId: childId, dirPath: sub.path, depth: childDepth, buffer: buf, bufferSize: Self.bufferByteSize, hardlinkDeduper: hardlinkDeduper)
                 }
                 let subtreeBytes = nodes[Int(childId)].subtreeBytes
                 let subtreeFiles = nodes[Int(childId)].subtreeFiles
@@ -1051,7 +1082,11 @@ public struct VolumeDiskIndex: Sendable {
         )
     }
 
-    private mutating func reconcileRolledUpLeaf(dirId: DirId, dirPath: String) -> IndexReconcileResult {
+    private mutating func reconcileRolledUpLeaf(
+        dirId: DirId,
+        dirPath: String,
+        hardlinkDeduper: (@Sendable (HardlinkKey) -> Bool)? = nil
+    ) -> IndexReconcileResult {
         let old = nodes[Int(dirId)]
         var oldChild = old.firstChild
         while oldChild != Self.noNode && Int(oldChild) < nodes.count {
@@ -1070,7 +1105,8 @@ public struct VolumeDiskIndex: Sendable {
             rootDev: rootDev,
             config: config,
             buffer: buf,
-            bufferSize: Self.bufferByteSize
+            bufferSize: Self.bufferByteSize,
+            hardlinkDeduper: hardlinkDeduper
         )
 
         var st = stat()
@@ -1119,7 +1155,8 @@ public struct VolumeDiskIndex: Sendable {
         dirPath: String,
         depth: Int,
         buffer: UnsafeMutableRawPointer,
-        bufferSize: Int
+        bufferSize: Int,
+        hardlinkDeduper: (@Sendable (HardlinkKey) -> Bool)? = nil
     ) -> Int {
         var stack: [(DirId, String, Int)] = [(dirId, dirPath, depth)]
         var visitedOrder: [DirId] = []
@@ -1134,7 +1171,8 @@ public struct VolumeDiskIndex: Sendable {
                 rootDev: rootDev,
                 config: config,
                 buffer: buffer,
-                bufferSize: bufferSize
+                bufferSize: bufferSize,
+                hardlinkDeduper: hardlinkDeduper
             )
             nodes[Int(curId)].directBytes = scan.directBytes
             nodes[Int(curId)].directFiles = scan.directFiles
@@ -1158,7 +1196,8 @@ public struct VolumeDiskIndex: Sendable {
                             rootDev: rootDev,
                             config: config,
                             buffer: buffer,
-                            bufferSize: bufferSize
+                            bufferSize: bufferSize,
+                            hardlinkDeduper: hardlinkDeduper
                         )
                         nodes[Int(childId)].directBytes = rolled.totalBytes
                         nodes[Int(childId)].directFiles = rolled.totalFiles
@@ -1509,6 +1548,7 @@ public struct VolumeDiskIndex: Sendable {
 
         writeFileMap(largeFilesByDir, to: &writer)
         writeFileMap(dupCandidatesByDir, to: &writer)
+        Self.writePendingWork(pendingWork, to: &writer)
 
         let checksum = Self.fnv1a64(writer.buffer)
         writer.writeUInt64(checksum)
@@ -1530,7 +1570,7 @@ public struct VolumeDiskIndex: Sendable {
 
         var reader = ByteReader(bytes: bytes, end: payloadEnd)
         guard let magic = reader.readBytes(count: snapshotMagic.count), magic == snapshotMagic else { return nil }
-        guard let version = reader.readUInt32(), version == snapshotVersion else { return nil }
+        guard let version = reader.readUInt32(), (oldestReadableSnapshotVersion...snapshotVersion).contains(version) else { return nil }
         guard let volumeUUID = reader.readString(),
               let rootPath = reader.readString(),
               let rootDev = reader.readInt32(),
@@ -1599,8 +1639,13 @@ public struct VolumeDiskIndex: Sendable {
               let dupMap = readFileMap(from: &reader, maxDirId: nodeCount) else {
             return nil
         }
+        var pendingWork = PendingIndexWork()
+        if version >= 3 {
+            guard let stored = readPendingWork(from: &reader, nodeCount: nodeCount) else { return nil }
+            pendingWork = stored
+        }
 
-        return VolumeDiskIndex(
+        var index = VolumeDiskIndex(
             rootPath: rootPath,
             volumeUUID: volumeUUID,
             rootDev: rootDev,
@@ -1618,6 +1663,37 @@ public struct VolumeDiskIndex: Sendable {
             largeFilesByDir: largeMap,
             dupCandidatesByDir: dupMap
         )
+        index.pendingWork = pendingWork
+        return index
+    }
+
+    private static func writePendingWork(_ work: PendingIndexWork, to writer: inout ByteWriter) {
+        for paths in [work.directories, work.subtrees] {
+            writer.writeUInt32(UInt32(paths.count))
+            for path in paths { writer.writeString(path) }
+        }
+        writer.writeUInt32(work.checkNext)
+        writer.writeUInt32(work.checkEnd)
+        writer.writeUInt8(work.checkAgain ? 1 : 0)
+        writer.writeDouble(work.lastFullCheck)
+    }
+
+    private static func readPendingWork(from reader: inout ByteReader, nodeCount: UInt32) -> PendingIndexWork? {
+        func readPaths() -> [String]? {
+            guard let count = reader.readUInt32(), count <= 1_000_000 else { return nil }
+            var paths: [String] = []
+            for _ in 0..<count {
+                guard let path = reader.readString() else { return nil }
+                paths.append(path)
+            }
+            return paths
+        }
+        guard let directories = readPaths(), let subtrees = readPaths(),
+              let next = reader.readUInt32(), let end = reader.readUInt32(),
+              let again = reader.readUInt8(), let lastFullCheck = reader.readDouble(),
+              next <= end, end <= nodeCount else { return nil }
+        return PendingIndexWork(directories: directories, subtrees: subtrees, checkNext: next,
+                                checkEnd: end, checkAgain: again != 0, lastFullCheck: lastFullCheck)
     }
 
     private func writeFileMap(_ map: [DirId: [StoredFileEntry]], to writer: inout ByteWriter) {
