@@ -23,7 +23,8 @@ private func serve(_ paths: IndexServicePaths) async {
         fputs("ferrodisk-indexer: the service is already running\n", stderr)
         return
     }
-    let service = IndexService(paths: paths)
+    let contents = Bundle.main.executableURL?.deletingLastPathComponent().deletingLastPathComponent()
+    let service = IndexService(paths: paths, build: contents.flatMap { IndexServiceBuild.identifier(inContents: $0) })
     let server = SentinelIpcServer(socketURL: paths.socket, priority: .userInitiated) { await service.handle($0) }
     do {
         try server.start()

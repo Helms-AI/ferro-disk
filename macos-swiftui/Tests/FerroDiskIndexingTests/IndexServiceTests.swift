@@ -151,6 +151,43 @@ final class IndexServiceTests: XCTestCase {
         await access.stop()
     }
 
+    /// macOS keeps running the old helper after an app update.
+    func testAppReplacesAnOutdatedServiceOnce() async throws {
+        let fixture = try makeFixture()
+        let replaced = Counter()
+        for (running, bundled, expected) in [("new", "new", 0), ("old", nil, 0), ("old", "new", 1), (nil, "new", 2)] as [(String?, String?, Int)] {
+            let service = IndexService(paths: fixture.paths, build: running, hasFullDiskAccess: { true })
+            let server = try serve(service, fixture.paths)
+            let access = DiskIndexAccess(paths: fixture.paths, bundledBuild: bundled, isServiceEnabled: { true },
+                                         replaceService: { replaced.add() })
+            await access.start(volumes: [fixture.root], priority: .high, maxConcurrency: 1, onStats: { _ in })
+            await access.refresh()
+            XCTAssertEqual(replaced.value, expected, "\(running ?? "none") to \(bundled ?? "none")")
+            await access.stop()
+            server.stop()
+            await service.shutDown()
+        }
+    }
+
+    func testBuildChangesWithTheHelperOrItsLaunchSettings() throws {
+        let contents = try makeFixture().paths.directory.appendingPathComponent("Contents")
+        XCTAssertNil(IndexServiceBuild.identifier(inContents: contents))
+        let helper = contents.appendingPathComponent("Resources/ferrodisk-indexer")
+        let plist = contents.appendingPathComponent("Library/LaunchAgents/" + DiskIndexAccess.servicePlistName)
+        for file in [helper, plist] {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("one".utf8).write(to: file)
+        }
+        let first = IndexServiceBuild.identifier(inContents: contents)
+        XCTAssertNotNil(first)
+        XCTAssertEqual(first, IndexServiceBuild.identifier(inContents: contents))
+        try Data("two".utf8).write(to: plist)
+        let second = IndexServiceBuild.identifier(inContents: contents)
+        XCTAssertNotEqual(first, second)
+        try Data("two".utf8).write(to: helper)
+        XCTAssertNotEqual(second, IndexServiceBuild.identifier(inContents: contents))
+    }
+
     func testInvalidRequestsAreRefused() async throws {
         let fixture = try makeFixture()
         let service = IndexService(paths: fixture.paths, hasFullDiskAccess: { true })
@@ -288,6 +325,13 @@ final class IndexServiceTests: XCTestCase {
         await access.stop()
         await service.shutDown()
     }
+}
+
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.withLock { count } }
+    func add() { lock.withLock { count += 1 } }
 }
 
 private extension DiskIndexCoordinator {

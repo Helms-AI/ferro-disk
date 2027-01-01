@@ -17,6 +17,7 @@ public actor IndexService {
     private let startedAt = Date()
     private var settings: IndexServiceSettings
     private var state: IndexServiceState = .waitingForApp
+    private let build: String?
     private var activeVolumes: Set<String> = []
     private let latest = LatestStats()
     private var needsApply = false
@@ -25,10 +26,12 @@ public actor IndexService {
     public init(
         paths: IndexServicePaths = IndexServicePaths(),
         coordinator: DiskIndexCoordinator? = nil,
+        build: String? = nil,
         accessRetrySeconds: TimeInterval = 60,
         hasFullDiskAccess: @escaping @Sendable () -> Bool = { FerroSafetyPolicy.hasFullDiskAccess() }
     ) {
         self.paths = paths
+        self.build = build
         self.coordinator = coordinator ?? DiskIndexCoordinator(baseDirectory: paths.indexes)
         self.writerLock = IndexWriterLock(url: paths.writerLock)
         self.accessRetrySeconds = accessRetrySeconds
@@ -147,7 +150,7 @@ public actor IndexService {
         let cpu = Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec)
             + Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1_000_000
         return IndexServiceStatus(
-            version: Self.version, pid: getpid(), startedAt: startedAt, state: state, settings: settings,
+            version: Self.version, build: build, pid: getpid(), startedAt: startedAt, state: state, settings: settings,
             cpuSeconds: cpu, residentBytes: SentinelServiceController.currentResidentBytes(), volumes: volumes
         )
     }

@@ -1,6 +1,7 @@
 import FerroDiskScanner
 import FerroDiskSentinel
 import Foundation
+import os
 
 /// The app's one way to the disk index. The service indexes when it can;
 /// otherwise the app does. The writer lock keeps them from doing both.
@@ -10,11 +11,15 @@ public actor DiskIndexAccess: DiskIndexReading {
 
     public enum Host: Sendable, Equatable { case none, app, service }
 
+    private static let log = Logger(subsystem: "ai.helms.ferrodisk", category: "IndexAccess")
     private let paths: IndexServicePaths
     private let coordinator: DiskIndexCoordinator
     private let client: IndexServiceClient
     private let writerLock: IndexWriterLock
     private let isServiceEnabled: @Sendable () -> Bool
+    private let bundledBuild: String?
+    private let replaceService: @Sendable () async throws -> Void
+    private var hasReplacedService = false
 
     public private(set) var host: Host = .none
     public private(set) var serviceStatus: IndexServiceStatus?
@@ -29,8 +34,14 @@ public actor DiskIndexAccess: DiskIndexReading {
 
     public init(
         paths: IndexServicePaths = IndexServicePaths(),
+        bundledBuild: String? = IndexServiceBuild.identifier(),
         isServiceEnabled: @escaping @Sendable () -> Bool = {
             LiveSMAppServiceBackend(plistName: DiskIndexAccess.servicePlistName).currentStatus() == .enabled
+        },
+        replaceService: @escaping @Sendable () async throws -> Void = {
+            let backend = LiveSMAppServiceBackend(plistName: DiskIndexAccess.servicePlistName)
+            try await backend.unregister()
+            try backend.register()
         }
     ) {
         self.paths = paths
@@ -38,6 +49,8 @@ public actor DiskIndexAccess: DiskIndexReading {
         self.client = IndexServiceClient(paths: paths)
         self.writerLock = IndexWriterLock(url: paths.writerLock)
         self.isServiceEnabled = isServiceEnabled
+        self.bundledBuild = bundledBuild
+        self.replaceService = replaceService
     }
 
     // MARK: - Control
@@ -65,6 +78,7 @@ public actor DiskIndexAccess: DiskIndexReading {
     public func refresh() async {
         serviceStatus = isServiceEnabled() ? try? await client.status() : nil
         guard isStarted else { return }
+        await replaceOutdatedService()
         switch serviceStatus?.state {
         case .indexing, .paused, .waitingForApp:
             if host == .app { await coordinator.stopAll() }
@@ -184,6 +198,19 @@ public actor DiskIndexAccess: DiskIndexReading {
     }
 
     // MARK: - Helpers
+
+    /// macOS keeps running the old helper after an app update. Try once, so a
+    /// failure cannot restart it over and over.
+    private func replaceOutdatedService() async {
+        guard let running = serviceStatus, let bundledBuild, running.build != bundledBuild, !hasReplacedService else { return }
+        hasReplacedService = true
+        do {
+            try await replaceService()
+            Self.log.notice("Replaced the index service after an update")
+        } catch {
+            Self.log.error("Could not replace the index service: \(error.localizedDescription, privacy: .public)")
+        }
+    }
 
     private func enableInApp(_ volume: String) async {
         await coordinator.enableVolume(rootPath: volume, maxConcurrency: workers, onChange: onStats)
