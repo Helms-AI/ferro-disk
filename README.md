@@ -84,3 +84,13 @@ FERRO_CORE_BIN=../.build/ferro-mangodisk-core .build/release/FerroDisk
 ```
 
 Or launch the standalone `FerroDisk.app` release bundle (which embeds `ferro-mangodisk-core`, fonts, and icon inside `Contents/Resources/`).
+
+## Package a macOS installer
+
+Build the app with `./install.sh --package-only`, sign it with a Developer ID Application identity, then run:
+
+```sh
+scripts/package-dmg.sh --out dist/installer
+```
+
+The script sends the app to Apple for notarization through Xcode, then writes `FerroDisk-<version>-macos-arm64.dmg` and `SHA256SUMS.txt`. It refuses to overwrite an existing image. Use `--unsigned` for a local test image that needs no key and contacts no service.
