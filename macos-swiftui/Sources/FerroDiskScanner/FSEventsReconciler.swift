@@ -118,12 +118,18 @@ public final class FSEventsWatcher: @unchecked Sendable {
             return
         }
         stream = nil
+        nonisolated(unsafe) let (stopping, box) = (ref, callbackBox)
+        callbackBox = nil
         lock.unlock()
 
-        FSEventStreamStop(ref)
-        FSEventStreamInvalidate(ref)
-        FSEventStreamRelease(ref)
-        callbackBox = nil
+        // Events arrive on this queue. Stopping there too means none is being
+        // delivered when the stream and its handler are freed.
+        queue.async {
+            FSEventStreamStop(stopping)
+            FSEventStreamInvalidate(stopping)
+            FSEventStreamRelease(stopping)
+            withExtendedLifetime(box) {}
+        }
     }
 
     deinit {
