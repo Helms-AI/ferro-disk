@@ -4,6 +4,8 @@ All notable changes to FerroDisk are documented in this file.
 
 ## [Unreleased]
 
+## [0.5.0] - 2027-01-02
+
 ### Added
 - The develop build of this product can start with a copy of your data.
 - Recipes for known space users, playbooks on trial and investigations of large unknown folders.
