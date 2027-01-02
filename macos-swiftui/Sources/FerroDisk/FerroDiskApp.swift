@@ -1,7 +1,18 @@
 import AppKit
+import FerroDiskSentinel
 import SwiftUI
 
 @main
+enum FerroDiskMain {
+    @MainActor static func main() {
+        if let alert = AppAlertPresenter.alert(in: CommandLine.arguments) {
+            SystemNotification.deliver(alert)
+        } else {
+            FerroDiskApp.main()
+        }
+    }
+}
+
 struct FerroDiskApp: App {
     @State private var model = FerroAppModel(appearance: DiskAppearance(defaults: .standard))
 

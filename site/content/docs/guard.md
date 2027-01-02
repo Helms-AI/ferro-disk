@@ -12,6 +12,10 @@ The guard is called **Sentinel Disk Protector** in the app. **It is off until yo
 2. Leave the mode on **Observe & Alert**.
 3. Turn on the switch. macOS may ask you to allow it in Login Items.
 
+## Get notifications
+
+The guard sends a macOS notification when a job finds something or space runs low. macOS asks for permission the first time. Change it later in **System Settings**, under **Notifications**.
+
 ## Choose how much it may do
 
 | Mode | What it may do |

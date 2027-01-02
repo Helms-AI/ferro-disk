@@ -59,10 +59,24 @@ cooldown_minutes = 360
 | Part | What it sets |
 |---|---|
 | `mode` | `observe_only`, `auto_trash` or `guarded_reclaim` |
-| `[[triggers]]` | What to watch, and how much it must grow before the job wakes up |
+| `[[triggers]]` | What to watch, and the limits that wake the job up |
 | `[guards]` | How old a file must be, and what to leave out |
 | `[action]` | `notify_only`, `trash_paths`, `direct_unlink_cache`, `prune_git_worktrees` or `tool_adapter` |
 | `[budget]` | The most one run may take, and how long to wait before the next |
+
+### Limits
+
+A trigger fires when any of its limits is reached. Without a limit, any growth is enough.
+
+| Limit | Fires when the folder |
+|---|---|
+| `above_size_mb` | Is at least this large, even if it isn't growing |
+| `min_growth_mb` | Grew by this much within `window_hours` |
+| `min_inode_delta` | Gained this many files and folders within `window_hours` |
+
+`window_hours` is 24 unless you set it. The guard only counts growth it measured itself, so a new job may need some time before a growth limit can fire.
+
+A `notify_only` job never waits for builds, file age or the budget, because it doesn't touch your files. The same alert repeats only after `cooldown_minutes`, and never within 15 minutes.
 
 A job can’t run a command of your choice. `tool_adapter` only accepts cleaners from a fixed list: Homebrew, uv, npm, Go, Docker and Xcode simulators. A job that points at a protected system folder is refused.
 

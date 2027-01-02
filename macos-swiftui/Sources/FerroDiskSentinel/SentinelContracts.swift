@@ -144,6 +144,8 @@ public struct SentinelTrigger: Codable, Sendable, Equatable, Hashable {
     public var pathGlob: String?
     public var minGrowthMB: Int64?
     public var minInodeDelta: Int64?
+    /// Fires while the folder is at least this large, whether or not it grew.
+    public var aboveSizeMB: Int64?
     public var windowHours: Int?
     public var headroomBelowPercent: Double?
     public var intervalMinutes: Int?
@@ -153,6 +155,7 @@ public struct SentinelTrigger: Codable, Sendable, Equatable, Hashable {
         pathGlob: String? = nil,
         minGrowthMB: Int64? = nil,
         minInodeDelta: Int64? = nil,
+        aboveSizeMB: Int64? = nil,
         windowHours: Int? = nil,
         headroomBelowPercent: Double? = nil,
         intervalMinutes: Int? = nil
@@ -161,6 +164,7 @@ public struct SentinelTrigger: Codable, Sendable, Equatable, Hashable {
         self.pathGlob = pathGlob
         self.minGrowthMB = minGrowthMB
         self.minInodeDelta = minInodeDelta
+        self.aboveSizeMB = aboveSizeMB
         self.windowHours = windowHours
         self.headroomBelowPercent = headroomBelowPercent
         self.intervalMinutes = intervalMinutes
@@ -171,6 +175,7 @@ public struct SentinelTrigger: Codable, Sendable, Equatable, Hashable {
         case pathGlob = "path_glob"
         case minGrowthMB = "min_growth_mb"
         case minInodeDelta = "min_inode_delta"
+        case aboveSizeMB = "above_size_mb"
         case windowHours = "window_hours"
         case headroomBelowPercent = "headroom_below_percent"
         case intervalMinutes = "interval_minutes"
@@ -514,6 +519,9 @@ public struct SentinelCandidate: Codable, Sendable, Equatable, Hashable {
     public let inodeDelta: Int64
     public let modifiedAt: Date
     public let source: SentinelTriggerKind
+    /// Nil when nothing measured this path over time, so growth is unproven.
+    public let sizeHistory: SentinelSizeHistory?
+    public let hasGrown: Bool
 
     public init(
         path: String,
@@ -521,8 +529,12 @@ public struct SentinelCandidate: Codable, Sendable, Equatable, Hashable {
         fileCount: Int64 = 1,
         inodeDelta: Int64 = 0,
         modifiedAt: Date = Date(),
-        source: SentinelTriggerKind = .pathWatch
+        source: SentinelTriggerKind = .pathWatch,
+        sizeHistory: SentinelSizeHistory? = nil,
+        hasGrown: Bool = true
     ) {
+        self.sizeHistory = sizeHistory
+        self.hasGrown = hasGrown
         self.path = path
         self.bytes = max(0, bytes)
         self.fileCount = max(0, fileCount)
