@@ -15,8 +15,7 @@ final class SentinelProfileLibraryTests: XCTestCase {
 
     private static let expectedHeavyweightIds: Set<String> = [
         "local-llm-models-watch",
-        "bytedesk-snapshot-guard",
-        "tart-vm-and-scratch-watch",
+        "tart-virtual-machines",
     ]
 
     func testBundledStarterAndHeavyweightProfileLibraryParsesValidatesAndRoundTrips() throws {
@@ -47,7 +46,7 @@ final class SentinelProfileLibraryTests: XCTestCase {
 
         let byId = Dictionary(uniqueKeysWithValues: loaded.profiles.map { ($0.id, $0) })
         let expectedAll = Self.expectedStarterIds.union(Self.expectedHeavyweightIds)
-        XCTAssertEqual(Set(byId.keys), expectedAll, "Expected 7 starter + 3 heavyweight profiles")
+        XCTAssertEqual(Set(byId.keys), expectedAll, "Expected 7 starter + 2 heavyweight profiles")
 
         for profile in loaded.profiles {
             XCTAssertEqual(profile.schemaVersion, 1, "\(profile.id) must use schema_version = 1")
@@ -72,11 +71,8 @@ final class SentinelProfileLibraryTests: XCTestCase {
         XCTAssertTrue(worktree.guards.requireGitCleanMerged)
         XCTAssertTrue(worktree.guards.requireNoOpenHandles)
 
-        let bytedesk = try XCTUnwrap(byId["bytedesk-snapshot-guard"])
-        XCTAssertTrue(bytedesk.guards.excludeGlobs.contains { $0.contains("secrets") })
-        XCTAssertTrue(bytedesk.guards.excludeGlobs.contains { $0.contains("key") })
-
-        let tart = try XCTUnwrap(byId["tart-vm-and-scratch-watch"])
-        XCTAssertTrue(tart.guards.excludeGlobs.contains { $0.contains("secrets") })
+        let tart = try XCTUnwrap(byId["tart-virtual-machines"])
+        XCTAssertEqual(tart.triggers.compactMap(\.pathGlob), ["~/.tart/vms/**", "~/.tart/cache/**"])
+        XCTAssertTrue(tart.guards.requireNoOpenHandles, "a virtual machine that runs is left alone")
     }
 }

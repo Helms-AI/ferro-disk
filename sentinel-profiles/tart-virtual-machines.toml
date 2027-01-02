@@ -1,0 +1,53 @@
+schema_version = 1
+id = "tart-virtual-machines"
+name = "Tart Virtual Machines"
+description = "Watches the virtual machines and images that Tart keeps in ~/.tart."
+category = "snapshots"
+enabled = false
+priority = 55
+mode = "observe_only"
+origin = "bundled"
+
+[[triggers]]
+kind = "path_watch"
+path_glob = "~/.tart/vms/**"
+min_growth_mb = 5120
+window_hours = 24
+
+[[triggers]]
+kind = "path_watch"
+path_glob = "~/.tart/cache/**"
+min_growth_mb = 5120
+window_hours = 24
+
+[guards]
+min_age_hours = 168
+require_git_clean_merged = false
+require_no_open_handles = true
+require_on_ac_power = false
+exclude_globs = []
+
+[action]
+kind = "notify_only"
+adapter = ""
+
+[budget]
+max_bytes_per_run = 53687091200
+max_files_per_run = 50000
+cooldown_minutes = 720
+
+[[config_ui]]
+key_path = "mode"
+label = "Operating Mode"
+control = "segmented"
+options = ["observe_only", "auto_trash", "guarded_reclaim"]
+help_text = "A virtual machine that is running is always left alone."
+
+[[config_ui]]
+key_path = "guards.min_age_hours"
+label = "Minimum Age (Hours)"
+control = "stepper"
+min_value = 24
+max_value = 2160
+step = 24
+help_text = "168 hours is 7 days."
