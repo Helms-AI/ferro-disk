@@ -328,6 +328,17 @@ public actor SentinelObserver {
         return SentinelRecipeSurvey { index?.subtreeTotals(atPath: $0)?.bytes }.run(recipes)
     }
 
+    /// Large folders that no recipe covers, or nil without a saved index.
+    /// Blocks while it checks them, so call it from a background task.
+    public nonisolated func unknownFolders(
+        besides recipes: [SentinelRecipe], minimumBytes: Int64, limit: Int
+    ) async -> [SentinelUnknownFolder]? {
+        guard let index = VolumeDiskIndex.load(from: indexSnapshotURL) else { return nil }
+        return SentinelUnknownFolderFinder(
+            homeDirectory: homeDirectory, covered: recipes.flatMap(\.paths), minimumBytes: minimumBytes
+        ) { index.directChildren(atPath: $0) }.find(limit: limit)
+    }
+
     static func exactPaths(in profiles: [SentinelJobProfile], homeDirectory: String) -> [String] {
         profiles.filter(\.enabled).flatMap(\.triggers).compactMap(\.pathGlob)
             .flatMap { SentinelGlobMatcher.expandBraces(

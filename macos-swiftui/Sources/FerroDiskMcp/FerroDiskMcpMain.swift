@@ -6,7 +6,7 @@ import FerroDiskScanner
 import Foundation
 import os
 
-// MARK: - FerroDisk MCP Server v0.4.0 (24 Tools + 5 Playbooks + Universal Harness Installer)
+// MARK: - FerroDisk MCP Server v0.4.0 (25 Tools + 5 Playbooks + Universal Harness Installer)
 
 private let mcpServerVersion = "0.4.0"
 
@@ -1171,7 +1171,7 @@ private func runCliSubcommandIfRequested() -> Bool {
         if asJson {
             printJson(report)
         } else {
-            print("ferrodisk-mcp v\(mcpServerVersion) (24 tools, 5 playbooks)")
+            print("ferrodisk-mcp v\(mcpServerVersion) (25 tools, 5 playbooks)")
             print("Binary: \(report.installedBinaryPath)")
             print("Registered: \(report.registeredCount)/\(report.detectedCount) detected harnesses")
             for r in report.results where r.detected || r.registered {
@@ -1187,7 +1187,7 @@ private func runCliSubcommandIfRequested() -> Bool {
 
     case "--help", "-h", "help":
         print("""
-        ferrodisk-mcp v\(mcpServerVersion) — Universal macOS Disk & Cleanup MCP Server (24 tools, 5 playbooks)
+        ferrodisk-mcp v\(mcpServerVersion) — Universal macOS Disk & Cleanup MCP Server (25 tools, 5 playbooks)
 
         Usage:
           ferrodisk-mcp [serve]                            Run MCP JSON-RPC 2.0 server over stdio

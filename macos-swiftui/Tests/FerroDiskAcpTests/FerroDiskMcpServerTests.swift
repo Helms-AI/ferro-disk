@@ -21,6 +21,7 @@ final class FerroDiskMcpServerTests: XCTestCase {
         "ferro_sentinel_status",
         "ferro_sentinel_playbooks",
         "ferro_sentinel_recipes",
+        "ferro_sentinel_investigate",
         "ferro_sentinel_profiles",
         "ferro_sentinel_simulate",
         "ferro_sentinel_generate_profile",
@@ -522,5 +523,43 @@ final class FerroDiskMcpServerTests: XCTestCase {
         XCTAssertEqual(found.first?["state"] as? String, "unmeasured", "There is no saved index in this home")
         XCTAssertEqual((payload["rejected_files"] as? [Any])?.count, 1)
         XCTAssertTrue(FileManager.default.fileExists(atPath: module.path))
+    }
+
+    func testInvestigatorWaitsForTheUserToChooseAModel() throws {
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ferro_mcp_investigate_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let choice = home.appendingPathComponent(".config/ferrodisk/sentinel/model.json")
+
+        func call(_ arguments: [String: Any]) throws -> (isError: Bool, payload: [String: Any]) {
+            let replies = try runSession(
+                binary: try locateMcpBinary(),
+                messages: [["jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                            "params": ["name": "ferro_sentinel_investigate", "arguments": arguments]]],
+                extraEnv: ["FERRODISK_SENTINEL_HOME": home.path])
+            let result = try XCTUnwrap(replies[1]?["result"] as? [String: Any])
+            let text = try XCTUnwrap((result["content"] as? [[String: Any]])?.first?["text"] as? String)
+            return (result["isError"] as? Bool == true,
+                    try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]))
+        }
+
+        let first = try call(["action": "run"])
+        XCTAssertTrue(first.isError)
+        XCTAssertEqual(first.payload["needs_model_choice"] as? Bool, true)
+        XCTAssertNotNil(first.payload["options"] as? [Any])
+
+        XCTAssertTrue(try call(["action": "choose", "provider": "claude", "model": "haiku"]).isError, "Needs confirm")
+        XCTAssertTrue(try call(["action": "choose", "provider": "claude", "model": "--x", "confirm": true]).isError)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: choice.path))
+
+        XCTAssertFalse(try call(["action": "choose", "provider": "claude", "model": "haiku", "confirm": true]).isError)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: choice.path))
+
+        // This home has no saved index, so there is nothing to ask the model about.
+        let second = try call(["action": "run"])
+        XCTAssertTrue(second.isError)
+        XCTAssertNil(second.payload["needs_model_choice"])
+        XCTAssertTrue((second.payload["error"] as? String)?.contains("index") == true)
     }
 }
