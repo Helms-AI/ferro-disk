@@ -28,7 +28,7 @@ public struct SentinelModelChoice: Codable, Sendable, Equatable {
 
     /// Connects to the model, or says why it can't.
     public func connect() async throws -> any PlaybookModel {
-        if provider == .ollama { return try await LocalPlaybookModel.find(preferred: model) }
+        if provider == .ollama { return try await LocalPlaybookModel.find(named: model) }
         guard let executable = AcpProviderCatalog.resolveExecutable(named: provider.rawValue) else {
             throw SentinelModelChoiceError.invalid("The \(provider.rawValue) command is not installed.")
         }

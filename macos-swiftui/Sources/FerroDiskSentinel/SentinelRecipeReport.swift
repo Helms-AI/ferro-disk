@@ -40,7 +40,7 @@ public struct SentinelRecipeSurvey: Sendable {
     public func run(_ recipes: [SentinelRecipe]) -> [SentinelRecipeFinding] {
         let running = Set(processProbe.runningPrograms(named: Set(recipes.flatMap(\.busy))))
         let open = processProbe.openPathSnapshot()
-        return recipes.compactMap { finding(for: $0, running: running, open: open) }
+        return recipes.filter { $0.treatment != .keep }.compactMap { finding(for: $0, running: running, open: open) }
             .sorted { ($0.bytes, $1.recipe.id) > ($1.bytes, $0.recipe.id) }
     }
 

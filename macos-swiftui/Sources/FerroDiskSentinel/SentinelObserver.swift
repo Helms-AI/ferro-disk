@@ -328,6 +328,16 @@ public actor SentinelObserver {
         return SentinelRecipeSurvey { index?.subtreeTotals(atPath: $0)?.bytes }.run(recipes)
     }
 
+    /// Cleans the recipes the user allowed. Blocks until it is done, so call it
+    /// from a background task.
+    public nonisolated func cleanRecipes(mode: SentinelGlobalMode, keeping kept: [String]) -> [SentinelRecipeCleanup] {
+        let allowed = SentinelRecipePermissions(homeDirectory: homeDirectory).allowed()
+        guard mode == .guardedReclaim, !allowed.isEmpty,
+              let index = VolumeDiskIndex.load(from: indexSnapshotURL) else { return [] }
+        return SentinelRecipeCleaner(homeDirectory: homeDirectory) { index.subtreeTotals(atPath: $0)?.bytes }
+            .clean(SentinelRecipeStore(homeDirectory: homeDirectory).load().recipes, allowed: allowed, mode: mode, keeping: kept)
+    }
+
     /// Large folders that no recipe covers, or nil without a saved index.
     /// Blocks while it checks them, so call it from a background task.
     public nonisolated func unknownFolders(

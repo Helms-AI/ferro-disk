@@ -238,6 +238,37 @@ public struct DarwinProcessProbe: SentinelProcessProbe {
         openPathSnapshot()?.holder(forPath: path)
     }
 
+    private static func isInterpreter(_ name: String) -> Bool {
+        ["node", "ruby", "php", "sh", "bash", "zsh", "dash"].contains(name) || name.lowercased().hasPrefix("python")
+    }
+
+    /// The script an interpreter runs: npm is `node …/npm-cli.js`, and pip is
+    /// `python3 -m pip`.
+    static func scriptName(in arguments: [String]) -> String? {
+        var rest = arguments.dropFirst()
+        while let next = rest.popFirst() {
+            if next == "-m" { return rest.first }
+            if next == "-c" || next == "-e" { return nil }
+            if next.hasPrefix("-") { continue }
+            let name = URL(fileURLWithPath: next).deletingPathExtension().lastPathComponent
+            return name.hasSuffix("-cli") ? String(name.dropLast(4)) : name
+        }
+        return nil
+    }
+
+    private static func arguments(of pid: pid_t) -> [String] {
+        var request = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&request, 3, nil, &size, nil, 0) == 0, size > 4 else { return [] }
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard sysctl(&request, 3, &buffer, &size, nil, 0) == 0, size > 4 else { return [] }
+        let count = Int(buffer.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) })
+        // The count, the program's path, padding, then the arguments.
+        let rest = buffer[4..<size].drop { $0 != 0 }.drop { $0 == 0 }
+        return rest.split(separator: 0, maxSplits: max(1, count), omittingEmptySubsequences: false)
+            .prefix(count).map { String(decoding: $0, as: UTF8.self) }
+    }
+
     /// FerroDisk keeps folders open to watch them for changes.
     static func countsAsUse(process: String?, isFolder: Bool) -> Bool {
         !(isFolder && process?.lowercased().hasPrefix("ferrodisk") == true)
@@ -289,7 +320,15 @@ public struct DarwinProcessProbe: SentinelProcessProbe {
     }
 
     public func runningPrograms(named names: Set<String>) -> [String] {
-        names.intersection(Self.liveProcessIds().filter { $0 > 1 }.compactMap(processName)).sorted()
+        var found: Set<String> = []
+        for pid in Self.liveProcessIds() where pid > 1 {
+            guard let name = processName(pid: pid) else { continue }
+            if names.contains(name) { found.insert(name) }
+            if Self.isInterpreter(name), let script = Self.scriptName(in: Self.arguments(of: pid)), names.contains(script) {
+                found.insert(script)
+            }
+        }
+        return found.sorted()
     }
 
     public func hasMountedDiskImage(underPath path: String) -> Bool {
@@ -452,6 +491,11 @@ public struct SentinelWorktreeRemovalError: Error, Equatable, Sendable, Localize
     public var errorDescription: String? { reason }
 }
 
+public struct SentinelToolError: Error, Equatable, Sendable, LocalizedError {
+    public let reason: String
+    public var errorDescription: String? { reason }
+}
+
 public struct LiveSentinelExecutor: SentinelFileExecutor {
     public init() {}
 
@@ -513,23 +557,29 @@ public struct LiveSentinelExecutor: SentinelFileExecutor {
             args = dryRun ? ["simctl", "list", "devices", "unavailable"] : ["simctl", "delete", "unavailable"]
         }
 
+        return "\(adapter.rawValue): \(try Self.run(binary, args))"
+    }
+
+    static func run(_ binary: String, _ arguments: [String]) throws -> String {
+        let name = URL(fileURLWithPath: binary).lastPathComponent
         guard FileManager.default.isExecutableFile(atPath: binary) else {
-            return "Adapter \(adapter.rawValue) unavailable (binary not installed)"
+            throw SentinelToolError(reason: "\(name) is not installed.")
         }
         let proc = Process()
         let out = Pipe()
         proc.executableURL = URL(fileURLWithPath: binary)
-        proc.arguments = args
+        proc.arguments = arguments
         proc.standardOutput = out
         proc.standardError = out
         proc.standardInput = FileHandle.nullDevice
         try proc.run()
         let data = out.fileHandleForReading.readDataToEndOfFile()
         proc.waitUntilExit()
-        let summary = String(data: data, encoding: .utf8)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .prefix(240) ?? ""
-        return "\(adapter.rawValue) (exit=\(proc.terminationStatus)): \(summary)"
+        let summary = String(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines).prefix(240))
+        guard proc.terminationStatus == 0 else {
+            throw SentinelToolError(reason: "\(name) stopped with status \(proc.terminationStatus). \(summary)")
+        }
+        return summary
     }
 
     private func resolveBinary(_ name: String) -> String? {

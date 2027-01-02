@@ -71,7 +71,7 @@ public struct SentinelInvestigator: Sendable {
         if answer.confidence != .high { return "The model was not sure." }
         if folder.evidence.contains(.partial) { return "Only part of this folder is unexplained." }
         if answer.treatment == .deleteCache {
-            return folder.evidence.isDisjoint(with: [.cacheTag, .buildOutput, .cacheFolder])
+            return folder.evidence.isDisjoint(with: SentinelUnknownFolder.cacheProofs)
                 ? "Nothing on this Mac proves that it is a cache." : nil
         }
         return folder.evidence.isDisjoint(with: [.repository, .trackedProject])

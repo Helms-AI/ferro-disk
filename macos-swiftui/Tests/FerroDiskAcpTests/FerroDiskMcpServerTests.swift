@@ -562,4 +562,65 @@ final class FerroDiskMcpServerTests: XCTestCase {
         XCTAssertNil(second.payload["needs_model_choice"])
         XCTAssertTrue((second.payload["error"] as? String)?.contains("index") == true)
     }
+
+    func testRecipesCleanOnlyAfterTheUserAgrees() throws {
+        let home = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("ferro_mcp_allow_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        for path in ["out/CACHEDIR.TAG", "work/file", "Library/Caches/go-build/a"] {
+            let file = home.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try "Signature: 8a477f597d28d172789f06886806bc55".write(to: file, atomically: true, encoding: .utf8)
+        }
+        let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+
+        func call(_ arguments: [String: Any], tool: String = "ferro_sentinel_recipes") throws -> (isError: Bool, payload: [String: Any]) {
+            let replies = try runSession(
+                binary: try locateMcpBinary(),
+                messages: [["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": tool, "arguments": arguments]]],
+                extraEnv: [
+                    "FERRODISK_SENTINEL_HOME": home.path,
+                    "FERRODISK_SENTINEL_RECIPES_DIR": repository.appendingPathComponent("sentinel-recipes").path,
+                    "FERRODISK_RULES_DIR": repository.appendingPathComponent("rules/filesystem/macos").path,
+                ])
+            let result = try XCTUnwrap(replies[1]?["result"] as? [String: Any])
+            let text = try XCTUnwrap((result["content"] as? [[String: Any]])?.first?["text"] as? String)
+            return (result["isError"] as? Bool == true,
+                    try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]))
+        }
+        func go() throws -> [String: Any] {
+            try XCTUnwrap((try call([:]).payload["found"] as? [[String: Any]])?.first { $0["id"] as? String == "go" })
+        }
+
+        XCTAssertEqual(try go()["cleans_by_itself"] as? Bool, false)
+        XCTAssertTrue(try call(["action": "allow", "recipe_ids": ["go"]]).isError, "Needs confirm")
+        XCTAssertTrue(try call(["action": "allow", "recipe_ids": ["docker"], "confirm": true]).isError, "Always asks")
+        XCTAssertTrue(try call(["action": "allow", "recipe_ids": ["nope"], "confirm": true]).isError)
+        XCTAssertEqual(try go()["cleans_by_itself"] as? Bool, false)
+
+        let allowed = try call(["action": "allow", "recipe_ids": ["go"], "confirm": true])
+        XCTAssertEqual(allowed.payload["allowed"] as? [String], ["go"])
+        XCTAssertEqual((allowed.payload["still_needed"] as? [String])?.count, 2, "The guard is off and only observes")
+        XCTAssertEqual(try go()["cleans_by_itself"] as? Bool, true)
+        XCTAssertEqual(try call(["action": "stop", "recipe_ids": ["go"]]).payload["allowed"] as? [String], [])
+
+        let work = home.appendingPathComponent("work").path
+        XCTAssertTrue(try call(["action": "remember", "path": work, "treatment": "ask", "note": "x"]).isError, "Needs confirm")
+        XCTAssertTrue(
+            try call(["action": "remember", "path": work, "treatment": "clean", "note": "x", "confirm": true]).isError, "No proof")
+        XCTAssertFalse(
+            try call(["action": "remember", "path": work, "treatment": "keep", "note": "Mine.", "confirm": true]).isError)
+        let cache = try call([
+            "action": "remember", "path": home.appendingPathComponent("out").path, "treatment": "clean",
+            "note": "It builds again.", "confirm": true,
+        ])
+        XCTAssertFalse(cache.isError)
+        XCTAssertEqual(cache.payload["allowed"] as? [String], [try XCTUnwrap(cache.payload["recipe_id"] as? String)])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: home.appendingPathComponent("Library/Caches/go-build/a").path))
+
+        let draft = try call(["action": "draft", "goal": "Tidy up"], tool: "ferro_sentinel_playbooks")
+        XCTAssertTrue(draft.isError)
+        XCTAssertEqual(draft.payload["needs_model_choice"] as? Bool, true)
+    }
 }

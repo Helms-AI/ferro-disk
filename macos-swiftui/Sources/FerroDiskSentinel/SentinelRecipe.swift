@@ -1,3 +1,4 @@
+import CryptoKit
 import FerroDiskScanner
 import Foundation
 
@@ -10,6 +11,8 @@ public enum SentinelRecipeTreatment: String, Codable, Sendable, CaseIterable {
     case clean
     /// Only the user can decide.
     case ask
+    /// The user wants to keep it, so Sentinel never mentions it.
+    case keep
 }
 
 /// What to do about one known thing that fills the disk.
@@ -29,10 +32,13 @@ public struct SentinelRecipe: Identifiable, Codable, Sendable, Equatable {
     public let busy: [String]
     /// The tool's own cleaner, used in place of deleting the folders.
     public let cleaner: SentinelToolAdapter?
+    /// Facts that must still be true of its folders each time it cleans.
+    public let proof: Set<SentinelUnknownFolder.Evidence>
 
     public init(
         id: String, name: String, area: SentinelRecipeArea, treatment: SentinelRecipeTreatment, aboveSizeMB: Int64,
-        note: String, paths: [String], busy: [String], cleaner: SentinelToolAdapter?
+        note: String, paths: [String], busy: [String], cleaner: SentinelToolAdapter?,
+        proof: Set<SentinelUnknownFolder.Evidence> = []
     ) {
         self.id = id
         self.name = name
@@ -43,6 +49,7 @@ public struct SentinelRecipe: Identifiable, Codable, Sendable, Equatable {
         self.paths = paths
         self.busy = busy
         self.cleaner = cleaner
+        self.proof = proof
     }
 }
 
@@ -81,6 +88,41 @@ public struct SentinelRecipeStore: Sendable {
         self.homeDirectory = homeDirectory
     }
 
+    /// Saves what the user decided about a folder as a recipe of their own.
+    public func remember(
+        _ path: String, as treatment: SentinelRecipeTreatment, aboveGigabytes: Int64, note: String
+    ) throws -> SentinelRecipe {
+        let folder = try ordinaryFolder(path)
+        guard FileManager.default.fileExists(atPath: folder) else {
+            throw SentinelRecipeError.invalid("There is no folder \(folder).")
+        }
+        let digest = SHA256.hash(data: Data(folder.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
+        let id = "my-\(digest)"
+        let others = load().recipes.filter { $0.id != id }
+        if let other = others.first(where: { $0.paths.contains { Self.overlap($0, folder) } }) {
+            throw SentinelRecipeError.invalid("The recipe \(other.id) already covers this folder.")
+        }
+        var lines = [
+            "schema_version = 1", "id = \"\(id)\"",
+            "name = \(try Self.quoted(URL(fileURLWithPath: folder).lastPathComponent))",
+            "area = \"system\"", "treatment = \"\(treatment.rawValue)\"",
+            "above_size_mb = \(max(1, min(aboveGigabytes, 100_000)) * 1_024)",
+            "paths = [\(try Self.quoted(folder))]", "note = \(try Self.quoted(note))",
+        ]
+        if treatment == .clean {
+            let proof = SentinelUnknownFolder.cacheEvidence(of: folder, homeDirectory: homeDirectory)
+            guard !proof.isEmpty else {
+                throw SentinelRecipeError.invalid("Nothing on this Mac proves that \(folder) is a cache, so it can't be cleaned.")
+            }
+            lines.append("proof = [\(proof.map { "\"\($0.rawValue)\"" }.sorted().joined(separator: ", "))]")
+            lines.append("busy = [\(DarwinProcessProbe.guardedBuildNames.sorted().map { "\"\($0)\"" }.joined(separator: ", "))]")
+        }
+        try FileManager.default.createDirectory(at: userDirectory, withIntermediateDirectories: true)
+        let file = userDirectory.appendingPathComponent("\(id).toml")
+        try (lines.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+        return try read(file, rules: [:])
+    }
+
     public func load() -> SentinelRecipeLoadResult {
         let rules = ruleFiles()
         var byId: [String: SentinelRecipe] = [:]
@@ -97,6 +139,18 @@ public struct SentinelRecipeStore: Sendable {
             }
         }
         return SentinelRecipeLoadResult(recipes: byId.values.sorted { $0.id < $1.id }, rejected: rejected)
+    }
+
+    private static func overlap(_ first: String, _ second: String) -> Bool {
+        first == second || first.hasPrefix(second + "/") || second.hasPrefix(first + "/")
+    }
+
+    private static func quoted(_ text: String) throws -> String {
+        guard !text.isEmpty, text.count <= 1_000,
+              !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.union(.newlines).contains($0) }) else {
+            throw SentinelRecipeError.invalid("Use one line of plain text.")
+        }
+        return "\"" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
     }
 
     private static func tomlFiles(in directory: URL) -> [URL] {
@@ -118,6 +172,7 @@ public struct SentinelRecipeStore: Sendable {
 
     private static let keys: Set<String> = [
         "schema_version", "id", "name", "area", "treatment", "above_size_mb", "note", "rules", "paths", "busy", "cleaner",
+        "proof",
     ]
 
     private func read(_ file: URL, rules: [String: URL]) throws -> SentinelRecipe {
@@ -165,6 +220,17 @@ public struct SentinelRecipeStore: Sendable {
         let treatment: SentinelRecipeTreatment = try choice("treatment")
         let cleaner: SentinelToolAdapter? = table.values["cleaner"] == nil ? nil : try choice("cleaner")
         let ruleIds = try list("rules"), ownPaths = try list("paths").map(ordinaryFolder)
+        let proof = try Set(list("proof").map { name in
+            guard let evidence = SentinelUnknownFolder.Evidence(rawValue: name),
+                  SentinelUnknownFolder.cacheProofs.contains(evidence) else {
+                let options = SentinelUnknownFolder.cacheProofs.map(\.rawValue).sorted().joined(separator: ", ")
+                throw SentinelRecipeError.invalid("proof may list: \(options).")
+            }
+            return evidence
+        })
+        guard proof.isEmpty || (ruleIds.isEmpty && cleaner == nil) else {
+            throw SentinelRecipeError.invalid("proof is only for your own paths.")
+        }
         let covered = try ruleIds.map { id in
             guard let file = rules[id] else { throw SentinelRecipeError.invalid("There is no cleanup rule \(id).") }
             return try readRule(file)
@@ -173,7 +239,7 @@ public struct SentinelRecipeStore: Sendable {
         let busy = Set(try list("busy") + covered.flatMap(\.busy)).sorted()
         guard !paths.isEmpty else { throw SentinelRecipeError.invalid("Name at least one rule or path.") }
         if treatment == .clean {
-            guard ownPaths.isEmpty || cleaner != nil else {
+            guard ownPaths.isEmpty || cleaner != nil || !proof.isEmpty else {
                 throw SentinelRecipeError.invalid(
                     "Only folders from a verified rule can be cleaned. Use treatment = \"ask\" for your own paths.")
             }
@@ -183,7 +249,8 @@ public struct SentinelRecipeStore: Sendable {
         }
         return SentinelRecipe(
             id: id, name: try text("name"), area: try choice("area"), treatment: treatment,
-            aboveSizeMB: try number("above_size_mb"), note: try text("note"), paths: paths, busy: busy, cleaner: cleaner)
+            aboveSizeMB: try number("above_size_mb"), note: try text("note"), paths: paths, busy: busy, cleaner: cleaner,
+            proof: proof)
     }
 
     private func ordinaryFolder(_ raw: String) throws -> String {

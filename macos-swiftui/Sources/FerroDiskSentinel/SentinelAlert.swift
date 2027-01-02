@@ -45,6 +45,14 @@ public actor SentinelAlertDesk {
         }
     }
 
+    public func report(_ cleanups: [SentinelRecipeCleanup]) {
+        for cleanup in cleanups {
+            let body = cleanup.problems.first.map { "Could not clean up everything. \($0)" }
+                ?? "Cleaned up about \(Self.size(cleanup.freedBytes))."
+            presenter.present(SentinelAlert(title: cleanup.recipeName, body: body))
+        }
+    }
+
     public func reportLowSpace(
         _ headroom: SentinelHeadroomStatus?, profiles: [SentinelJobProfile], now: Date = Date()
     ) async {

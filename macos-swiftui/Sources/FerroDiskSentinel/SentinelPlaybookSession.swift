@@ -43,7 +43,7 @@ public final class SentinelPlaybookSession {
         store: SentinelPlaybookStore = SentinelPlaybookStore(),
         loadImmediately: Bool = true,
         measure: @escaping Measure,
-        findModel: @escaping FindModel = { try await LocalPlaybookModel.find() }
+        findModel: @escaping FindModel = { try await SentinelModelChoiceStore().load().connect() }
     ) {
         self.store = store
         measureItems = measure
