@@ -71,40 +71,21 @@ struct LiveProcessRow: Identifiable, Equatable, Sendable {
 }
 
 struct StartupAgentCard: Identifiable, Codable, Sendable {
+    /// The path of its property list.
     let id: String
+    /// The label that launchd knows it by.
     let name: String
-    let detail: String
+    /// The app or program behind it.
+    let title: String
     let stage: String
     var enabled: Bool
     let isProtected: Bool
     let program: String
-    let runAtLoad: Bool
-    let isRunning: Bool
-    let pid: Int?
+    let moment: StartupMoment
+    let programIsGone: Bool
+    var pid: Int?
 
-    init(
-        id: String,
-        name: String,
-        detail: String,
-        stage: String,
-        enabled: Bool,
-        isProtected: Bool,
-        program: String = "",
-        runAtLoad: Bool = false,
-        isRunning: Bool = false,
-        pid: Int? = nil
-    ) {
-        self.id = id
-        self.name = name
-        self.detail = detail
-        self.stage = stage
-        self.enabled = enabled
-        self.isProtected = isProtected
-        self.program = program
-        self.runAtLoad = runAtLoad
-        self.isRunning = isRunning
-        self.pid = pid
-    }
+    var isRunning: Bool { pid != nil }
 }
 
 struct AiToolCallRecord: Identifiable, Codable, Sendable, Equatable {
@@ -449,6 +430,8 @@ final class FerroAppModel {
 
     var launchAgents: [StartupAgentCard] = []
     var isScanningStartup: Bool = false
+    /// False until macOS has said which startup items are running.
+    var startupStateIsKnown: Bool = false
 
     var healthScore: Int = 0
     var healthTiles: [HealthDiagnosticTile] = []
@@ -1052,7 +1035,8 @@ final class FerroAppModel {
             volume: volume,
             strata: strata,
             strataTargets: strataTargets,
-            cleanupRuleCatalog: cleanupRuleCatalog
+            cleanupRuleCatalog: cleanupRuleCatalog,
+            ticksFollowRisk: true
         )
         persistScreen(ScreenCacheRegistry.storageCleanup, payload: payload, scopeKey: volume.name)
     }
@@ -1144,7 +1128,8 @@ final class FerroAppModel {
         if let entry = cleanup, strata.isEmpty, cleanupState == .idle {
             strata = entry.payload.strata
             if strataTargets.isEmpty {
-                strataTargets = entry.payload.strataTargets
+                strataTargets = entry.payload.ticksFollowRisk == true
+                    ? entry.payload.strataTargets : CleanupSurvey.withoutRiskyTicks(entry.payload.strataTargets)
             }
             if cleanupRuleCatalog.isEmpty && !entry.payload.cleanupRuleCatalog.isEmpty {
                 cleanupRuleCatalog = entry.payload.cleanupRuleCatalog
@@ -1674,7 +1659,7 @@ final class FerroAppModel {
         let previousState = cleanupState
         cleanupState = .applying
         let count = selection.paths.count
-        let title = "Deep Cleanup · \(count) target\(count == 1 ? "" : "s")"
+        let title = "Deep Cleanup · \(count) place\(count == 1 ? "" : "s")"
         Task { [weak self] in
             let engine = LiveSystemEngine.shared
             if selection.dryRun {
@@ -1703,7 +1688,7 @@ final class FerroAppModel {
             guard let self else { return }
             self.history = Self.deduplicateHistory(hist)
             self.volume = vol
-            self.showToast("Moved \(rec.itemCount) of \(count) locations to Trash (\(self.formatBytes(rec.reclaimedBytes)))")
+            self.showToast("Moved \(rec.itemCount) of \(count) places to the Trash (\(self.formatBytes(rec.reclaimedBytes)))")
             self.cleanupState = .idle
             self.runStrataScan()
         }
@@ -2704,15 +2689,13 @@ final class FerroAppModel {
         startupTask = Task { [weak self] in
             let items = await LiveSystemEngine.shared.scanStartupItems()
             guard let self, !Task.isCancelled else { return }
-            self.launchAgents = items
             async let running = LiveSystemEngine.systemProbe("/bin/launchctl", ["list"])
             async let disabled = LiveSystemEngine.systemProbe("/bin/launchctl", ["print-disabled", "gui/\(getuid())"])
-            let (state, overrides) = await (running, disabled)
+            async let services = LiveSystemEngine.systemProbe("/bin/launchctl", ["print", "system"])
+            let (state, overrides, system) = await (running, disabled, services)
             guard !Task.isCancelled else { return }
-            self.launchAgents = Self.enrichStartupItems(items, running: state.text, disabled: overrides.text)
-            if let issue = state.issue ?? overrides.issue {
-                self.showToast("Startup status · " + issue)
-            }
+            self.launchAgents = Self.enrichStartupItems(items, running: state.text, disabled: overrides.text, system: system.text)
+            self.startupStateIsKnown = (state.issue ?? overrides.issue ?? system.issue) == nil
             self.refreshPolicy.markRefreshed(screenId: "system_startup")
             self.isScanningStartup = false
             self.performance.complete(.startup, selected: self.selectedPage)
@@ -4549,29 +4532,34 @@ final class FerroAppModel {
         }
     }
 
+    /// Your items and those of the whole Mac live in different launchd domains, where the same label can mean two programs.
     nonisolated static func enrichStartupItems(
-        _ items: [StartupAgentCard], running: String, disabled: String
+        _ items: [StartupAgentCard], running: String, disabled: String, system: String
     ) -> [StartupAgentCard] {
-        let runningByLabel = readLaunchctlRunningMap(running)
-        let disabledOverrides = readLaunchctlDisabledMap(disabled)
+        let own = (running: readLaunchctlRunningMap(running), disabled: readLaunchctlDisabledMap(disabled))
+        let whole = (running: readLaunchctlServices(system), disabled: readLaunchctlDisabledMap(system))
         return items.map { item in
-            let enabled = disabledOverrides[item.name].map { !$0 } ?? item.enabled
-            let runtimeEntry = runningByLabel[item.name]
-            let pid = runtimeEntry ?? nil
-            var detail = item.detail
-            if let pid {
-                detail += " · Running (PID \(pid))"
-            } else if !enabled {
-                detail += " · Disabled"
-            } else if runtimeEntry != nil {
-                detail += " · Loaded"
-            }
-            return StartupAgentCard(
-                id: item.id, name: item.name, detail: detail, stage: item.stage, enabled: enabled,
-                isProtected: item.isProtected, program: item.program, runAtLoad: item.runAtLoad,
-                isRunning: pid != nil, pid: pid
-            )
+            let domain = item.isProtected ? whole : own
+            var item = item
+            item.enabled = domain.disabled[item.name].map { !$0 } ?? item.enabled
+            item.pid = domain.running[item.name] ?? nil
+            return item
         }
+    }
+
+    /// Reads `launchctl print system`, whose services are lines of process, last exit and label.
+    nonisolated private static func readLaunchctlServices(_ out: String) -> [String: Int] {
+        var map: [String: Int] = [:]
+        var inServices = false
+        for line in out.split(whereSeparator: \.isNewline) {
+            let text = line.trimmingCharacters(in: .whitespaces)
+            if text == "services = {" { inServices = true; continue }
+            if inServices, text == "}" { break }
+            guard inServices, let label = text.split(separator: "\t").last,
+                  let pid = text.split(whereSeparator: \.isWhitespace).first.flatMap({ Int($0) }), pid > 0 else { continue }
+            map[label.trimmingCharacters(in: .whitespaces)] = pid
+        }
+        return map
     }
 
     nonisolated private static func readLaunchctlRunningMap(_ out: String) -> [String: Int?] {

@@ -108,12 +108,28 @@ struct CleanupSurvey: Sendable {
               let totals = await LiveSystemEngine.shared.measureCleanupTarget(atPath: candidate.path),
               FileIdentity.read(path: candidate.path) == identity else { return nil }
         let matched = matchCatalogRule(forPath: candidate.path, catalog: rules)
+        let isArchive = candidate.path.hasSuffix(xcodeArchives)
+        let risk = isArchive ? .caution : matched?.risk
         let item = CleanupTargetItem(
             id: candidate.path, label: candidate.label, path: candidate.path,
-            bytes: totals.bytes, fileCount: Int(totals.fileCount), enabled: true,
-            ruleId: matched?.id, riskLabel: matched?.risk.displayLabel, ruleDescription: matched?.description
+            bytes: totals.bytes, fileCount: Int(totals.fileCount), enabled: risk != .caution,
+            ruleId: matched?.id, riskLabel: risk?.displayLabel,
+            ruleDescription: isArchive ? "Builds of the apps you shipped. No tool can make them again." : matched?.description
         )
         return Measurement(item: item, identity: identity)
+    }
+
+    private static let xcodeArchives = "/Library/Developer/Xcode/Archives"
+
+    /// Older versions ticked every place. Keeps those choices, except where a mistake can't be rebuilt.
+    static func withoutRiskyTicks(_ targets: [String: [CleanupTargetItem]]) -> [String: [CleanupTargetItem]] {
+        targets.mapValues { items in
+            items.map { item in
+                var item = item
+                if item.path.hasSuffix(xcodeArchives) || item.riskLabel == CleanupRuleRisk.caution.displayLabel { item.enabled = false }
+                return item
+            }
+        }
     }
 
     private struct StratumTargetPolicy: Sendable {

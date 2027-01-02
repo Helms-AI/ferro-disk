@@ -58,6 +58,27 @@ final class CleanupConfirmationTests: XCTestCase {
         } catch is CancellationError {}
     }
 
+    func testWhatCantBeRebuiltIsNeverTickedForYou() async throws {
+        let caches = ["Library/Developer/Xcode/Archives", "Library/Developer/Xcode/DerivedData", "Library/Caches/Risky"]
+        for folder in caches.map(home.appendingPathComponent) {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data(repeating: 0x77, count: 8192).write(to: folder.appendingPathComponent("fixture"))
+        }
+        let risky = CleanupRuleDescriptor(
+            id: "risky", category: "c", risk: .caution, paths: [home.appendingPathComponent(caches[2]).path], description: "Careful",
+            defaultSelected: false, recommendedSelected: false, requiresAppClose: false, requiredStoppedProcesses: [], stratumId: "sys_caches")
+        let survey = try await CleanupSurvey.scan(home: home.path, rules: [risky], maxConcurrency: 1)
+        let found = Dictionary(uniqueKeysWithValues: survey.targets.values.flatMap { $0 }.map { (URL(fileURLWithPath: $0.path).lastPathComponent, $0) })
+        XCTAssertEqual(found["Archives"]?.enabled, false)
+        XCTAssertEqual(found["Archives"]?.riskLabel, "Caution")
+        XCTAssertEqual(found["Risky"]?.enabled, false)
+        XCTAssertEqual(found["DerivedData"]?.enabled, true)
+
+        let old = survey.targets.mapValues { $0.map { item in var item = item; item.enabled = !item.path.hasSuffix("DerivedData"); return item } }
+        let ticked = CleanupSurvey.withoutRiskyTicks(old).values.flatMap { $0 }.filter(\.enabled)
+        XCTAssertEqual(ticked.map(\.path), [], "an update unticks risky places, and never ticks what was unticked")
+    }
+
     func testRefreshHonorsLastChoiceAndRejectsEarlierConfirmation() async throws {
         let logs = home.appendingPathComponent("Library/Logs/testing")
         try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)

@@ -113,7 +113,7 @@ struct FerroRootShell: View {
                 case "files_duplicates": DuplicatesStudioScreen(model: model)
                 case "system_processes": TelemetryDeckScreen(model: model)
                 case "system_apps": AppVaultScreen(model: model)
-                case "system_startup": BootTimelineScreen(model: model)
+                case "system_startup": StartupScreen(model: model)
                 case "system_health": HealthMatrixScreen(model: model)
                 case "sentinel_overview", "sentinel_profiles", "sentinel_proposals", "sentinel_playbooks", "sentinel_activity":
                     SentinelPillarStageScreen(model: model)

@@ -25,7 +25,7 @@ Open a group with its arrow to see each folder. Turn off anything you want to ke
 
 ## 3. Read the receipt
 
-Select **Preview Reclaim**, then **Run Dry-Run Preview**. Nothing moves. Go to **Activity** to see the receipt.
+Select **Preview Reclaim**, then **Preview it**. Nothing moves. Go to **Activity** to see the receipt.
 
 ![A receipt marked Dry Run. Free space is the same before and after.](/images/app-receipt.avif)
 

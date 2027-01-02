@@ -946,7 +946,12 @@ struct StorageForgeScreen: View {
     let model: FerroAppModel
     @State private var confirmReclaim = false
     @State private var pendingCleanup: CleanupConfirmation?
-    @State private var expandedStrataIds: Set<String> = []
+    /// Nil until someone opens or closes a category. Until then, the largest one is open.
+    @State private var chosenStrataIds: Set<String>?
+
+    private var expandedStrataIds: Set<String> {
+        chosenStrataIds ?? Set(model.strata.max { displayedBytes(for: $0) < displayedBytes(for: $1) }.map { [$0.id] } ?? [])
+    }
 
     private var maxBytes: Int64 { max(1, model.strata.map(\.bytes).max() ?? 1) }
 
@@ -965,19 +970,19 @@ struct StorageForgeScreen: View {
         case .idle, .scanning:
             guard !model.strata.isEmpty else { return nil }
             if let date = model.screenCachedAt["storage_cleanup"] {
-                return "Showing estimates from \(date.formatted(date: .abbreviated, time: .shortened)) while checking targets."
+                return "Showing estimates from \(date.formatted(date: .abbreviated, time: .shortened)) while FerroDisk checks again."
             }
-            return "Showing previous estimates while checking targets."
+            return "Showing earlier estimates while FerroDisk checks again."
         case .applying:
-            return "Verifying cleanup targets…"
+            return "Checking what can be cleaned…"
         case .failed:
-            return "Cleanup targets could not be verified. Rescan to continue."
+            return "FerroDisk couldn’t check these places. Select Rescan to try again."
         case .ready(let skipped):
             if model.strata.allSatisfy({ $0.bytes == 0 }) {
-                return skipped > 0 ? "No targets could be verified." : "No cleanup targets found."
+                return skipped > 0 ? "None of these places could be checked." : "There is nothing to clean."
             }
-            if model.cleanupConfirmation == nil { return "Select a cleanup target to continue." }
-            return skipped > 0 ? "Changed or unavailable targets were skipped." : nil
+            if model.cleanupConfirmation == nil { return "Select something to clean." }
+            return skipped > 0 ? "Places that changed or can’t be read were left out." : nil
         }
     }
 
@@ -1059,11 +1064,7 @@ struct StorageForgeScreen: View {
                                     onToggleExpand: {
                                         guard !targets.isEmpty else { return }
                                         withAnimation(theme.fastAnimation) {
-                                            if isExpanded {
-                                                expandedStrataIds.remove(item.id)
-                                            } else {
-                                                expandedStrataIds.insert(item.id)
-                                            }
+                                            chosenStrataIds = expandedStrataIds.symmetricDifference([item.id])
                                         }
                                     },
                                     onToggleTarget: { targetId in
@@ -1080,11 +1081,12 @@ struct StorageForgeScreen: View {
 
             HStack(spacing: theme.spaceSm) {
                 Image(systemName: "shield.checkered").font(.system(size: 12)).foregroundStyle(theme.success)
-                Text("Protected paths locked (SIP + System) · Safe Trash move + Audit Log enabled")
+                Text("Everything goes to the Trash, and the space is free once you empty it. System files are never touched.")
                     .font(theme.bodyFont(11.5)).foregroundStyle(theme.textMuted)
                 Spacer()
-                Text(model.isScanningStrata ? "Sizing cleanup targets…" : (model.bridgeConnected ? "Ferro Core · Live" : "Local"))
-                    .font(theme.monoFont(11)).foregroundStyle(theme.textMuted)
+                if model.isScanningStrata {
+                    Text("Measuring…").font(theme.bodyFont(11.5)).foregroundStyle(theme.textSecondary)
+                }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, theme.spaceSm)
@@ -1093,21 +1095,23 @@ struct StorageForgeScreen: View {
         }
         .padding(18)
         .confirmationDialog(
-            pendingCleanup?.dryRun == true ? "Preview cleanup?" : "Move selected targets to Trash?",
+            pendingCleanup?.dryRun == true ? "Preview the cleanup?" : "Move what you selected to the Trash?",
             isPresented: $confirmReclaim, presenting: pendingCleanup
         ) { selection in
             if selection.dryRun {
-                Button("Run Dry-Run Preview") { model.reclaimSelectedStrata(selection) }
+                Button("Preview it") { model.reclaimSelectedStrata(selection) }
             } else {
                 Button("Move to Trash", role: .destructive) { model.reclaimSelectedStrata(selection) }
             }
             Button("Cancel", role: .cancel) {}
         } message: { selection in
-            let effect = selection.dryRun ? "No files will be moved." : "Only verified targets will be moved."
+            let effect = selection.dryRun ? "No files will be moved." : "If one of them changed since the check, FerroDisk stops."
             Text("\(selection.paths.count) selected · \(model.formatBytes(selection.totalBytes)). \(effect)")
         }
     }
 }
+
+private func countedFiles(_ count: Int) -> String { "\(count.formatted()) \(count == 1 ? "file" : "files")" }
 
 private struct ExpandableStrataCard: View {
     @Environment(\.uiTheme) private var theme
@@ -1160,8 +1164,8 @@ private struct ExpandableStrataCard: View {
                                             .foregroundStyle(theme.textPrimary)
                                         Text(
                                             targets.isEmpty
-                                                ? "\(item.subtitle) · \(item.fileCount.formatted()) files"
-                                                : "\(item.subtitle) · \(activeTargetCount) / \(targets.count) targets · \(item.fileCount.formatted()) files"
+                                                ? "\(item.subtitle) · \(countedFiles(item.fileCount))"
+                                                : "\(item.subtitle) · \(activeTargetCount) of \(targets.count) places · \(countedFiles(item.fileCount))"
                                         )
                                         .font(theme.bodyFont(11.5))
                                         .foregroundStyle(theme.textMuted)
@@ -1236,11 +1240,14 @@ private struct ExpandableStrataCard: View {
                                                     .fixedSize(horizontal: true, vertical: true)
                                             }
                                         }
-                                        Text("\(compactDisplayPath(target.path)) · \(target.fileCount.formatted()) files")
+                                        Text("\(compactDisplayPath(target.path)) · \(countedFiles(target.fileCount))")
                                             .font(theme.monoFont(10.5))
                                             .foregroundStyle(theme.textMuted)
                                             .lineLimit(1)
                                             .truncationMode(.middle)
+                                        if target.riskLabel == CleanupRuleRisk.caution.displayLabel, let why = target.ruleDescription, !why.isEmpty {
+                                            Text(why).font(theme.bodyFont(11.5)).foregroundStyle(theme.textSecondary)
+                                        }
                                     }
 
                                     Spacer(minLength: 8)
