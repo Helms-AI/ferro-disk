@@ -16,6 +16,8 @@ All notable changes to FerroDisk are documented in this file.
 ### Changed
 - The Sentinel screen says in plain words what each mode does to your files. **Try without changes** replaces **Simulate** and is now in **Jobs**.
 - In Sentinel, **Profiles** is now **Jobs**, **Proposals** is **Suggestions**, and **Activity** is **Log**.
+- FerroDisk comes with nine jobs that suit any Mac. **Tart Virtual Machines** replaces **Tart VM & Scratch Watch**, and **ByteDesk Snapshot Guard** is gone. If you changed one of the old jobs, your copy stays.
+- A job that you describe with the word “snapshot” watches the folder you name. If you name none, the draft asks you to change its placeholder.
 - **System > Startup** is one list with a search. It says what starts each item, and when.
 - **Deep Cleanup** opens the largest category first, and says that space is only free once you empty the Trash.
 - Playbook drafts use the AI model you chose. FerroDisk no longer picks one.

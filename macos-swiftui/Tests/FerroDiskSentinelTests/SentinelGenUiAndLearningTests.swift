@@ -27,7 +27,7 @@ final class SentinelGenUiAndLearningTests: XCTestCase {
             aiCompletionPort: nil // deterministic offline template path
         )
 
-        let prompt = "Watch my ByteDesk snapshot folders and alert me if they grow past 10 GB in a day, but never touch any secrets or key files."
+        let prompt = "Watch my Shop snapshot folders and alert me if they grow past 10 GB in a day, but never touch any secrets or key files."
         let draft = try await builder.generate(prompt: prompt, baseProfile: nil)
 
         XCTAssertEqual(draft.providerUsed, "offline-template")
@@ -54,6 +54,18 @@ final class SentinelGenUiAndLearningTests: XCTestCase {
         XCTAssertEqual(refined.profile.id, draft.profile.id)
         XCTAssertEqual(refined.profile.guards.minAgeHours, 168)
         XCTAssertTrue(refined.changedKeyPaths.contains("guards.min_age_hours"))
+    }
+
+    func testASnapshotJobWatchesTheFolderYouNameAndNobodyElsesFolders() async throws {
+        let builder = SentinelGenUiProfileBuilder(homeDirectory: tempRoot.path, aiCompletionPort: nil)
+        let named = try await builder.generate(prompt: "Watch the snapshots in ~/Backups/shop/** please", baseProfile: nil)
+        XCTAssertEqual(named.warnings, [])
+        XCTAssertEqual(named.profile.triggers.first?.pathGlob, "~/Backups/shop/**")
+        XCTAssertEqual(named.profile.category, .snapshots)
+        let general = try await builder.generate(prompt: "Tell me when my snapshots grow", baseProfile: nil)
+        XCTAssertEqual(general.profile.name, "Snapshot Watch")
+        XCTAssertEqual(general.profile.triggers.first?.pathGlob, "~/Snapshots/**")
+        XCTAssertEqual(general.warnings, ["You didn’t name a folder, so this job watches ~/Snapshots. Change it to the folder you mean."])
     }
 
     func testKeyPathBinderMutatesValidatedFieldsAndRejectsProtectedOrUnknownKeyPaths() throws {

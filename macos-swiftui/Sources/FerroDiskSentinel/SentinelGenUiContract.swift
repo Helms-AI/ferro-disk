@@ -386,12 +386,15 @@ public struct SentinelGenUiProfileBuilder: Sendable {
                     warnings: warnings
                 )
             } else {
-                warnings.append("AI provider output failed strict schema validation; fell back to deterministic offline builder.")
+                warnings.append("The AI’s answer wasn’t a valid job, so FerroDisk wrote this draft from a template.")
             }
         }
 
         let offline = buildOfflineProfile(prompt: trimmed, baseProfile: baseProfile)
         try SentinelTomlCodec.validate(offline.profile, homeDirectory: homeDirectory)
+        if baseProfile == nil, offline.profile.triggers.first?.pathGlob == Self.placeholderFolder {
+            warnings.append("You didn’t name a folder, so this job watches ~/Snapshots. Change it to the folder you mean.")
+        }
         let changed = baseProfile.map { SentinelProfileKeyPathBinder.diffKeyPaths(from: $0, to: offline.profile) } ?? []
         return SentinelGenUiDraft(
             profile: offline.profile,
@@ -567,8 +570,7 @@ public struct SentinelGenUiProfileBuilder: Sendable {
                 notes.append("Enabled AC-power-only guard")
             }
             if lower.contains("secret") || lower.contains("key") || lower.contains("credential") || lower.contains(".env") {
-                let prefix = Self.excludePrefix(for: existing)
-                for pat in ["\(prefix)*secrets*", "\(prefix)*key*", "\(prefix)*.env*"] {
+                for pat in ["**/*secrets*", "**/*key*", "**/*.env*"] {
                     if !existing.guards.excludeGlobs.contains(pat) {
                         existing.guards.excludeGlobs.append(pat)
                     }
@@ -608,21 +610,16 @@ public struct SentinelGenUiProfileBuilder: Sendable {
         var excludes: [String] = []
         var requireGit = false
 
-        if lower.contains("bytedesk") || lower.contains("snapshot") {
-            id = "bytedesk-snapshot-guard"
-            name = "ByteDesk Snapshot Guard"
+        if lower.contains("snapshot") {
+            id = "snapshot-watch"
+            name = "Snapshot Watch"
             category = .snapshots
             trigger = SentinelTrigger(
                 kind: .indexDelta,
-                pathGlob: "~/.config/bytedesk-*/{new-*,trial-*,*.before-*,code-before-*,code-20*}",
+                pathGlob: Self.extractPathToken(from: prompt) ?? Self.placeholderFolder,
                 minGrowthMB: growthMB,
                 windowHours: windowHours
             )
-            excludes = [
-                "~/.config/bytedesk-*/*.json",
-                "~/.config/bytedesk-*/*key*",
-                "~/.config/bytedesk-*/secrets*",
-            ]
         } else if lower.contains("worktree") {
             id = "custom-worktree-guard"
             name = "Git Worktree Guard"
@@ -819,6 +816,8 @@ public struct SentinelGenUiProfileBuilder: Sendable {
         return value
     }
 
+    private static let placeholderFolder = "~/Snapshots/**"
+
     private static func extractPathToken(from text: String) -> String? {
         for token in text.split(whereSeparator: \.isWhitespace) {
             let clean = token.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:\"'()"))
@@ -827,13 +826,6 @@ public struct SentinelGenUiProfileBuilder: Sendable {
             }
         }
         return nil
-    }
-
-    private static func excludePrefix(for profile: SentinelJobProfile) -> String {
-        if let glob = profile.triggers.first?.pathGlob, glob.contains(".config/bytedesk") {
-            return "~/.config/bytedesk-*/"
-        }
-        return "**/"
     }
 
     private static func slugifyPrompt(_ prompt: String) -> String {

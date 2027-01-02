@@ -117,7 +117,7 @@ final class SentinelObserverAndSimulatorTests: XCTestCase {
 
     func testDryRunSimulatorResolvesGlobsRespectsExclusionsAndNeverMutatesDisk() async throws {
         let fakeHome = tempRoot.appendingPathComponent("home", isDirectory: true)
-        let snapDir = fakeHome.appendingPathComponent(".config/bytedesk-prod", isDirectory: true)
+        let snapDir = fakeHome.appendingPathComponent(".config/shop-prod", isDirectory: true)
         let trialSnap = snapDir.appendingPathComponent("trial-2026", isDirectory: true)
         let secretsDir = snapDir.appendingPathComponent("secrets-prod", isDirectory: true)
         try FileManager.default.createDirectory(at: trialSnap, withIntermediateDirectories: true)
@@ -131,22 +131,22 @@ final class SentinelObserverAndSimulatorTests: XCTestCase {
         try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: secretsDir.path)
 
         let profile = SentinelJobProfile(
-            id: "bytedesk-sim-test",
-            name: "ByteDesk Sim Test",
+            id: "shop-sim-test",
+            name: "Shop Sim Test",
             category: .snapshots,
             enabled: true,
             priority: 10,
             mode: .autoTrash,
             origin: .user,
             triggers: [
-                SentinelTrigger(kind: .pathWatch, pathGlob: "~/.config/bytedesk-*/{trial-*,secrets*}"),
+                SentinelTrigger(kind: .pathWatch, pathGlob: "~/.config/shop-*/{trial-*,secrets*}"),
             ],
             guards: SentinelGuards(
                 minAgeHours: 24,
                 requireGitCleanMerged: false,
                 requireNoOpenHandles: false,
                 requireOnAcPower: false,
-                excludeGlobs: ["~/.config/bytedesk-*/secrets*"]
+                excludeGlobs: ["~/.config/shop-*/secrets*"]
             ),
             action: SentinelAction(kind: .trashPaths),
             budget: .default

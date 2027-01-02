@@ -53,8 +53,8 @@ final class FerroDiskSentinelCoreTests: XCTestCase {
     func testTomlCodecParsesAndRoundTripsSpecProfileWithConfigUi() throws {
         let toml = """
         schema_version = 1
-        id = "bytedesk-snapshot-guard"
-        name = "ByteDesk Snapshot Guard"
+        id = "shop-snapshot-guard"
+        name = "Shop Snapshot Guard"
         category = "snapshots"
         enabled = true
         priority = 40
@@ -63,7 +63,7 @@ final class FerroDiskSentinelCoreTests: XCTestCase {
 
         [[triggers]]
         kind = "index_delta"
-        path_glob = "~/.config/bytedesk-*/{new-*,trial-*,*.before-*,code-before-*,code-20*}"
+        path_glob = "~/.config/shop-*/{new-*,trial-*,*.before-*,code-before-*,code-20*}"
         min_growth_mb = 5120
         window_hours = 24
 
@@ -73,9 +73,9 @@ final class FerroDiskSentinelCoreTests: XCTestCase {
         require_no_open_handles = true
         require_on_ac_power = false
         exclude_globs = [
-          "~/.config/bytedesk-*/*.json",
-          "~/.config/bytedesk-*/*key*",
-          "~/.config/bytedesk-*/secrets*"
+          "~/.config/shop-*/*.json",
+          "~/.config/shop-*/*key*",
+          "~/.config/shop-*/secrets*"
         ]
 
         [action]
@@ -98,8 +98,8 @@ final class FerroDiskSentinelCoreTests: XCTestCase {
 
         let decoded = try SentinelTomlCodec.decode(toml)
         XCTAssertEqual(decoded.schemaVersion, 1)
-        XCTAssertEqual(decoded.id, "bytedesk-snapshot-guard")
-        XCTAssertEqual(decoded.name, "ByteDesk Snapshot Guard")
+        XCTAssertEqual(decoded.id, "shop-snapshot-guard")
+        XCTAssertEqual(decoded.name, "Shop Snapshot Guard")
         XCTAssertEqual(decoded.category, .snapshots)
         XCTAssertTrue(decoded.enabled)
         XCTAssertEqual(decoded.priority, 40)

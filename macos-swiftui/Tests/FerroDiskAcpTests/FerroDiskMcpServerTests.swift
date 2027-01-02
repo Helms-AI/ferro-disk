@@ -414,7 +414,7 @@ final class FerroDiskMcpServerTests: XCTestCase {
                 ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "ferro_sentinel_profiles", "arguments": ["action": "create", "toml": badShellToml]]],
                 ["jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": ["name": "ferro_sentinel_profiles", "arguments": ["action": "create", "toml": validToml]]],
                 ["jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": ["name": "ferro_sentinel_simulate", "arguments": ["profile_id": "mcp-custom-cache"]]],
-                ["jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": ["name": "ferro_sentinel_generate_profile", "arguments": ["prompt": "Watch my ByteDesk snapshot folders and alert if they grow past 10 GB in a day, never touch secrets"]]],
+                ["jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": ["name": "ferro_sentinel_generate_profile", "arguments": ["prompt": "Watch my Shop snapshot folders and alert if they grow past 10 GB in a day, never touch secrets"]]],
                 ["jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": ["name": "ferro_sentinel_proposals", "arguments": ["action": "approve", "proposal_id": "prop_mcp_001", "confirm": false]]],
                 ["jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": ["name": "ferro_sentinel_service", "arguments": ["action": "enable", "confirm": false]]],
                 ["jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": ["name": "ferro_sentinel_service", "arguments": ["action": "status"]]],
@@ -435,7 +435,7 @@ final class FerroDiskMcpServerTests: XCTestCase {
         XCTAssertFalse(st.isError)
         XCTAssertEqual(st.json["is_enabled"] as? Bool, false)
         XCTAssertEqual(st.json["global_mode"] as? String, "observe_only")
-        XCTAssertGreaterThanOrEqual((st.json["profile_count"] as? Int) ?? 0, 10)
+        XCTAssertGreaterThanOrEqual((st.json["profile_count"] as? Int) ?? 0, 9)
         XCTAssertEqual(st.json["pending_proposal_count"] as? Int, 1)
 
         // 2. Shell injection in TOML is rejected fail-closed
@@ -461,7 +461,7 @@ final class FerroDiskMcpServerTests: XCTestCase {
         XCTAssertFalse(((gen.json["toml"] as? String) ?? "").isEmpty)
         let userProfilesDir = fakeHome.appendingPathComponent(".config/ferrodisk/sentinel/profiles", isDirectory: true)
         let generatedFiles = (try? FileManager.default.contentsOfDirectory(atPath: userProfilesDir.path)) ?? []
-        XCTAssertFalse(generatedFiles.contains { $0.contains("bytedesk") })
+        XCTAssertFalse(generatedFiles.contains { $0.contains("snapshot") })
 
         // 6. Proposal approve WITHOUT confirm=true is rejected and writes NO TOML
         let unconfirmedApprove = try parsePayload(byId, 6)

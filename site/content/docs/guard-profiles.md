@@ -4,7 +4,7 @@ Change what the background guard watches with one small file for each job.
 
 ## The jobs you start with
 
-Ten come with the app. Seven are on and three are off, and none of them moves a file until you [raise the mode](guard#choose-how-much-it-may-do).
+Nine come with the app. Seven are on and two are off, and none of them moves a file until you [raise the mode](guard#choose-how-much-it-may-do).
 
 | Job | What it watches | Starts |
 |---|---|---|
@@ -15,9 +15,8 @@ Ten come with the app. Seven are on and three are off, and none of them moves a 
 | Git Worktree Janitor | Old worktrees that are clean and merged | On |
 | Docker & Xcode Simulators | The Docker build cache and unused simulators | On |
 | Downloads Installer Sweep | Installers over 14 days old, for apps you already have | On |
-| ByteDesk Snapshot Guard | Snapshot folders in `~/.config` | Off |
 | Local LLM Models Watch | Local AI models you have not used | Off |
-| Tart VM & Scratch Watch | Stopped virtual machines and scratch folders | Off |
+| Tart Virtual Machines | Virtual machines and images that Tart keeps in `~/.tart` | Off |
 
 ## Make your own
 
