@@ -5,6 +5,7 @@ All notable changes to FerroDisk are documented in this file.
 ## [Unreleased]
 
 ### Added
+- The develop build of this product can start with a copy of your data.
 - Recipes for known space users, playbooks on trial and investigations of large unknown folders.
 - Previews with their own name, icon, data, settings and background services. They run beside the normal app.
 - Recipes can clean up by themselves. Each one stays off until you allow it by name, and the guard must be in Guarded Reclaim.

@@ -5,6 +5,10 @@
   "slug": "ferro-disk",
   "bundle_id": "ai.helms.ferrodisk",
   "data_folder": "FerroDisk",
+  "data_paths": [
+    { "normal": "~/Library/Application Support/FerroDisk", "preview": "~/Library/Application Support/{data_folder}" },
+    { "normal": "~/.config/ferrodisk", "preview": "~/.config/{command}" }
+  ],
   "plugin": "plugin",
   "app": {
     "executable": "FerroDisk",

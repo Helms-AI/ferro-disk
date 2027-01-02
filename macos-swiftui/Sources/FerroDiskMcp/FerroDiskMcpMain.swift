@@ -489,27 +489,32 @@ private func handleToolCall(name: String, args: McpToolArgs) async -> [String: A
         let memorySummary = await memoryStore.renderDossierSummary()
         let memorySnap = await memoryStore.snapshot()
         let fdaGranted = FerroSafetyPolicy.hasFullDiskAccess(homeDirectory: home)
+        // Built in parts, because Xcode 26.3 gives up on one large nested literal.
+        let freeBytes = vol?.availableBytes ?? 0
+        let usedBytes = vol?.usedBytes ?? 0
+        let volume: [String: Any] = [
+            "name": vol?.name ?? "Macintosh HD",
+            "total_bytes": vol?.totalBytes ?? 0,
+            "free_bytes": freeBytes,
+            "used_bytes": usedBytes,
+            "free_label": MangoByteFormat.format(freeBytes),
+            "used_label": MangoByteFormat.format(usedBytes),
+        ]
+        let machineMemory: [String: Any] = [
+            "observed_scan_count": memorySnap.observedScanCount,
+            "discovered_dev_roots_count": memorySnap.discoveredDevRoots.count,
+            "preferences_count": memorySnap.preferences.count,
+            "learned_rules_count": memorySnap.learnedRules.count,
+            "summary": memorySummary,
+        ]
         let payload: [String: Any] = [
             "read_only": true,
             "full_disk_access_granted": fdaGranted,
-            "volume": [
-                "name": vol?.name ?? "Macintosh HD",
-                "total_bytes": vol?.totalBytes ?? 0,
-                "free_bytes": vol?.availableBytes ?? 0,
-                "used_bytes": vol?.usedBytes ?? 0,
-                "free_label": MangoByteFormat.format(vol?.availableBytes ?? 0),
-                "used_label": MangoByteFormat.format(vol?.usedBytes ?? 0),
-            ],
+            "volume": volume,
             "home_path": home,
             "home_directories": Array(homeNames),
             "cached_screens": readCachedScreenSummary(),
-            "machine_memory": [
-                "observed_scan_count": memorySnap.observedScanCount,
-                "discovered_dev_roots_count": memorySnap.discoveredDevRoots.count,
-                "preferences_count": memorySnap.preferences.count,
-                "learned_rules_count": memorySnap.learnedRules.count,
-                "summary": memorySummary,
-            ],
+            "machine_memory": machineMemory,
         ]
         return toolTextResult(jsonObject: payload)
 
