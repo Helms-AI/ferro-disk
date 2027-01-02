@@ -1,6 +1,6 @@
 # Every agent tool
 
-All 25 tools in `ferrodisk-mcp` 0.5.0, and whether each one can change anything.
+All 25 tools in `ferrodisk-mcp` 0.4.0, and whether each one can change anything.
 
 ## Look
 
