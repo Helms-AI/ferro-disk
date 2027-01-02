@@ -329,7 +329,7 @@ private struct ProcessRowView: View, Equatable {
               let range = attr.range(of: searchQuery, options: [.caseInsensitive, .diacriticInsensitive]) else {
             return attr
         }
-        attr[range].foregroundColor = theme.accent
+        attr[range].foregroundColor = theme.accentText
         attr[range].font = theme.bodyFont(12.5, weight: .bold)
         return attr
     }
@@ -1283,7 +1283,7 @@ struct PreferencesUtilitySheet: View {
                                     .foregroundStyle(theme.textPrimary)
                                 Text(model.liveIndexStatusLabel)
                                     .font(theme.monoFont(11))
-                                    .foregroundStyle(model.bootIndexStats?.isWatchingLive == true ? theme.accent : theme.textMuted)
+                                    .foregroundStyle(model.bootIndexStats?.isWatchingLive == true ? theme.accentText : theme.textMuted)
                             }
                             Spacer()
                             SecondaryActionButton(
@@ -1564,7 +1564,7 @@ struct PreferencesUtilitySheet: View {
                                 .foregroundStyle(theme.textPrimary)
                             Text(model.isCheckingDiskAccess ? "Checking…" : (model.fullDiskAccessGranted ? "Granted" : "Limited"))
                                 .font(theme.monoFont(11, weight: .medium))
-                                .foregroundStyle(model.fullDiskAccessGranted ? theme.textSecondary : theme.accent)
+                                .foregroundStyle(model.fullDiskAccessGranted ? theme.textSecondary : theme.accentText)
                         }
                         Text(model.fullDiskAccessGranted
                             ? "Full visibility across protected macOS folders and caches"
@@ -2020,7 +2020,7 @@ struct PreferencesUtilitySheet: View {
                                     HStack(spacing: theme.spaceSm) {
                                         Text(entry.sentiment.displayLabel)
                                             .font(theme.monoFont(10.5, weight: .medium))
-                                            .foregroundStyle(entry.sentiment == .keep ? theme.success : theme.accent)
+                                            .foregroundStyle(entry.sentiment == .keep ? theme.success : theme.accentText)
                                         Text(entry.label)
                                             .font(theme.bodyFont(12, weight: .medium))
                                             .foregroundStyle(theme.textPrimary)
