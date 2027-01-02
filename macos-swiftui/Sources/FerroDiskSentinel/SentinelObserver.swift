@@ -344,7 +344,12 @@ public actor SentinelObserver {
     }
 
     /// Facts for a playbook, sized from the saved index.
-    public func playbookItems(for playbook: SentinelPlaybook) -> [SentinelPlaybookItem] {
+    public nonisolated func playbookItems(for playbook: SentinelPlaybook) async -> [SentinelPlaybookItem] {
+        measurePlaybook(playbook)
+    }
+
+    /// Blocks until every folder is checked, so call it from a background task.
+    public nonisolated func measurePlaybook(_ playbook: SentinelPlaybook) -> [SentinelPlaybookItem] {
         let index = VolumeDiskIndex.load(from: indexSnapshotURL)
         return WorktreeFactCollector(homeDirectory: homeDirectory).collect(roots: playbook.roots) {
             index?.subtreeTotals(atPath: $0)

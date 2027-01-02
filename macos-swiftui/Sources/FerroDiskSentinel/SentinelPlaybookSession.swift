@@ -15,6 +15,9 @@ public final class SentinelPlaybookSession {
     public private(set) var selectedId = SentinelPlaybook.worktrees.id
     public private(set) var answers: [String: SentinelPlaybookAnswer] = [:]
     public private(set) var report: SentinelPlaybookReport?
+    public private(set) var trial: SentinelPlaybookTrial?
+    public private(set) var trialResult: SentinelPlaybookTrial.Result?
+    public private(set) var lesson: SentinelPlaybookTrial.Lesson?
     public private(set) var itemCount = 0
     public private(set) var measuredAt: Date?
     public private(set) var isMeasuring = false
@@ -28,6 +31,7 @@ public final class SentinelPlaybookSession {
     private let measureItems: Measure
     private let findModel: FindModel
     private var items: [SentinelPlaybookItem] = []
+    private var outcomes: [String: SentinelPlaybookTrial.Outcome] = [:]
     private var measuredRoots: [String] = []
     private var lastReload: Date?
     private var reloadGeneration = 0
@@ -86,6 +90,7 @@ public final class SentinelPlaybookSession {
         drafts = saved.drafts
         selectedId = saved.id
         answers = saved.answers
+        trial = saved.trial
         lastReload = Date()
         sort()
         measureIfNeeded()
@@ -101,6 +106,7 @@ public final class SentinelPlaybookSession {
             selectedId = SentinelPlaybook.worktrees.id
         }
         answers = store.answers(for: selected)
+        trial = draft == nil ? store.trial(id: selectedId) : nil
         sort()
     }
 
@@ -117,10 +123,61 @@ public final class SentinelPlaybookSession {
             try store.save(answer, to: question.id, in: selected)
             answers[question.id] = answer
             errorMessage = nil
+            followTrial()
             sort()
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    // MARK: - Trial
+
+    public func startTrial() {
+        change { try store.startTrial(id: selectedId) }
+        followTrial()
+        sort()
+    }
+
+    public func stopTrial() {
+        change { try store.stopTrial(id: selectedId) }
+    }
+
+    public func decide(path: String, agreed: Bool) {
+        guard trial != nil, let item = items.first(where: { $0.path == path }),
+              let treatment = selected.suggestion(for: item, settled: selected.settled(answers)) else { return }
+        updateTrial { $0.decide(item, treatment: treatment, agreed: agreed) }
+    }
+
+    public func undoDecision(path: String) {
+        updateTrial { $0.undoDecision(path: path) }
+    }
+
+    public func useLesson() {
+        guard let lesson, let question = selected.questions.first(where: { $0.id == lesson.questionId }) else { return }
+        setAnswer(lesson.answer, to: question)
+    }
+
+    /// What you decided about a folder, or what you did with it.
+    public func outcome(path: String) -> SentinelPlaybookTrial.Outcome? {
+        outcomes[path]
+    }
+
+    private func updateTrial(_ change: (inout SentinelPlaybookTrial) -> Void) {
+        do {
+            reloadGeneration += 1
+            trial = try store.updateTrial(id: selectedId, change)
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        sort()
+    }
+
+    /// Adds the folders on screen to a running trial.
+    private func followTrial() {
+        guard draft == nil, trial?.isRunning == true, measuredAt != nil, measuredRoots == selected.roots else { return }
+        let playbook = selected, answers = answers, items = items
+        updateTrial { $0.note(items, by: playbook, answers: answers) }
     }
 
     public func measureIfNeeded() {
@@ -174,6 +231,7 @@ public final class SentinelPlaybookSession {
         isWriting = true
         errorMessage = nil
         let base = SentinelPlaybook.worktrees
+        let decisions = store.decisions(roots: base.roots)
         let known = measuredRoots == base.roots && measuredAt != nil ? items : nil
         writeTask = Task { [weak self, store, measureItems, findModel] in
             do {
@@ -181,7 +239,8 @@ public final class SentinelPlaybookSession {
                 let items: [SentinelPlaybookItem]
                 if let known { items = known } else { items = await measureItems(base) }
                 let draft = try await SentinelPlaybookComposer(model: model)
-                    .compose(goal: goal, id: store.newDraftId(), roots: base.roots, items: items)
+                    .compose(goal: goal, id: store.newDraftId(), roots: base.roots, items: items,
+                             decisions: decisions)
                 try Task.checkCancellation()
                 try store.save(draft)
                 guard let self else { return }
@@ -227,12 +286,18 @@ public final class SentinelPlaybookSession {
         measuredAt = Date()
         measuringRoots = nil
         isMeasuring = false
+        followTrial()
         sort()
     }
 
     private func sort() {
         report = measuredAt == nil || measuredRoots != selected.roots
-            ? nil : selected.report(on: items, answers: answers)
+            ? nil : selected.report(on: items, answers: answers, keeping: trial?.keptPaths ?? [])
+        trialResult = trial?.result(for: selected, answers: answers)
+        lesson = trial?.lesson(for: selected, answers: answers)
+        outcomes = Dictionary((trial?.suggestions ?? []).compactMap { suggestion in
+            suggestion.outcome.map { (suggestion.item.path, $0) }
+        }, uniquingKeysWith: { _, last in last })
     }
 }
 
@@ -241,6 +306,7 @@ private struct PlaybookSelection: Sendable {
     let drafts: [SentinelPlaybookDraft]
     let id: String
     let answers: [String: SentinelPlaybookAnswer]
+    let trial: SentinelPlaybookTrial?
 
     init(store: SentinelPlaybookStore, id: String) {
         playbooks = store.load().playbooks
@@ -249,5 +315,6 @@ private struct PlaybookSelection: Sendable {
             ?? playbooks.first { $0.id == id } ?? .worktrees
         self.id = selected.id
         answers = store.answers(for: selected)
+        trial = drafts.contains { $0.playbook.id == selected.id } ? nil : store.trial(id: selected.id)
     }
 }

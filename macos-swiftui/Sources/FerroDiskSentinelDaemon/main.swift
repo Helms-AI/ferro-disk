@@ -25,12 +25,15 @@ private actor SentinelDaemonRuntime {
     private var latestHeadroom: SentinelHeadroomStatus?
     private var pausedReason: String?
     private var lastWorktreeSweep: Date?
+    private var isCheckingTrials = false
+    private let playbookStore: SentinelPlaybookStore
     private static let worktreeSweepInterval: TimeInterval = 6 * 3_600
 
     init(homeDirectory: String = NSHomeDirectory()) {
         self.profileStore = SentinelProfileStore(homeDirectory: homeDirectory)
         self.serviceController = SentinelServiceController(profileStore: self.profileStore)
         self.observer = SentinelObserver(homeDirectory: homeDirectory)
+        self.playbookStore = SentinelPlaybookStore(homeDirectory: homeDirectory)
         let memStore = MachineMemoryStore()
         self.pipeline = SentinelGuardedPipeline(homeDirectory: homeDirectory, memoryStore: memStore)
         self.simulator = SentinelDryRunSimulator(homeDirectory: homeDirectory, memoryStore: memStore)
@@ -121,8 +124,21 @@ private actor SentinelDaemonRuntime {
             )
             await alertDesk.report(outcome.matched)
         }
+        if config.isEnabled { checkPlaybookTrials() }
         return report
     }
+
+    /// Checking hundreds of worktrees takes a while, so status requests must not wait for it.
+    private func checkPlaybookTrials() {
+        guard !isCheckingTrials else { return }
+        isCheckingTrials = true
+        Task.detached(priority: .background) { [playbookStore, observer, weak self] in
+            playbookStore.checkDueTrials { observer.measurePlaybook($0) }
+            await self?.finishedTrialCheck()
+        }
+    }
+
+    private func finishedTrialCheck() { isCheckingTrials = false }
 
     func handleIpc(_ request: SentinelIpcRequest) async -> SentinelIpcResponse {
         switch request.method {
