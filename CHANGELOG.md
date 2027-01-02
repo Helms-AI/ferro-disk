@@ -4,6 +4,14 @@ All notable changes to FerroDisk are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- FerroDisk follows the optional style file of an installed theme: menus and sheets, shadows, corners, borders, hovered, pressed and selected items, links, text, headings, icons, motion and chart colors. A change to the file shows at once. Without a style file, FerroDisk keeps its look.
+- **Settings > Appearance** says why a style file is not used. The theme itself keeps working.
+
+### Changed
+- FerroDisk uses Ferro UI 0.10.0.
+- Every prompt and search box has the same thin gray outline while you type, in every theme.
+
 ## [0.5.0] - 2027-01-02
 
 ### Added

@@ -46,7 +46,7 @@ struct JobsView: View {
                             bytes: model.formatBytes, tryIt: { model.runSentinelSimulation(profileIds: [current.id]) },
                             edit: { edit(current.job) }, duplicate: { model.duplicateSentinelProfile(current.job) },
                             remove: { removing = current.job })
-                            .frame(width: 380).frame(maxHeight: .infinity)
+                            .frame(width: theme.sidePanelWidth(380)).frame(maxHeight: .infinity)
                     }
                 }
             }
@@ -65,17 +65,17 @@ struct JobsView: View {
     private var toolbar: some View {
         HStack(spacing: 10) {
             HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").font(theme.bodyFont(11)).foregroundStyle(theme.textSecondary).allowsHitTesting(false)
+                Image(systemName: "magnifyingglass").font(theme.iconFont(inline: 11)).foregroundStyle(theme.textSecondary).allowsHitTesting(false)
                 TextField("Search jobs…", text: $search).textFieldStyle(.plain).font(theme.bodyFont(12.5)).foregroundStyle(theme.textPrimary)
                     .accessibilityLabel("Search jobs")
                 if !search.isEmpty {
                     Button { search = "" } label: {
-                        Image(systemName: "xmark.circle.fill").font(theme.bodyFont(11)).foregroundStyle(theme.textSecondary).frame(width: 18, height: 18)
+                        Image(systemName: "xmark.circle.fill").font(theme.iconFont(inline: 11)).foregroundStyle(theme.textSecondary).frame(width: 18, height: 18)
                     }
                     .buttonStyle(.wholeArea).accessibilityLabel("Clear the search")
                 }
             }
-            .padding(.horizontal, 10).padding(.vertical, 6).frame(maxWidth: 260).clickToType().inputChrome(fill: theme.surface)
+            .padding(.horizontal, 10).padding(.vertical, 6).frame(maxWidth: 260).clickToType().inputChrome(.search, fill: theme.surface)
             Spacer()
             SecondaryActionButton(
                 title: model.isSentinelSimulating ? "Trying…" : "Try without changes", disabled: !canEdit || model.isSentinelSimulating
@@ -117,9 +117,11 @@ struct JobsView: View {
                 .padding(.horizontal, theme.spaceLg).padding(.top, theme.spaceMd).padding(.bottom, 6)
                 .accessibilityAddTraits(.isHeader)
             ForEach(rows) { row in
-                JobRow(
-                    row: row, isSelected: row.id == current?.id, canEdit: canEdit,
-                    toggle: { model.toggleSentinelProfileEnabled(row.job) }, select: { selected = row.id })
+                StateTheme(isSelected: row.id == current?.id) { _ in
+                    JobRow(
+                        row: row, isSelected: row.id == current?.id, canEdit: canEdit,
+                        toggle: { model.toggleSentinelProfileEnabled(row.job) }, select: { selected = row.id })
+                }
             }
         }
     }
@@ -169,9 +171,9 @@ private struct JobRow: View {
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         }
         .padding(.horizontal, theme.spaceLg)
-        .frame(height: 50)
-        .background(isSelected ? theme.elevated : .clear)
-        .overlay(alignment: .leading) { if isSelected { Rectangle().fill(theme.accent).frame(width: 3) } }
+        .frame(height: theme.controlHeight(50))
+        .background(theme.rowFill(isSelected ? theme.elevated : .clear))
+        .overlay(alignment: .leading) { if isSelected { Rectangle().fill(theme.selectionMark).frame(width: 3) } }
         .overlay(alignment: .bottom) { Rectangle().fill(theme.borderSubtle).frame(height: 1).padding(.horizontal, theme.spaceLg) }
     }
 }
@@ -204,7 +206,7 @@ private struct JobDetail: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: theme.spaceLg) {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(row.job.name).font(theme.displayFont(17, weight: .bold)).foregroundStyle(theme.textPrimary)
+                            Text(row.job.name).heading(17).foregroundStyle(theme.textPrimary)
                                 .fixedSize(horizontal: false, vertical: true)
                             if let description = row.job.description { sentence(description) }
                         }

@@ -24,7 +24,7 @@ struct RecipesView: View {
             list.frame(maxWidth: .infinity, maxHeight: .infinity)
             if let current {
                 RecipeDetail(row: current, canEdit: canEdit, ask: { asking = current }, stop: stop, reveal: reveal)
-                    .frame(width: 380)
+                    .frame(width: theme.sidePanelWidth(380))
                     .frame(maxHeight: .infinity)
             }
         }
@@ -71,7 +71,9 @@ struct RecipesView: View {
                 .padding(.horizontal, theme.spaceLg).padding(.top, theme.spaceMd).padding(.bottom, 6)
                 .accessibilityAddTraits(.isHeader)
             ForEach(rows) { row in
-                RecipeRow(row: row, isSelected: row.id == current?.id) { selected = row.id }
+                StateTheme(isSelected: row.id == current?.id) { _ in
+                    RecipeRow(row: row, isSelected: row.id == current?.id) { selected = row.id }
+                }
             }
         }
     }
@@ -109,9 +111,9 @@ private struct RecipeRow: View {
                     .frame(minWidth: 72, alignment: .trailing)
             }
             .padding(.horizontal, theme.spaceLg)
-            .frame(height: 50)
-            .background(isSelected ? theme.elevated : .clear)
-            .overlay(alignment: .leading) { if isSelected { Rectangle().fill(theme.accent).frame(width: 3) } }
+            .frame(height: theme.controlHeight(50))
+            .background(theme.rowFill(isSelected ? theme.elevated : .clear))
+            .overlay(alignment: .leading) { if isSelected { Rectangle().fill(theme.selectionMark).frame(width: 3) } }
             .overlay(alignment: .bottom) { Rectangle().fill(theme.borderSubtle).frame(height: 1).padding(.horizontal, theme.spaceLg) }
         }
         .buttonStyle(.wholeArea)
@@ -134,7 +136,7 @@ private struct RecipeDetail: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: theme.spaceLg) {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(row.recipe.name).font(theme.displayFont(17, weight: .bold)).foregroundStyle(theme.textPrimary)
+                            Text(row.recipe.name).heading(17).foregroundStyle(theme.textPrimary)
                             Text(row.size.isEmpty ? row.sizeNote : "\(row.size). \(row.sizeNote).")
                                 .font(theme.bodyFont(12.5)).foregroundStyle(row.isOverLimit ? theme.warning : theme.textSecondary)
                         }
@@ -145,7 +147,7 @@ private struct RecipeDetail: View {
                         if !row.otherFolders.isEmpty {
                             part(row.folders.isEmpty ? "Folders without a known size" : "Also covered, if they appear") {
                                 Text(row.otherFolders.map { ($0 as NSString).abbreviatingWithTildeInPath }.joined(separator: "\n"))
-                                    .font(theme.monoFont(12)).lineSpacing(3).foregroundStyle(theme.textSecondary)
+                                    .font(theme.monoFont(12)).lineSpacing(theme.lineSpacing(3)).foregroundStyle(theme.textSecondary)
                                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                             }
                         }
@@ -180,7 +182,7 @@ private struct RecipeDetail: View {
             Spacer(minLength: 0)
             Text(folder.size).font(theme.numericFont(12)).foregroundStyle(theme.textPrimary).fixedSize()
             Button { reveal(folder.path) } label: {
-                Image(systemName: "folder").font(theme.bodyFont(12)).foregroundStyle(theme.textSecondary).frame(width: 24, height: 24)
+                Image(systemName: "folder").font(theme.iconFont(inline: 12)).foregroundStyle(theme.textSecondary).frame(width: 24, height: 24)
             }
             .buttonStyle(.wholeArea)
             .accessibilityLabel("Show \((folder.path as NSString).lastPathComponent) in Finder")

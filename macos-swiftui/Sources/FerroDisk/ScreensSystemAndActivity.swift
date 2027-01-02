@@ -30,11 +30,11 @@ struct TelemetryDeckScreen: View {
                 MemoryOscilloscopeCard(model: model)
                 ActivityWaveformCard(model: model)
             }
-            .frame(height: 126)
+            .frame(height: theme.controlHeight(126))
 
             HStack(spacing: 10) {
                 HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(theme.textMuted).allowsHitTesting(false)
+                    Image(systemName: "magnifyingglass").font(theme.iconFont(11)).foregroundStyle(theme.textMuted).allowsHitTesting(false)
                     TextField("Search by name or PID…", text: $query)
                         .textFieldStyle(.plain)
                         .font(theme.bodyFont(12.5))
@@ -42,7 +42,7 @@ struct TelemetryDeckScreen: View {
                     if !query.isEmpty {
                         Button { query = "" } label: {
                             Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 11))
+                                .font(theme.iconFont(11))
                                 .foregroundStyle(theme.textMuted)
                                 .frame(width: 18, height: 18)
                         }
@@ -51,7 +51,7 @@ struct TelemetryDeckScreen: View {
                 }
                 .padding(.horizontal, 10).padding(.vertical, 6)
                 .clickToType()
-                .inputChrome(fill: theme.surface, border: theme.panelBorder)
+                .inputChrome(.search, fill: theme.surface, border: theme.panelBorder)
                 .frame(width: 240)
 
                 ThemedSegmentedControl(
@@ -110,7 +110,7 @@ private struct CpuCoreTrackShape: Shape {
 
 private struct CpuCoreBarsShape: Shape {
     let loads: [Double]
-    let hotOnly: Bool
+    let band: Range<Double>
     let cornerRadius: CGFloat
 
     func path(in rect: CGRect) -> Path {
@@ -119,8 +119,7 @@ private struct CpuCoreBarsShape: Shape {
         let barWidth = max(2, (rect.width - spacing * CGFloat(max(0, loads.count - 1))) / CGFloat(loads.count))
         var path = Path()
         for (idx, load) in loads.enumerated() {
-            let isHot = load > 0.65
-            guard isHot == hotOnly else { continue }
+            guard band.contains(load) else { continue }
             let x = rect.minX + CGFloat(idx) * (barWidth + spacing)
             let barH = max(3, min(rect.height, CGFloat(load) * rect.height))
             let barRect = CGRect(x: x, y: rect.maxY - barH, width: barWidth, height: barH)
@@ -160,12 +159,25 @@ private struct CpuOscilloscopeCard: View {
     @Environment(\.uiTheme) private var theme
     let model: FerroAppModel
 
+    /// Busy cores stand out in the accent, or each level takes its color from the theme's style file.
+    private var bands: [(loads: Range<Double>, color: Color)] {
+        guard let levels = theme.chartLevels else {
+            return [(-.infinity..<0.65.nextUp, theme.borderStrong), (0.65.nextUp..<(.infinity), theme.accent)]
+        }
+        return levels.enumerated().map { index, color in
+            let lower = index == 0 ? -Double.infinity : Double(index) / Double(levels.count)
+            let upper = index == levels.count - 1 ? Double.infinity : Double(index + 1) / Double(levels.count)
+            return (lower..<upper, color)
+        }
+    }
+
     var body: some View {
         MeterCard(title: "CPU", value: String(format: "%.0f%%", model.cpuPercent), note: "\(model.coreLoads.count) cores") {
             ZStack {
                 CpuCoreTrackShape(count: model.coreLoads.count, cornerRadius: theme.radius(upTo: 2)).fill(theme.meterTrack)
-                CpuCoreBarsShape(loads: model.coreLoads, hotOnly: false, cornerRadius: theme.radius(upTo: 2)).fill(theme.borderStrong)
-                CpuCoreBarsShape(loads: model.coreLoads, hotOnly: true, cornerRadius: theme.radius(upTo: 2)).fill(theme.accent)
+                ForEach(Array(bands.enumerated()), id: \.offset) { _, band in
+                    CpuCoreBarsShape(loads: model.coreLoads, band: band.loads, cornerRadius: theme.radius(upTo: 2)).fill(band.color)
+                }
             }
             .frame(height: 30)
         }
@@ -354,7 +366,7 @@ private struct ProcessRowView: View, Equatable {
                     } else if entry.siblingCount > 0, let toggle = onToggleGroup, let key = entry.groupKey {
                         Button(action: toggle) {
                             Image(systemName: entry.isCollapsed ? "chevron.right" : "chevron.down")
-                                .font(.system(size: 8.5, weight: .semibold))
+                                .font(theme.iconFont(8.5, weight: .semibold))
                                 .foregroundStyle(theme.textMuted)
                                 .frame(width: 14, height: 16)
                                 .contentShape(Rectangle())
@@ -379,7 +391,7 @@ private struct ProcessRowView: View, Equatable {
                             .foregroundStyle(theme.textMuted)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
-                            .background(RoundedRectangle(cornerRadius: theme.badgeRadius).fill(theme.isDark ? theme.canvas : theme.elevated))
+                            .background(ThemeCorners(theme.badgeRadius).fill(theme.isDark ? theme.canvas : theme.elevated))
                     }
                     Spacer(minLength: 0)
                 }
@@ -388,32 +400,35 @@ private struct ProcessRowView: View, Equatable {
                 Text(verbatim: String(p.id))
                     .font(theme.monoFont(11.5))
                     .foregroundStyle(theme.textSecondary)
-                    .frame(width: 56, alignment: .trailing)
+                    .frame(width: theme.textWidth(56), alignment: .trailing)
 
                 Text(String(format: "%.1f%%", p.cpu))
                     .font(theme.monoFont(11.5, weight: p.cpu >= 25 ? .semibold : .regular))
                     .foregroundStyle(theme.textPrimary)
-                    .frame(width: 64, alignment: .trailing)
+                    .frame(width: theme.textWidth(64), alignment: .trailing)
 
                 Text(memText)
                     .font(theme.monoFont(11.5))
                     .foregroundStyle(theme.textSecondary)
-                    .frame(width: 78, alignment: .trailing)
+                    .frame(width: theme.textWidth(78), alignment: .trailing)
 
                 Text(p.ioMBs >= 0.05 ? String(format: "%.1f MB/s", p.ioMBs) : "—")
                     .font(theme.monoFont(11.5))
                     .foregroundStyle(p.ioMBs >= 1.0 ? theme.textPrimary : theme.textMuted)
-                    .frame(width: 78, alignment: .trailing)
+                    .frame(width: theme.textWidth(78), alignment: .trailing)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .background {
                 ZStack(alignment: .leading) {
                     if active {
-                        RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
-                            .fill(theme.elevated.opacity(0.85))
+                        ThemeCorners(theme.radiusSm)
+                            .fill(theme.rowFill(theme.elevated.opacity(0.85)))
+                    } else {
+                        ThemeCorners(theme.radiusSm).fill(theme.rowFill(.clear))
                     }
-                    if cpuFraction > 0.005 {
+                    // On a selected row in the theme's own color, a second tint would make the numbers harder to read.
+                    if cpuFraction > 0.005, !(active && theme.stateFill != nil) {
                         let fillOpacity = active ? (theme.isDark ? 0.22 : 0.16) : (p.cpu >= 40 ? 0.16 : 0.08)
                         ProportionalBarShape(fraction: cpuFraction, minWidth: 4, cornerRadius: theme.radiusSm)
                             .fill(theme.accent.opacity(fillOpacity))
@@ -421,10 +436,10 @@ private struct ProcessRowView: View, Equatable {
                 }
             }
             .overlay(
-                RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
-                    .strokeBorder(active ? theme.accent : Color.clear, lineWidth: theme.isHighContrast ? 1.5 : 1)
+                ThemeCorners(theme.radiusSm)
+                    .strokeBorder(active ? theme.accent : Color.clear, lineWidth: theme.selectedBorder)
             )
-            .contentShape(RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous))
+            .contentShape(ThemeCorners(theme.radiusSm))
         }
         .buttonStyle(.wholeArea)
     }
@@ -561,13 +576,13 @@ private struct ProcessStreamSplitView: View {
                     .foregroundStyle(active ? theme.textPrimary : theme.textSecondary)
                 if active {
                     Image(systemName: sortAscending ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 8.5, weight: .bold))
+                        .font(theme.iconFont(8.5, weight: .bold))
                         .foregroundStyle(theme.textPrimary)
                 }
                 if alignment == .leading { Spacer(minLength: 0) }
             }
             .frame(maxWidth: width == nil ? .infinity : nil, alignment: alignment)
-            .frame(width: width, alignment: alignment)
+            .frame(width: width.map(theme.textWidth), alignment: alignment)
             .contentShape(Rectangle())
         }
         .buttonStyle(.wholeArea)
@@ -599,19 +614,21 @@ private struct ProcessStreamSplitView: View {
                             let activePid = selectedProcess?.id
                             let q = trimmedQuery
                             ForEach(entries) { entry in
-                                ProcessRowView(
-                                    entry: entry,
-                                    active: entry.process.id == activePid,
-                                    cpuPeak: cpuPeak,
-                                    memText: model.formatMB(entry.process.memMB),
-                                    searchQuery: q,
-                                    theme: theme,
-                                    onSelect: { chosen = entry.process },
-                                    onToggleGroup: entry.groupKey.map { key in
-                                        { toggleTreeGroup(key) }
-                                    }
-                                )
-                                .equatable()
+                                StateTheme(isSelected: entry.process.id == activePid) { theme in
+                                    ProcessRowView(
+                                        entry: entry,
+                                        active: entry.process.id == activePid,
+                                        cpuPeak: cpuPeak,
+                                        memText: model.formatMB(entry.process.memMB),
+                                        searchQuery: q,
+                                        theme: theme,
+                                        onSelect: { chosen = entry.process },
+                                        onToggleGroup: entry.groupKey.map { key in
+                                            { toggleTreeGroup(key) }
+                                        }
+                                    )
+                                    .equatable()
+                                }
                             }
                         }
                     }
@@ -644,7 +661,7 @@ private struct ProcessStreamSplitView: View {
     private func detail(_ process: LiveProcessRow, isListed: Bool) -> some View {
         let isRunning = isListed || RunningProcess.isRunning(process)
         return VStack(alignment: .leading, spacing: theme.spaceMd) {
-            Text(process.name).font(theme.displayFont(16, weight: .bold)).foregroundStyle(theme.textPrimary)
+            Text(process.name).heading(16).foregroundStyle(theme.textPrimary)
                 .lineLimit(2).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)
             Text(process.path).font(theme.monoFont(11.5)).foregroundStyle(theme.textSecondary)
                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
@@ -805,7 +822,7 @@ struct PreferencesUtilitySheet: View {
             // Sheet Title & Dismiss Row
             HStack {
                 Text("Settings")
-                    .font(theme.displayFont(16, weight: .bold))
+                    .heading(16)
                     .foregroundStyle(theme.textPrimary)
                 Spacer()
                 SecondaryActionButton(title: "Done") { model.showPreferencesSheet = false }
@@ -820,25 +837,27 @@ struct PreferencesUtilitySheet: View {
                 ForEach(PreferencesTab.allCases) { tab in
                     let active = activeTab == tab
                     Button { activeTab = tab } label: {
-                        VStack(spacing: theme.spaceXs) {
-                            Image(systemName: tab.icon)
-                                .font(.system(size: 14, weight: active ? .semibold : .regular))
-                                .foregroundStyle(active ? theme.accent : theme.textSecondary)
-                            Text(tab.title)
-                                .font(theme.bodyFont(11.5, weight: active ? .semibold : .medium))
-                                .foregroundStyle(active ? theme.textPrimary : theme.textSecondary)
-                                .lineLimit(1)
+                        StateTheme(isSelected: active) { theme in
+                            VStack(spacing: theme.spaceXs) {
+                                Image(systemName: tab.icon)
+                                    .font(theme.iconFont(14, weight: active ? .semibold : .regular))
+                                    .foregroundStyle(active ? theme.accent : theme.textSecondary)
+                                Text(tab.title)
+                                    .font(theme.bodyFont(11.5, weight: active ? .semibold : .medium))
+                                    .foregroundStyle(active ? theme.textPrimary : theme.textSecondary)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(
+                                ThemeCorners(theme.buttonRadius)
+                                    .fill(theme.rowFill(active ? theme.elevated : Color.clear))
+                            )
+                            .overlay(
+                                ThemeCorners(theme.buttonRadius)
+                                    .strokeBorder(active ? theme.accent.opacity(theme.isHighContrast ? 1.0 : 0.75) : Color.clear, lineWidth: theme.selectedBorder)
+                            )
                         }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(
-                            RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
-                                .fill(active ? theme.elevated : Color.clear)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
-                                .strokeBorder(active ? theme.accent.opacity(theme.isHighContrast ? 1.0 : 0.75) : Color.clear, lineWidth: theme.isHighContrast ? 1.5 : 1)
-                        )
                     }
                     .buttonStyle(.wholeArea)
                 }
@@ -848,31 +867,38 @@ struct PreferencesUtilitySheet: View {
 
             Divider().overlay(theme.panelBorder)
 
-            // Active Tab Content (sized cleanly so all 6 tabs fit cleanly)
-            VStack(alignment: .leading, spacing: theme.spaceMd) {
-                switch activeTab {
-                case .general:
-                    generalTab
-                case .scanning:
-                    scanningTab
-                case .safety:
-                    safetyTab
-                case .memory:
-                    memoryTab
-                case .voice:
-                    voiceTab
-                case .appearance:
-                    appearanceTab
-                case .about:
-                    aboutTab
-                }
-                Spacer(minLength: 0)
+            // Larger theme text can make a tab taller than the sheet. Then it scrolls.
+            ViewThatFits(in: .vertical) {
+                activeTabContent
+                ScrollView { activeTabContent }
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, theme.spaceLg)
         }
         .frame(width: 760, height: 676)
-        .background(theme.canvas)
+        .background(theme.backdrop)
+    }
+
+    private var activeTabContent: some View {
+        VStack(alignment: .leading, spacing: theme.spaceMd) {
+            switch activeTab {
+            case .general:
+                generalTab
+            case .scanning:
+                scanningTab
+            case .safety:
+                safetyTab
+            case .memory:
+                memoryTab
+            case .voice:
+                voiceTab
+            case .appearance:
+                appearanceTab
+            case .about:
+                aboutTab
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, theme.spaceLg)
     }
 
     // MARK: Tab 1 — General
@@ -1128,15 +1154,15 @@ struct PreferencesUtilitySheet: View {
                                     Spacer(minLength: 2)
                                     Button { removeExclusionToken(token) } label: {
                                         Image(systemName: "xmark")
-                                            .font(.system(size: 9, weight: .bold))
+                                            .font(theme.iconFont(9, weight: .bold))
                                             .foregroundStyle(theme.textMuted)
                                     }
                                     .buttonStyle(.wholeArea)
                                 }
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 4)
-                                .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.elevated.opacity(0.65)))
-                                .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
+                                .background(ThemeCorners(theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.elevated.opacity(0.65)))
+                                .overlay(ThemeCorners(theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: theme.hairline))
                             }
                         }
                     }
@@ -1201,7 +1227,7 @@ struct PreferencesUtilitySheet: View {
                     Spacer()
                     HStack(spacing: 5) {
                         Image(systemName: "lock.fill")
-                            .font(.system(size: 10.5))
+                            .font(theme.iconFont(10.5))
                             .foregroundStyle(theme.success)
                         Text("On · Protected")
                             .font(theme.monoFont(11, weight: .medium))
@@ -1209,8 +1235,8 @@ struct PreferencesUtilitySheet: View {
                     }
                     .padding(.horizontal, 9)
                     .padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: theme.badgeRadius).fill(theme.isDark ? theme.canvas : theme.elevated))
-                    .overlay(RoundedRectangle(cornerRadius: theme.badgeRadius).strokeBorder(theme.panelBorder, lineWidth: 1))
+                    .background(ThemeCorners(theme.badgeRadius).fill(theme.isDark ? theme.canvas : theme.elevated))
+                    .overlay(ThemeCorners(theme.badgeRadius).strokeBorder(theme.panelBorder, lineWidth: theme.hairline))
                 }
             }
 
@@ -1288,6 +1314,11 @@ struct PreferencesUtilitySheet: View {
                     Text("The shared appearance couldn’t load. FerroDisk is keeping the last working theme.")
                         .font(theme.bodyFont(12))
                         .foregroundStyle(theme.warning)
+                } else if let problem = appearance.styleProblem {
+                    Text(problem)
+                        .font(theme.bodyFont(12))
+                        .foregroundStyle(theme.warning)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
                 Text("Themes are unavailable. FerroDisk is using system colors.")
@@ -1307,7 +1338,7 @@ struct PreferencesUtilitySheet: View {
 
     private func themeChoice(_ preset: UiThemeStyle?, selected: Bool) -> some View {
         let label = preset?.name ?? "Follow shared appearance"
-        let frame = RoundedRectangle(cornerRadius: theme.radiusMd, style: .continuous)
+        let frame = ThemeCorners(theme.radiusMd)
         return Button { model.switchTheme(preset?.id) } label: {
             VStack(spacing: 7) {
                 frame.fill(preset?.canvas ?? theme.surface)
@@ -1315,7 +1346,7 @@ struct PreferencesUtilitySheet: View {
                     .overlay {
                         if let preset {
                             HStack(spacing: theme.spaceSm) {
-                                RoundedRectangle(cornerRadius: preset.buttonRadius)
+                                ThemeCorners(preset.buttonRadius)
                                     .fill(preset.accent)
                                     .frame(width: 32, height: 16)
                                 VStack(alignment: .leading, spacing: theme.spaceXs) {
@@ -1324,15 +1355,15 @@ struct PreferencesUtilitySheet: View {
                                 }
                             }
                             .padding(10)
-                            .background(preset.surface, in: RoundedRectangle(cornerRadius: preset.radiusSm))
+                            .background(preset.surface, in: ThemeCorners(preset.radiusSm))
                         } else {
                             Image(systemName: "link")
-                                .font(.system(size: 20))
+                                .font(theme.iconFont(20))
                                 .foregroundStyle(theme.textPrimary)
                         }
                     }
                     .overlay {
-                        frame.strokeBorder(selected ? theme.accent : theme.borderStrong, lineWidth: selected ? 2 : 1)
+                        frame.strokeBorder(selected ? theme.accent : theme.borderStrong, lineWidth: selected ? theme.stateBorder(2) : max(1, theme.hairline))
                     }
                 Text(label)
                     .font(theme.bodyFont(12, weight: selected ? .semibold : .regular))
@@ -1401,13 +1432,13 @@ struct PreferencesUtilitySheet: View {
                 SurfacePanel(padding: 14) {
                     HStack(spacing: theme.spaceMd) {
                         Image(systemName: "waveform")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(theme.iconFont(16, weight: .semibold))
                             .foregroundStyle(theme.accent)
                             .frame(width: 28, height: 28)
-                            .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.soft(.accent)))
+                            .background(ThemeCorners(theme.radiusSm).fill(theme.soft(.accent)))
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Shared Voice Catalog")
-                                .font(theme.displayFont(13.5, weight: .bold))
+                                .heading(13.5)
                                 .foregroundStyle(theme.textPrimary)
                             Text(catalogSubtitle)
                                 .font(theme.bodyFont(11.5))
@@ -1455,53 +1486,55 @@ struct PreferencesUtilitySheet: View {
                             if idx > 0 {
                                 Divider().overlay(theme.borderRow)
                             }
-                            HStack(spacing: theme.spaceMd) {
-                                Button {
-                                    model.inspectedVoiceSurface = surface
-                                    model.loadVoicePreview(for: surface)
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        Image(systemName: surface.symbol)
-                                            .font(.system(size: 13, weight: .medium))
-                                            .foregroundStyle(isSelected ? theme.accent : theme.textSecondary)
-                                            .frame(width: 18)
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            HStack(spacing: 6) {
-                                                Text(surface.title)
-                                                    .font(theme.bodyFont(12.5, weight: .semibold))
-                                                    .foregroundStyle(theme.textPrimary)
-                                                Text(surface.defaultChannel.rawValue)
-                                                    .font(theme.monoFont(10))
+                            StateTheme(isSelected: isSelected) { theme in
+                                HStack(spacing: theme.spaceMd) {
+                                    Button {
+                                        model.inspectedVoiceSurface = surface
+                                        model.loadVoicePreview(for: surface)
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            Image(systemName: surface.symbol)
+                                                .font(theme.iconFont(13, weight: .medium))
+                                                .foregroundStyle(isSelected ? theme.accent : theme.textSecondary)
+                                                .frame(width: 18)
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                HStack(spacing: 6) {
+                                                    Text(surface.title)
+                                                        .font(theme.bodyFont(12.5, weight: .semibold))
+                                                        .foregroundStyle(theme.textPrimary)
+                                                    Text(surface.defaultChannel.rawValue)
+                                                        .font(theme.monoFont(10))
+                                                        .foregroundStyle(theme.textMuted)
+                                                }
+                                                Text(surface.subtitle)
+                                                    .font(theme.bodyFont(11))
                                                     .foregroundStyle(theme.textMuted)
+                                                    .lineLimit(1)
                                             }
-                                            Text(surface.subtitle)
-                                                .font(theme.bodyFont(11))
-                                                .foregroundStyle(theme.textMuted)
-                                                .lineLimit(1)
                                         }
+                                        .contentShape(Rectangle())
                                     }
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.wholeArea)
+                                    .buttonStyle(.wholeArea)
 
-                                Spacer(minLength: 8)
+                                    Spacer(minLength: 8)
 
-                                ThemedMenuPicker(
-                                    selection: binding,
-                                    options: voiceOptions(for: binding),
-                                    fallbackLabel: model.effectiveVoiceProfile(for: surface).map { model.shortVoiceLabel(for: $0) } ?? "Off",
-                                    width: 248
-                                ) { nextBinding in
-                                    model.inspectedVoiceSurface = surface
-                                    model.setVoiceBinding(nextBinding, for: surface)
+                                    ThemedMenuPicker(
+                                        selection: binding,
+                                        options: voiceOptions(for: binding),
+                                        fallbackLabel: model.effectiveVoiceProfile(for: surface).map { model.shortVoiceLabel(for: $0) } ?? "Off",
+                                        width: 248
+                                    ) { nextBinding in
+                                        model.inspectedVoiceSurface = surface
+                                        model.setVoiceBinding(nextBinding, for: surface)
+                                    }
                                 }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                                .background(
+                                    ThemeCorners(theme.radiusSm)
+                                        .fill(theme.rowFill(isSelected ? theme.elevated.opacity(theme.isDark ? 0.7 : 0.9) : Color.clear))
+                                )
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 6)
-                            .background(
-                                RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
-                                    .fill(isSelected ? theme.elevated.opacity(theme.isDark ? 0.7 : 0.9) : Color.clear)
-                            )
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1512,7 +1545,7 @@ struct PreferencesUtilitySheet: View {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: theme.spaceSm) {
                             Image(systemName: selectedSurface.symbol)
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(theme.iconFont(12, weight: .semibold))
                                 .foregroundStyle(theme.accent)
                             Text("\(selectedSurface.title) Preview")
                                 .font(theme.bodyFont(12.5, weight: .semibold))
@@ -1538,8 +1571,8 @@ struct PreferencesUtilitySheet: View {
                                 aboutRow("Jargon Policy", effective.spec.jargonPolicy)
                             }
                             .padding(10)
-                            .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.elevated.opacity(0.65)))
-                            .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
+                            .background(ThemeCorners(theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.elevated.opacity(0.65)))
+                            .overlay(ThemeCorners(theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: theme.hairline))
 
                             VStack(alignment: .leading, spacing: theme.spaceXs) {
                                 Text("Injected System Directive")
@@ -1547,13 +1580,13 @@ struct PreferencesUtilitySheet: View {
                                     .foregroundStyle(theme.textSecondary)
                                 Text(loaded.directives.systemPrompt)
                                     .font(theme.bodyFont(11.5))
-                                    .lineSpacing(2)
+                                    .lineSpacing(theme.lineSpacing(2))
                                     .foregroundStyle(theme.textPrimary)
                                     .fixedSize(horizontal: false, vertical: true)
                                     .padding(10)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.elevated.opacity(0.65)))
-                                    .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
+                                    .background(ThemeCorners(theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.elevated.opacity(0.65)))
+                                    .overlay(ThemeCorners(theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: theme.hairline))
                             }
 
                             if let sample = loaded.sample {
@@ -1569,13 +1602,13 @@ struct PreferencesUtilitySheet: View {
                                     }
                                     Text(sample.transformedText)
                                         .font(theme.bodyFont(11.5))
-                                        .lineSpacing(2)
+                                        .lineSpacing(theme.lineSpacing(2))
                                         .foregroundStyle(theme.textPrimary)
                                         .fixedSize(horizontal: false, vertical: true)
                                         .padding(10)
                                         .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.elevated.opacity(0.65)))
-                                        .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.accent.opacity(theme.isHighContrast ? 0.9 : 0.4), lineWidth: 1))
+                                        .background(ThemeCorners(theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.elevated.opacity(0.65)))
+                                        .overlay(ThemeCorners(theme.radiusSm).strokeBorder(theme.accent.opacity(theme.isHighContrast ? 0.9 : 0.4), lineWidth: theme.hairline))
                                 }
                             }
 
@@ -1631,7 +1664,7 @@ struct PreferencesUtilitySheet: View {
                     )
                     VStack(alignment: .leading, spacing: 2) {
                         Text("What FerroDisk has learned")
-                            .font(theme.displayFont(14, weight: .bold))
+                            .heading(14)
                             .foregroundStyle(theme.textPrimary)
                         Text("Folder growth over 90 days, folders you keep, and rules you approved. It stays on this Mac.")
                             .font(theme.bodyFont(11.5))
@@ -1718,7 +1751,7 @@ struct PreferencesUtilitySheet: View {
                                             model.removeMemoryPreference(entry.id)
                                         } label: {
                                             Image(systemName: "xmark")
-                                                .font(.system(size: 10, weight: .semibold))
+                                                .font(theme.iconFont(10, weight: .semibold))
                                                 .foregroundStyle(theme.textMuted)
                                                 .padding(4)
                                         }
@@ -1751,7 +1784,7 @@ struct PreferencesUtilitySheet: View {
                                             model.removeLearnedRule(rule.id)
                                         } label: {
                                             Image(systemName: "xmark")
-                                                .font(.system(size: 10, weight: .semibold))
+                                                .font(theme.iconFont(10, weight: .semibold))
                                                 .foregroundStyle(theme.textMuted)
                                                 .padding(4)
                                         }
@@ -1776,6 +1809,7 @@ struct PreferencesUtilitySheet: View {
                 Text(title)
                     .font(theme.monoFont(10))
                     .foregroundStyle(theme.textMuted)
+                    .keptInside()
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1792,12 +1826,11 @@ struct PreferencesUtilitySheet: View {
                         Image(nsImage: img)
                             .resizable()
                             .frame(width: 44, height: 44)
-                            .clipShape(RoundedRectangle(cornerRadius: theme.radiusMd, style: .continuous))
+                            .clipShape(ThemeCorners(theme.radiusMd))
                     }
                     VStack(alignment: .leading, spacing: 3) {
                         Text(BuildIdentity.name)
-                            .font(theme.displayFont(18, weight: .bold))
-                            .tracking(1.2)
+                            .heading(18, tracking: 1.2)
                             .foregroundStyle(theme.textPrimary)
                         Text("Native macOS · v\(BuildIdentity.version)")
                             .font(theme.monoFont(11))
@@ -1809,8 +1842,8 @@ struct PreferencesUtilitySheet: View {
                         .foregroundStyle(model.auditPassed ? theme.success : theme.warning)
                         .padding(.horizontal, 9)
                         .padding(.vertical, theme.spaceXs)
-                        .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.canvas))
-                        .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
+                        .background(ThemeCorners(theme.radiusSm).fill(theme.canvas))
+                        .overlay(ThemeCorners(theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: theme.hairline))
                 }
             }
 
@@ -1833,7 +1866,7 @@ struct PreferencesUtilitySheet: View {
                         )
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Tools for coding agents")
-                                .font(theme.displayFont(13.5, weight: .bold))
+                                .heading(13.5)
                                 .foregroundStyle(theme.textPrimary)
                             Text("\(model.mcpDetectiveToolCount) tools · \(model.mcpPlaybookCount) playbooks for the coding agents on this Mac")
                                 .font(theme.bodyFont(11.5))
@@ -1858,8 +1891,8 @@ struct PreferencesUtilitySheet: View {
                         }
                     }
                     .padding(10)
-                    .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.elevated.opacity(0.65)))
-                    .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
+                    .background(ThemeCorners(theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.elevated.opacity(0.65)))
+                    .overlay(ThemeCorners(theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: theme.hairline))
                 }
             }
         }
