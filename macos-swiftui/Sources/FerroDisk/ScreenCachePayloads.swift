@@ -9,6 +9,8 @@ struct StorageCleanupCachePayload: Codable, Sendable {
     let strata: [StrataScanResult]
     let strataTargets: [String: [CleanupTargetItem]]
     let cleanupRuleCatalog: [CleanupRuleDescriptor]
+    /// Missing in files from before risky places started unticked.
+    var ticksFollowRisk: Bool?
 }
 
 struct DiskSunburstCachePayload: Codable, Sendable {
@@ -77,7 +79,7 @@ enum ScreenCacheRegistry {
     static let duplicateTotals = ScreenCacheKey<SavedDuplicateTotals>(screenId: "duplicate_totals")
     static let duplicates = ScreenCacheKey<DuplicatesCachePayload>(screenId: "files_duplicates", schemaVersion: 1)
     static let appVault = ScreenCacheKey<AppVaultCachePayload>(screenId: "system_apps", schemaVersion: 1)
-    static let bootTimeline = ScreenCacheKey<BootTimelineCachePayload>(screenId: "system_startup", schemaVersion: 1)
+    static let bootTimeline = ScreenCacheKey<BootTimelineCachePayload>(screenId: "system_startup", schemaVersion: 2)
     static let healthMatrix = ScreenCacheKey<HealthMatrixCachePayload>(screenId: "system_health", schemaVersion: 1)
     static let aiStudio = ScreenCacheKey<AiStudioCachePayload>(screenId: "ai_core", schemaVersion: 1)
     static let telemetryBaseline = ScreenCacheKey<TelemetryBaselineCachePayload>(screenId: "system_processes", schemaVersion: 1)

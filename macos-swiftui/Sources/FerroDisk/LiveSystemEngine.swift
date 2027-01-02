@@ -3077,42 +3077,58 @@ actor LiveSystemEngine {
     // MARK: 8. Real Startup Items & LaunchAgents (Nonisolated)
 
     nonisolated func scanStartupItems() async -> [StartupAgentCard] {
-        let fm = FileManager.default
-        var cards: [StartupAgentCard] = []
         let home = NSHomeDirectory()
         let dirs: [(String, String, Bool)] = [
             ("\(home)/Library/LaunchAgents", "agent", false),
             ("/Library/LaunchAgents", "login", false),
             ("/Library/LaunchDaemons", "protected", true),
         ]
-        for (dir, stage, isProt) in dirs {
-            guard let files = try? fm.contentsOfDirectory(atPath: dir) else { continue }
-            for f in files.filter({ $0.hasSuffix(".plist") }).sorted().prefix(24) {
-                let full = "\(dir)/\(f)"
-                cards.append(Self.startupItem(path: full, stage: stage, isProtected: isProt))
-            }
-        }
-        return cards
+        return dirs.flatMap { Self.startupItems(in: $0.0, stage: $0.1, isProtected: $0.2) }
+    }
+
+    static func startupItems(in folder: String, stage: String, isProtected: Bool) -> [StartupAgentCard] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? [])
+            .filter { $0.hasSuffix(".plist") }.sorted()
+            .map { startupItem(path: "\(folder)/\($0)", stage: stage, isProtected: isProtected) }
     }
 
     static func startupItem(path: String, stage: String, isProtected: Bool) -> StartupAgentCard {
-        let url = URL(fileURLWithPath: path)
         // Launchd accepts a Boolean or a conditions dictionary for KeepAlive.
         // Validate each field at the plist boundary so malformed optional keys don't drop the label.
         let plist = NSDictionary(contentsOfFile: path)
-        let label = plist?["Label"] as? String
-        let explicitProgram = plist?["Program"] as? String
-        let arguments = plist?["ProgramArguments"] as? [String]
-        let program = explicitProgram.flatMap { $0.isEmpty ? nil : $0 } ?? arguments?.first ?? ""
-        let atLogin = plist?["RunAtLoad"] as? Bool == true
-        let keepAlive = plist?["KeepAlive"] as? Bool ?? ((plist?["KeepAlive"] as? NSDictionary)?.count ?? 0 > 0)
-        let mode = atLogin ? "At Login" : (keepAlive ? "Keep Alive" : "On Demand")
-        let detail = program.isEmpty ? mode : URL(fileURLWithPath: program).lastPathComponent + " · " + mode
+        let label = (plist?["Label"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            ?? URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+        let arguments = plist?["ProgramArguments"] as? [String] ?? []
+        let program = (plist?["Program"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? arguments.first ?? ""
+        let isInterpreter = ["sh", "bash", "zsh", "env", "node", "python3", "perl", "ruby", "osascript"]
+            .contains((program as NSString).lastPathComponent)
+        let script = isInterpreter ? arguments.dropFirst().first.flatMap { $0.hasPrefix("/") ? $0 : nil } : nil
+        let moment: StartupMoment = if plist?["KeepAlive"] as? Bool ?? ((plist?["KeepAlive"] as? NSDictionary)?.count ?? 0 > 0) {
+            .always
+        } else if plist?["StartInterval"] != nil || plist?["StartCalendarInterval"] != nil {
+            .schedule
+        } else {
+            plist?["RunAtLoad"] as? Bool == true ? .login : .needed
+        }
         return StartupAgentCard(
-            id: path, name: label.flatMap { $0.isEmpty ? nil : $0 } ?? url.deletingPathExtension().lastPathComponent,
-            detail: detail, stage: stage, enabled: plist?["Disabled"] as? Bool != true, isProtected: isProtected,
-            program: program, runAtLoad: atLogin
-        )
+            id: path, name: label, title: title(of: script ?? (isInterpreter ? "" : program)) ?? label, stage: stage,
+            enabled: plist?["Disabled"] as? Bool != true, isProtected: isProtected, program: script ?? program,
+            moment: moment, programIsGone: isSurelyGone(program) || script.map(isSurelyGone) == true)
+    }
+
+    private static func title(of program: String) -> String? {
+        let parts = (program as NSString).pathComponents
+        if let app = parts.first(where: { $0.hasSuffix(".app") }) { return String(app.dropLast(4)) }
+        // These names are the same for many programs, so the label says more.
+        return parts.last.flatMap { ["launchctl", "open"].contains($0) || $0.hasSuffix(".js") ? nil : $0 }
+    }
+
+    /// An unplugged drive or a folder we may not read says nothing about the program.
+    private static func isSurelyGone(_ path: String) -> Bool {
+        guard path.hasPrefix("/"), !path.hasPrefix("/Volumes/"), !FileManager.default.fileExists(atPath: path) else { return false }
+        var folder = (path as NSString).deletingLastPathComponent
+        while !FileManager.default.fileExists(atPath: folder), folder != "/" { folder = (folder as NSString).deletingLastPathComponent }
+        return access(folder, R_OK | X_OK) == 0
     }
 
     // MARK: 9. Real System Health Diagnostics, Read-Only Snapshots, SSD SMART & AI CLI Bridge (Nonisolated)

@@ -16,6 +16,8 @@ All notable changes to FerroDisk are documented in this file.
 ### Changed
 - The Sentinel screen says in plain words what each mode does to your files. **Try without changes** replaces **Simulate** and is now in **Jobs**.
 - In Sentinel, **Profiles** is now **Jobs**, **Proposals** is **Suggestions**, and **Activity** is **Log**.
+- **System > Startup** is one list with a search. It says what starts each item, and when.
+- **Deep Cleanup** opens the largest category first, and says that space is only free once you empty the Trash.
 - Playbook drafts use the AI model you chose. FerroDisk no longer picks one.
 - The app, its helpers and the plugin report one version. Before, some said 0.4.0 and others 0.4.1.
 - The app is named FerroDisk in the Dock and menus, not FERRO.
@@ -24,7 +26,10 @@ All notable changes to FerroDisk are documented in this file.
 - Disk Sunburst, app footprints and activity charts use the theme's chart colors. Each folder in the sunburst matches the color of its bar in the list.
 
 ### Fixed
+- **Deep Cleanup** no longer ticks Xcode Archives, or anything else marked **Caution**, for you. Archives are the builds of apps you shipped, and no tool can make them again. If they were ticked before, the update unticks them.
 - In Auto-Trash Safe, a job no longer runs a tool’s own cleaner, such as `docker builder prune`. Those cleaners delete for good, so they now need Guarded Reclaim.
+- **Startup** lists every item. Before, it left out everything after the first 24 in a folder without saying so.
+- **Startup** marks items whose program is gone, and shows which items of the whole Mac are running.
 - Sentinel offers **Show in Trash** only for files that it moved there.
 - Sentinel measures again when FerroDisk has finished reading the disk. Before, sizes could stay unknown until you refreshed.
 - Sentinel obeys its profile limits and notifies about findings.
