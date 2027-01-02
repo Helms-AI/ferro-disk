@@ -75,12 +75,12 @@ struct AuditTimelineScreen: View {
                 header
                 HStack(alignment: .top, spacing: theme.spaceMd) {
                     list(current).frame(maxWidth: .infinity, maxHeight: .infinity)
-                    detail(current).frame(width: 360).frame(maxHeight: .infinity)
+                    detail(current).frame(width: theme.sidePanelWidth(360)).frame(maxHeight: .infinity)
                 }
             } else {
                 SurfacePanel {
                     VStack(spacing: theme.spaceMd) {
-                        Text("Nothing cleaned yet").font(theme.displayFont(16, weight: .bold)).foregroundStyle(theme.textPrimary)
+                        Text("Nothing cleaned yet").heading(16).foregroundStyle(theme.textPrimary)
                         Text("Every cleanup and every dry run is listed here, with what it moved.")
                             .font(theme.bodyFont(13)).foregroundStyle(theme.textSecondary)
                         SecondaryActionButton(title: "Open Deep Cleanup", icon: "sparkles") { model.navigate("storage_cleanup") }
@@ -96,7 +96,7 @@ struct AuditTimelineScreen: View {
         HStack(spacing: theme.spaceMd) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(model.formatBytes(OperationRecord.cleanedBytes(model.history))) cleaned up")
-                    .font(theme.displayFont(16, weight: .bold)).foregroundStyle(theme.textPrimary)
+                    .heading(16).foregroundStyle(theme.textPrimary)
                 Text("Dry runs don’t count.").font(theme.bodyFont(12.5)).foregroundStyle(theme.textSecondary)
             }
             Spacer(minLength: theme.spaceMd)
@@ -113,7 +113,7 @@ struct AuditTimelineScreen: View {
             HStack(alignment: .bottom, spacing: 3) {
                 ForEach(Array(totals.enumerated()), id: \.offset) { index, bytes in
                     let day = Calendar.current.date(byAdding: .day, value: index - totals.count + 1, to: Date()) ?? Date()
-                    RoundedRectangle(cornerRadius: theme.radius(upTo: 1.5), style: .continuous)
+                    ThemeCorners(theme.radius(upTo: 1.5))
                         .fill(bytes > 0 ? theme.chartSeries(0) : theme.chartAxis.opacity(0.45))
                         .frame(width: 5, height: bytes > 0 ? max(5, 24 * Double(bytes) / peak) : 3)
                         .help("\(day.formatted(date: .abbreviated, time: .omitted)): \(model.formatBytes(bytes))")
@@ -151,22 +151,24 @@ struct AuditTimelineScreen: View {
 
     private func row(_ record: OperationRecord, isSelected: Bool) -> some View {
         Button { selected = record.id } label: {
-            HStack(spacing: theme.spaceMd) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(record.plainTitle).font(theme.bodyFont(13.5, weight: .semibold)).foregroundStyle(theme.textPrimary)
-                        .lineLimit(1).truncationMode(.middle)
-                    Text("\(record.timestamp.formatted(date: .omitted, time: .shortened)), \(record.label.prefix(1).lowercased() + record.label.dropFirst())")
-                        .font(theme.bodyFont(12)).foregroundStyle(theme.textSecondary)
+            StateTheme(isSelected: isSelected) { theme in
+                HStack(spacing: theme.spaceMd) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(record.plainTitle).font(theme.bodyFont(13.5, weight: .semibold)).foregroundStyle(theme.textPrimary)
+                            .lineLimit(1).truncationMode(.middle)
+                        Text("\(record.timestamp.formatted(date: .omitted, time: .shortened)), \(record.label.prefix(1).lowercased() + record.label.dropFirst())")
+                            .font(theme.bodyFont(12)).foregroundStyle(theme.textSecondary)
+                    }
+                    Spacer(minLength: theme.spaceMd)
+                    if record.reclaimedBytes > 0 {
+                        Text(model.formatBytes(record.reclaimedBytes)).font(theme.monoFont(12.5, weight: .medium))
+                            .foregroundStyle(record.cleanedBytes > 0 ? theme.textPrimary : theme.textSecondary).fixedSize()
+                    }
                 }
-                Spacer(minLength: theme.spaceMd)
-                if record.reclaimedBytes > 0 {
-                    Text(model.formatBytes(record.reclaimedBytes)).font(theme.monoFont(12.5, weight: .medium))
-                        .foregroundStyle(record.cleanedBytes > 0 ? theme.textPrimary : theme.textSecondary).fixedSize()
-                }
+                .padding(.horizontal, theme.spaceLg).padding(.vertical, 9)
+                .background(theme.rowFill(isSelected ? theme.elevated : .clear))
+                .overlay(alignment: .leading) { Rectangle().fill(isSelected ? theme.accent : .clear).frame(width: 3) }
             }
-            .padding(.horizontal, theme.spaceLg).padding(.vertical, 9)
-            .background(isSelected ? theme.elevated : .clear)
-            .overlay(alignment: .leading) { Rectangle().fill(isSelected ? theme.accent : .clear).frame(width: 3) }
         }
         .buttonStyle(.wholeArea)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -175,7 +177,7 @@ struct AuditTimelineScreen: View {
     private func detail(_ record: OperationRecord) -> some View {
         SurfacePanel {
             VStack(alignment: .leading, spacing: theme.spaceMd) {
-                Text(record.plainTitle).font(theme.displayFont(16, weight: .bold)).foregroundStyle(theme.textPrimary)
+                Text(record.plainTitle).heading(16).foregroundStyle(theme.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(record.sentence).font(theme.bodyFont(13)).foregroundStyle(theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)

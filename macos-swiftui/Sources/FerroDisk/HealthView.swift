@@ -34,7 +34,7 @@ struct HealthMatrixScreen: View {
             HStack(spacing: theme.spaceSm) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(model.isCheckingHealth || model.healthTiles.isEmpty ? "Checking this Mac…" : HealthSummary(model.healthTiles).sentence)
-                        .font(theme.displayFont(16, weight: .bold)).foregroundStyle(theme.textPrimary)
+                        .heading(16).foregroundStyle(theme.textPrimary)
                     Text("FerroDisk asks macOS. Checking changes nothing.").font(theme.bodyFont(12.5)).foregroundStyle(theme.textSecondary)
                 }
                 Spacer(minLength: theme.spaceMd)
@@ -73,7 +73,7 @@ private struct HealthCard: View {
                             .font(theme.bodyFont(12, weight: .medium)).foregroundStyle(theme.warning)
                     }
                 }
-                Text(tile.value).font(theme.displayFont(20, weight: .bold)).foregroundStyle(theme.textPrimary)
+                Text(tile.value).heading(20).foregroundStyle(theme.textPrimary)
                 Text(tile.detail).font(theme.bodyFont(12.5)).foregroundStyle(theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)

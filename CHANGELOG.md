@@ -5,6 +5,8 @@ All notable changes to FerroDisk are documented in this file.
 ## [Unreleased]
 
 ### Added
+- FerroDisk follows the optional style file of an installed theme: menus and sheets, shadows, corners, borders, hovered, pressed and selected items, links, text, headings, icons, motion and chart colors. A change to the file shows at once. Without a style file, FerroDisk keeps its look.
+- **Settings > Appearance** says why a style file is not used. The theme itself keeps working.
 - The develop build of this product can start with a copy of your data.
 - Recipes for known space users, playbooks on trial and investigations of large unknown folders.
 - Previews with their own name, icon, data, settings and background services. They run beside the normal app.
@@ -14,6 +16,8 @@ All notable changes to FerroDisk are documented in this file.
 - **Sentinel > Jobs** shows what each job watches, what it may do to your files, and what must be true first.
 
 ### Changed
+- FerroDisk uses Ferro UI 0.10.0.
+- The AI prompt when you edit a job has a gray outline, like the other prompt and search boxes.
 - **System > Apps** is a list that shows when you last used each app. The headline says how many apps you have and how much they take.
 - **Duplicates**, **Disk Sunburst**, the AI panel and **Settings** use plain words. The path in Disk Sunburst starts at your home folder and always shows the current folder.
 - The Sentinel screen says in plain words what each mode does to your files. **Try without changes** replaces **Simulate** and is now in **Jobs**.

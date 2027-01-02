@@ -5,9 +5,32 @@ import SwiftUI
 /// reacts where something is drawn, so clicks between letters are lost.
 struct WholeAreaButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .contentShape(Rectangle())
-            .opacity(configuration.isPressed ? 0.7 : 1)
+        WholeAreaLabel(isPressed: configuration.isPressed, label: configuration.label)
+    }
+}
+
+private struct WholeAreaLabel<Label: View>: View {
+    @Environment(\.uiTheme) private var theme
+    @Environment(\.controlPress) private var press
+    let isPressed: Bool
+    let label: Label
+
+    var body: some View {
+        Group {
+            if theme.pressScale < 1 {
+                surface
+                    .scaleEffect(isPressed ? theme.pressScale : 1)
+                    .animation(theme.fastAnimation, value: isPressed)
+            } else {
+                // No scale effect at all: even a factor of 1 moves some icons by half a point.
+                surface.opacity(isPressed ? 0.7 : 1)
+            }
+        }
+        .onChange(of: isPressed) { _, pressed in press?.wrappedValue = pressed }
+    }
+
+    private var surface: some View {
+        label.environment(\.isControlPressed, isPressed).contentShape(Rectangle())
     }
 }
 

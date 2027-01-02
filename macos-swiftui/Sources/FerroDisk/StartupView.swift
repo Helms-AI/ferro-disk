@@ -78,7 +78,7 @@ struct StartupScreen: View {
                     list(groups, current: current).frame(maxWidth: .infinity, maxHeight: .infinity)
                     if let current {
                         StartupDetail(item: current, stateIsKnown: model.startupStateIsKnown) { model.revealStartupItem(current) }
-                            .frame(width: 380).frame(maxHeight: .infinity)
+                            .frame(width: theme.sidePanelWidth(380)).frame(maxHeight: .infinity)
                     }
                 }
             }
@@ -89,17 +89,17 @@ struct StartupScreen: View {
     private var header: some View {
         HStack(spacing: theme.spaceMd) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("What starts by itself").font(theme.displayFont(16, weight: .bold)).foregroundStyle(theme.textPrimary)
+                Text("What starts by itself").heading(16).foregroundStyle(theme.textPrimary)
                 Text("Programs that macOS starts in the background. Apps that open at login are in Login Items.")
                     .font(theme.bodyFont(12.5)).foregroundStyle(theme.textSecondary)
             }
             Spacer(minLength: theme.spaceMd)
             HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").font(theme.bodyFont(11)).foregroundStyle(theme.textSecondary).allowsHitTesting(false)
+                Image(systemName: "magnifyingglass").font(theme.iconFont(inline: 11)).foregroundStyle(theme.textSecondary).allowsHitTesting(false)
                 TextField("Search…", text: $search).textFieldStyle(.plain).font(theme.bodyFont(12.5)).foregroundStyle(theme.textPrimary)
                     .accessibilityLabel("Search startup items")
             }
-            .padding(.horizontal, 10).padding(.vertical, 6).frame(width: 190).clickToType().inputChrome()
+            .padding(.horizontal, 10).padding(.vertical, 6).frame(width: 190).clickToType().inputChrome(.search)
             SecondaryActionButton(title: model.isScanningStartup ? "Checking…" : "Check again", icon: "arrow.clockwise", disabled: model.isScanningStartup) {
                 model.scanStartup()
             }
@@ -117,7 +117,9 @@ struct StartupScreen: View {
                             .padding(.horizontal, theme.spaceLg).padding(.top, theme.spaceMd).padding(.bottom, 6)
                             .accessibilityAddTraits(.isHeader)
                         ForEach(group.items) { item in
-                            StartupRow(item: item, isSelected: item.id == current?.id) { selected = item.id }
+                            StateTheme(isSelected: item.id == current?.id) { _ in
+                                StartupRow(item: item, isSelected: item.id == current?.id) { selected = item.id }
+                            }
                         }
                     }
                 }
@@ -145,7 +147,7 @@ private struct StartupRow: View {
                 Text(item.moment.label).font(theme.bodyFont(12)).foregroundStyle(theme.textSecondary).fixedSize()
             }
             .padding(.horizontal, theme.spaceLg).padding(.vertical, 9)
-            .background(isSelected ? theme.elevated : .clear)
+            .background(theme.rowFill(isSelected ? theme.elevated : .clear))
             .overlay(alignment: .leading) { Rectangle().fill(isSelected ? theme.accent : .clear).frame(width: 3) }
         }
         .buttonStyle(.wholeArea)
@@ -165,7 +167,7 @@ private struct StartupDetail: View {
             VStack(alignment: .leading, spacing: theme.spaceMd) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: theme.spaceLg) {
-                        Text(item.title).font(theme.displayFont(17, weight: .bold)).foregroundStyle(theme.textPrimary)
+                        Text(item.title).heading(17).foregroundStyle(theme.textPrimary)
                         if item.programIsGone {
                             section("Left behind", "Its program isn’t on this Mac any more, so it can’t start. This often happens after an app is removed. You can move its file to the Trash in Finder.")
                         }

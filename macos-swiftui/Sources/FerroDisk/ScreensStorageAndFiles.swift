@@ -25,10 +25,10 @@ struct FerroBundledAssetIcon: View {
                     .fill(theme.elevated)
                     .overlay(
                         RoundedRectangle(cornerRadius: theme.radius(upTo: max(4, size * 0.22)), style: .continuous)
-                            .strokeBorder(theme.panelBorder, lineWidth: 1)
+                            .strokeBorder(theme.panelBorder, lineWidth: theme.hairline)
                     )
                 Image(systemName: fallbackSymbol)
-                    .font(.system(size: size * 0.48, weight: .semibold))
+                    .font(theme.iconFont(size * 0.48, weight: .semibold))
                     .foregroundStyle(theme.accent)
             }
             .frame(width: size, height: size)
@@ -177,7 +177,7 @@ struct AiCommandStudioScreen: View {
                     )
                     Circle().fill(sessionDotColor).frame(width: 7, height: 7)
                     Text(activeProviderLabel)
-                        .font(theme.displayFont(13, weight: .bold))
+                        .heading(13)
                         .foregroundStyle(theme.textPrimary)
                         .lineLimit(1)
                     Text(model.aiTransportLabel)
@@ -185,8 +185,8 @@ struct AiCommandStudioScreen: View {
                         .foregroundStyle(theme.textSecondary)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
-                        .background(RoundedRectangle(cornerRadius: theme.badgeRadius).fill(theme.elevated))
-                        .overlay(RoundedRectangle(cornerRadius: theme.badgeRadius).strokeBorder(theme.panelBorder, lineWidth: 1))
+                        .background(ThemeCorners(theme.badgeRadius).fill(theme.elevated))
+                        .overlay(ThemeCorners(theme.badgeRadius).strokeBorder(theme.panelBorder, lineWidth: theme.hairline))
                     Text(model.aiSessionState)
                         .font(theme.monoFont(11))
                         .foregroundStyle(theme.textMuted)
@@ -212,8 +212,8 @@ struct AiCommandStudioScreen: View {
                 }
                 .padding(.horizontal, theme.spaceMd)
                 .padding(.vertical, theme.spaceSm)
-                .background(RoundedRectangle(cornerRadius: theme.radiusMd).fill(theme.surface))
-                .overlay(RoundedRectangle(cornerRadius: theme.radiusMd).strokeBorder(theme.panelBorder, lineWidth: theme.isHighContrast ? 1.5 : 1))
+                .background(ThemeCorners(theme.radiusMd).fill(theme.surface))
+                .overlay(ThemeCorners(theme.radiusMd).strokeBorder(theme.panelBorder, lineWidth: theme.borderWidth))
 
                 // Live Execution Plan strip (shown when agent emits a plan)
                 if !model.aiPlanEntries.isEmpty {
@@ -225,7 +225,7 @@ struct AiCommandStudioScreen: View {
                             ForEach(model.aiPlanEntries) { entry in
                                 HStack(spacing: theme.spaceSm) {
                                     Image(systemName: planIcon(for: entry.status))
-                                        .font(.system(size: 11))
+                                        .font(theme.iconFont(11))
                                         .foregroundStyle(planColor(for: entry.status))
                                     Text(entry.content)
                                         .font(theme.bodyFont(12))
@@ -284,7 +284,7 @@ struct AiCommandStudioScreen: View {
                     quickChip("Audit worktrees & builds")
                     Spacer(minLength: 0)
                 }
-                .opacity(model.isAiThinking ? 0.45 : 1.0)
+                .opacity(model.isAiThinking ? theme.disabledOpacity(0.45) : 1.0)
                 .allowsHitTesting(!model.isAiThinking)
 
                 // Composer
@@ -315,7 +315,7 @@ struct AiCommandStudioScreen: View {
 
                             HStack(spacing: 6) {
                                 Image(systemName: model.aiMutationsOn ? "exclamationmark.shield" : "lock.fill")
-                                    .font(.system(size: 11))
+                                    .font(theme.iconFont(11))
                                     .foregroundStyle(model.aiMutationsOn ? theme.warning : theme.success)
                                 ThemedSegmentedControl(
                                     selection: model.aiMutationsOn,
@@ -382,7 +382,7 @@ struct AiCommandStudioScreen: View {
                             } label: {
                                 Text(model.isScanningDevFootprints ? "Scanning…" : "Rescan")
                                     .font(theme.monoFont(10.5, weight: .medium))
-                                    .foregroundStyle(model.isScanningDevFootprints ? theme.textMuted : theme.accentText)
+                                    .foregroundStyle(model.isScanningDevFootprints ? theme.textMuted : theme.link)
                             }
                             .buttonStyle(.wholeArea)
                             .allowsHitTesting(!model.isScanningDevFootprints)
@@ -487,7 +487,7 @@ struct AiCommandStudioScreen: View {
                                 } label: {
                                     Text(model.isSyncingMcpHarnesses ? "Syncing…" : "Sync")
                                         .font(theme.monoFont(10.5, weight: .medium))
-                                        .foregroundStyle(model.isSyncingMcpHarnesses ? theme.textMuted : theme.accentText)
+                                        .foregroundStyle(model.isSyncingMcpHarnesses ? theme.textMuted : theme.link)
                                 }
                                 .buttonStyle(.wholeArea)
                                 .allowsHitTesting(!model.isSyncingMcpHarnesses)
@@ -529,16 +529,16 @@ struct AiCommandStudioScreen: View {
                     .foregroundStyle(theme.textPrimary)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
-                    .background(RoundedRectangle(cornerRadius: theme.radiusMd).fill(theme.elevated))
-                    .overlay(RoundedRectangle(cornerRadius: theme.radiusMd).strokeBorder(theme.panelBorder, lineWidth: theme.isHighContrast ? 1.5 : 1))
+                    .background(ThemeCorners(theme.radiusMd).fill(theme.elevated))
+                    .overlay(ThemeCorners(theme.radiusMd).strokeBorder(theme.panelBorder, lineWidth: theme.borderWidth))
             }
         } else {
             SurfacePanel(padding: 14) {
                 VStack(alignment: .leading, spacing: 9) {
                     HStack(spacing: 6) {
-                        Image(systemName: "diamond.fill").font(.system(size: 10)).foregroundStyle(theme.accent)
+                        Image(systemName: "diamond.fill").font(theme.iconFont(10)).foregroundStyle(theme.accent)
                         Text(msg.providerLabel)
-                            .font(theme.displayFont(13, weight: .bold))
+                            .heading(13)
                             .foregroundStyle(theme.textPrimary)
                         if msg.isStreaming {
                             Text("Streaming…")
@@ -561,7 +561,7 @@ struct AiCommandStudioScreen: View {
                             } label: {
                                 HStack(spacing: 6) {
                                     Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                                        .font(.system(size: 10, weight: .semibold))
+                                        .font(theme.iconFont(10, weight: .semibold))
                                         .foregroundStyle(theme.reason)
                                     Text("Reasoning")
                                         .font(theme.monoFont(11, weight: .medium))
@@ -576,7 +576,7 @@ struct AiCommandStudioScreen: View {
                                     .foregroundStyle(theme.textSecondary)
                                     .padding(theme.spaceSm)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.reasonSoft))
+                                    .background(ThemeCorners(theme.radiusSm).fill(theme.reasonSoft))
                             }
                         }
                     }
@@ -587,7 +587,7 @@ struct AiCommandStudioScreen: View {
                             ForEach(msg.toolCalls) { call in
                                 HStack(spacing: theme.spaceSm) {
                                     Image(systemName: call.kind.symbolName)
-                                        .font(.system(size: 11))
+                                        .font(theme.iconFont(11))
                                         .foregroundStyle(theme.textSecondary)
                                         .frame(width: 14)
                                     Text(call.name)
@@ -605,7 +605,7 @@ struct AiCommandStudioScreen: View {
                                 }
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 5)
-                                .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.elevated))
+                                .background(ThemeCorners(theme.radiusSm).fill(theme.elevated))
                             }
                         }
                     }
@@ -613,7 +613,7 @@ struct AiCommandStudioScreen: View {
                     if !msg.text.isEmpty {
                         Text(msg.text)
                             .font(theme.bodyFont(13))
-                            .lineSpacing(3)
+                            .lineSpacing(theme.lineSpacing(3))
                             .foregroundStyle(theme.textSecondary)
                             .textSelection(.enabled)
                     } else if msg.isStreaming {
@@ -647,10 +647,10 @@ struct AiCommandStudioScreen: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: theme.spaceSm) {
                     Image(systemName: "hand.raised.fill")
-                        .font(.system(size: 12))
+                        .font(theme.iconFont(12))
                         .foregroundStyle(theme.warning)
                     Text("Approval Required")
-                        .font(theme.displayFont(12.5, weight: .bold))
+                        .heading(12.5)
                         .foregroundStyle(theme.textPrimary)
                     Spacer()
                     Text(req.toolKind.rawValue.capitalized)
@@ -687,7 +687,7 @@ struct AiCommandStudioScreen: View {
         VStack(alignment: .leading, spacing: theme.spaceSm) {
             HStack(spacing: theme.spaceSm) {
                 Image(systemName: "sparkles")
-                    .font(.system(size: 11))
+                    .font(theme.iconFont(11))
                     .foregroundStyle(theme.accent)
                 Text(prop.title)
                     .font(theme.bodyFont(12.5, weight: .semibold))
@@ -746,8 +746,8 @@ struct AiCommandStudioScreen: View {
             }
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.elevated))
-        .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: theme.isHighContrast ? 1.5 : 1))
+        .background(ThemeCorners(theme.radiusSm).fill(theme.elevated))
+        .overlay(ThemeCorners(theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: theme.borderWidth))
     }
 
     private func planIcon(for status: AcpPlanEntryStatus) -> String {
@@ -795,8 +795,8 @@ struct AiCommandStudioScreen: View {
                 .foregroundStyle(theme.isHighContrast ? theme.textPrimary : theme.textSecondary)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: theme.buttonRadius).fill(theme.surface))
-                .overlay(RoundedRectangle(cornerRadius: theme.buttonRadius).strokeBorder(theme.panelBorder, lineWidth: theme.isHighContrast ? 1.5 : 1))
+                .background(ThemeCorners(theme.buttonRadius).fill(theme.surface))
+                .overlay(ThemeCorners(theme.buttonRadius).strokeBorder(theme.panelBorder, lineWidth: theme.borderWidth))
         }
         .buttonStyle(.wholeArea)
     }
@@ -831,10 +831,10 @@ private struct AiStreamingMessageCard: View {
                 VStack(alignment: .leading, spacing: 9) {
                     HStack(spacing: 6) {
                         Image(systemName: "diamond.fill")
-                            .font(.system(size: 10))
+                            .font(theme.iconFont(10))
                             .foregroundStyle(theme.accent)
                         Text(draft.providerLabel)
-                            .font(theme.displayFont(13, weight: .bold))
+                            .heading(13)
                             .foregroundStyle(theme.textPrimary)
                         Text(draft.phaseLabel)
                             .font(theme.monoFont(10.5))
@@ -851,7 +851,7 @@ private struct AiStreamingMessageCard: View {
                             } label: {
                                 HStack(spacing: 6) {
                                     Image(systemName: expandThinking ? "chevron.down" : "chevron.right")
-                                        .font(.system(size: 10, weight: .semibold))
+                                        .font(theme.iconFont(10, weight: .semibold))
                                         .foregroundStyle(theme.reason)
                                     Text("Reasoning")
                                         .font(theme.monoFont(11, weight: .medium))
@@ -863,11 +863,11 @@ private struct AiStreamingMessageCard: View {
                             if expandThinking {
                                 Text(draft.thinkingText)
                                     .font(theme.monoFont(11))
-                                    .lineSpacing(2)
+                                    .lineSpacing(theme.lineSpacing(2))
                                     .foregroundStyle(theme.textSecondary)
                                     .padding(theme.spaceSm)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.reasonSoft))
+                                    .background(ThemeCorners(theme.radiusSm).fill(theme.reasonSoft))
                             } else {
                                 Text(latestThinkingSnippet(draft.thinkingText))
                                     .font(theme.monoFont(11))
@@ -885,7 +885,7 @@ private struct AiStreamingMessageCard: View {
                             ForEach(draft.toolCalls) { call in
                                 HStack(spacing: theme.spaceSm) {
                                     Image(systemName: call.kind.symbolName)
-                                        .font(.system(size: 11))
+                                        .font(theme.iconFont(11))
                                         .foregroundStyle(theme.textSecondary)
                                         .frame(width: 14)
                                     Text(call.name)
@@ -903,7 +903,7 @@ private struct AiStreamingMessageCard: View {
                                 }
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 5)
-                                .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.elevated))
+                                .background(ThemeCorners(theme.radiusSm).fill(theme.elevated))
                             }
                         }
                         .transaction { $0.animation = nil }
@@ -917,7 +917,7 @@ private struct AiStreamingMessageCard: View {
                         } else {
                             Text(draft.visibleText + " ▍")
                                 .font(theme.bodyFont(13))
-                                .lineSpacing(3)
+                                .lineSpacing(theme.lineSpacing(3))
                                 .foregroundStyle(theme.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .textSelection(.enabled)
@@ -1080,7 +1080,7 @@ struct StorageForgeScreen: View {
             }
 
             HStack(spacing: theme.spaceSm) {
-                Image(systemName: "shield.checkered").font(.system(size: 12)).foregroundStyle(theme.success)
+                Image(systemName: "shield.checkered").font(theme.iconFont(12)).foregroundStyle(theme.success)
                 Text("Everything goes to the Trash, and the space is free once you empty it. System files are never touched.")
                     .font(theme.bodyFont(11.5)).foregroundStyle(theme.textMuted)
                 Spacer()
@@ -1090,8 +1090,8 @@ struct StorageForgeScreen: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, theme.spaceSm)
-            .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.surface))
-            .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.borderSubtle, lineWidth: 1))
+            .background(ThemeCorners(theme.radiusSm).fill(theme.surface))
+            .overlay(ThemeCorners(theme.radiusSm).strokeBorder(theme.borderSubtle, lineWidth: theme.hairline))
         }
         .padding(18)
         .confirmationDialog(
@@ -1146,13 +1146,13 @@ private struct ExpandableStrataCard: View {
                     Button(action: onToggleExpand) {
                         HStack(spacing: theme.spaceMd) {
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(theme.iconFont(10, weight: .semibold))
                                 .foregroundStyle(targets.isEmpty ? Color.clear : theme.textMuted)
                                 .rotationEffect(.degrees(isExpanded ? 90 : 0))
                                 .frame(width: 12)
 
                             Image(systemName: item.icon)
-                                .font(.system(size: 18, weight: .medium))
+                                .font(theme.iconFont(18, weight: .medium))
                                 .foregroundStyle(isOn ? theme.textPrimary : theme.textMuted)
                                 .frame(width: 26)
 
@@ -1160,7 +1160,7 @@ private struct ExpandableStrataCard: View {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(item.title)
-                                            .font(theme.displayFont(14.5, weight: .bold))
+                                            .heading(14.5)
                                             .foregroundStyle(theme.textPrimary)
                                         Text(
                                             targets.isEmpty
@@ -1210,63 +1210,65 @@ private struct ExpandableStrataCard: View {
                             } ?? compactDisplayPath(target.path)
 
                             Button { onToggleTarget(target.id) } label: {
-                                HStack(spacing: 10) {
-                                    Image(systemName: target.enabled ? "checkmark.square.fill" : "square")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(active ? theme.accent : theme.textMuted)
-                                        .frame(width: 16)
+                                StateTheme { theme in
+                                    HStack(spacing: 10) {
+                                        Image(systemName: target.enabled ? "checkmark.square.fill" : "square")
+                                            .font(theme.iconFont(13))
+                                            .foregroundStyle(active ? theme.accent : theme.textMuted)
+                                            .frame(width: 16)
 
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack(spacing: 6) {
-                                            Text(target.label)
-                                                .font(theme.bodyFont(12, weight: .medium))
-                                                .foregroundStyle(active ? theme.textPrimary : theme.textSecondary)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            HStack(spacing: 6) {
+                                                Text(target.label)
+                                                    .font(theme.bodyFont(12, weight: .medium))
+                                                    .foregroundStyle(active ? theme.textPrimary : theme.textSecondary)
+                                                    .lineLimit(1)
+                                                if let risk = target.riskLabel, !risk.isEmpty {
+                                                    let tone = riskTone(for: risk)
+                                                    Text(risk)
+                                                        .font(theme.monoFont(9.5, weight: .medium))
+                                                        .foregroundStyle(theme.textPrimary)
+                                                        .padding(.horizontal, 5)
+                                                        .padding(.vertical, 1)
+                                                        .background(
+                                                            ThemeCorners(theme.badgeRadius)
+                                                                .fill(theme.soft(tone))
+                                                        )
+                                                        .overlay(
+                                                            ThemeCorners(theme.badgeRadius)
+                                                                .strokeBorder(theme.tint(tone).opacity(theme.isHighContrast ? 1 : 0.35), lineWidth: theme.hairline)
+                                                        )
+                                                        .fixedSize(horizontal: true, vertical: true)
+                                                }
+                                            }
+                                            Text("\(compactDisplayPath(target.path)) · \(countedFiles(target.fileCount))")
+                                                .font(theme.monoFont(10.5))
+                                                .foregroundStyle(theme.textMuted)
                                                 .lineLimit(1)
-                                            if let risk = target.riskLabel, !risk.isEmpty {
-                                                let tone = riskTone(for: risk)
-                                                Text(risk)
-                                                    .font(theme.monoFont(9.5, weight: .medium))
-                                                    .foregroundStyle(theme.textPrimary)
-                                                    .padding(.horizontal, 5)
-                                                    .padding(.vertical, 1)
-                                                    .background(
-                                                        RoundedRectangle(cornerRadius: theme.badgeRadius, style: .continuous)
-                                                            .fill(theme.soft(tone))
-                                                    )
-                                                    .overlay(
-                                                        RoundedRectangle(cornerRadius: theme.badgeRadius, style: .continuous)
-                                                            .strokeBorder(theme.tint(tone).opacity(theme.isHighContrast ? 1 : 0.35), lineWidth: 1)
-                                                    )
-                                                    .fixedSize(horizontal: true, vertical: true)
+                                                .truncationMode(.middle)
+                                            if target.riskLabel == CleanupRuleRisk.caution.displayLabel, let why = target.ruleDescription, !why.isEmpty {
+                                                Text(why).font(theme.bodyFont(11.5)).foregroundStyle(theme.textSecondary)
                                             }
                                         }
-                                        Text("\(compactDisplayPath(target.path)) · \(countedFiles(target.fileCount))")
-                                            .font(theme.monoFont(10.5))
-                                            .foregroundStyle(theme.textMuted)
-                                            .lineLimit(1)
-                                            .truncationMode(.middle)
-                                        if target.riskLabel == CleanupRuleRisk.caution.displayLabel, let why = target.ruleDescription, !why.isEmpty {
-                                            Text(why).font(theme.bodyFont(11.5)).foregroundStyle(theme.textSecondary)
-                                        }
+
+                                        Spacer(minLength: 8)
+
+                                        Text(formatBytes(target.bytes))
+                                            .font(theme.monoFont(11.5, weight: .medium))
+                                            .foregroundStyle(active ? theme.textPrimary : theme.textMuted)
                                     }
-
-                                    Spacer(minLength: 8)
-
-                                    Text(formatBytes(target.bytes))
-                                        .font(theme.monoFont(11.5, weight: .medium))
-                                        .foregroundStyle(active ? theme.textPrimary : theme.textMuted)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        ThemeCorners(theme.radiusSm)
+                                            .fill(theme.rowFill(theme.isDark ? theme.canvas.opacity(0.65) : theme.elevated.opacity(0.75)))
+                                    )
+                                    .overlay(
+                                        ThemeCorners(theme.radiusSm)
+                                            .strokeBorder(active ? theme.controlBorder : theme.panelBorder, lineWidth: theme.borderWidth)
+                                    )
+                                    .opacity(isOn ? 1.0 : theme.disabledOpacity(0.55))
                                 }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(
-                                    RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
-                                        .fill(theme.isDark ? theme.canvas.opacity(0.65) : theme.elevated.opacity(0.75))
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
-                                        .strokeBorder(active ? theme.controlBorder : theme.panelBorder, lineWidth: theme.isHighContrast ? 1.5 : 1)
-                                )
-                                .opacity(isOn ? 1.0 : 0.55)
                             }
                             .buttonStyle(.wholeArea)
                             .help(tooltipText)
@@ -1356,7 +1358,7 @@ struct FileRadarScreen: View {
                             Text(model.largeFiles.isEmpty && !model.largeFilesAreCurrent ? "Large files" : LargeFilesHeadline.text(
                                 listed: model.largeFiles.count, matching: Int(model.largeScanProgress.matchingCount),
                                 size: model.formatBytes(model.largeScanProgress.matchingBytes), minimumMB: model.largeFileMinMB))
-                                .font(theme.displayFont(15, weight: .bold)).foregroundStyle(theme.textPrimary)
+                                .heading(15).foregroundStyle(theme.textPrimary)
                             Text(scanState).font(theme.bodyFont(12.5)).foregroundStyle(theme.textSecondary).truncationMode(.middle)
                         }
                         .lineLimit(1)
@@ -1405,7 +1407,7 @@ struct FileRadarScreen: View {
                     HStack(spacing: 10) {
                         HStack(spacing: 6) {
                             Image(systemName: "magnifyingglass")
-                                .font(.system(size: 11))
+                                .font(theme.iconFont(11))
                                 .foregroundStyle(theme.textMuted)
                                 .allowsHitTesting(false)
                             TextField("Search large files…", text: $searchQuery)
@@ -1416,7 +1418,7 @@ struct FileRadarScreen: View {
                             if !searchQuery.isEmpty {
                                 Button { searchQuery = "" } label: {
                                     Image(systemName: "xmark.circle.fill")
-                                        .font(.system(size: 11))
+                                        .font(theme.iconFont(11))
                                         .foregroundStyle(theme.textMuted)
                                         .frame(width: 18, height: 18)
                                 }
@@ -1426,7 +1428,7 @@ struct FileRadarScreen: View {
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5)
                         .clickToType()
-                        .inputChrome(fill: theme.isDark ? theme.canvas : theme.elevated.opacity(0.65), border: theme.panelBorder)
+                        .inputChrome(.search, fill: theme.isDark ? theme.canvas : theme.elevated.opacity(0.65), border: theme.panelBorder)
                         .frame(width: 210)
 
                         ThemedSegmentedControl(
@@ -1484,55 +1486,57 @@ struct FileRadarScreen: View {
                                     ForEach(files) { item in
                                         let active = item.id == selectedFile?.id
                                         Button { selectedId = item.id } label: {
-                                            VStack(spacing: 0) {
-                                                HStack(spacing: 10) {
-                                                    FileIcon(path: item.path, size: 24)
-                                                        .frame(width: 22, height: 22)
-                                                    VStack(alignment: .leading, spacing: 2) {
-                                                        Text(item.name)
-                                                            .font(theme.bodyFont(13, weight: .semibold))
+                                            StateTheme(isSelected: active) { theme in
+                                                VStack(spacing: 0) {
+                                                    HStack(spacing: 10) {
+                                                        FileIcon(path: item.path, size: 24)
+                                                            .frame(width: 22, height: 22)
+                                                        VStack(alignment: .leading, spacing: 2) {
+                                                            Text(item.name)
+                                                                .font(theme.bodyFont(13, weight: .semibold))
+                                                                .foregroundStyle(theme.textPrimary)
+                                                                .lineLimit(1)
+                                                                .truncationMode(.middle)
+                                                            Text(compactDisplayPath(item.path))
+                                                                .font(theme.monoFont(11))
+                                                                .foregroundStyle(theme.textMuted)
+                                                                .lineLimit(1)
+                                                                .truncationMode(.middle)
+                                                        }
+                                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                                        Text(model.formatBytes(item.bytes))
+                                                            .font(theme.monoFont(12.5, weight: .medium))
                                                             .foregroundStyle(theme.textPrimary)
                                                             .lineLimit(1)
-                                                            .truncationMode(.middle)
-                                                        Text(compactDisplayPath(item.path))
-                                                            .font(theme.monoFont(11))
-                                                            .foregroundStyle(theme.textMuted)
-                                                            .lineLimit(1)
-                                                            .truncationMode(.middle)
+                                                            .fixedSize(horizontal: true, vertical: false)
                                                     }
-                                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                                    Text(model.formatBytes(item.bytes))
-                                                        .font(theme.monoFont(12.5, weight: .medium))
-                                                        .foregroundStyle(theme.textPrimary)
-                                                        .lineLimit(1)
-                                                        .fixedSize(horizontal: true, vertical: false)
-                                                }
-                                                .padding(.horizontal, 12)
-                                                .padding(.top, 9)
-                                                .padding(.bottom, 7)
+                                                    .padding(.horizontal, 12)
+                                                    .padding(.top, 9)
+                                                    .padding(.bottom, 7)
 
-                                                // Crisp 2 pt proportional heat rail (pure vector Shape, zero Canvas/Metal pool)
-                                                ZStack(alignment: .leading) {
-                                                    Rectangle()
-                                                        .fill(theme.meterTrack.opacity(0.75))
-                                                    ProportionalBarShape(
-                                                        fraction: max(0.03, Double(item.bytes) / Double(peakBytes)),
-                                                        minWidth: 6,
-                                                        cornerRadius: 0
-                                                    )
-                                                    .fill(active ? theme.accent : theme.borderStrong)
+                                                    // Crisp 2 pt proportional heat rail (pure vector Shape, zero Canvas/Metal pool)
+                                                    ZStack(alignment: .leading) {
+                                                        Rectangle()
+                                                            .fill(theme.meterTrack.opacity(0.75))
+                                                        ProportionalBarShape(
+                                                            fraction: max(0.03, Double(item.bytes) / Double(peakBytes)),
+                                                            minWidth: 6,
+                                                            cornerRadius: 0
+                                                        )
+                                                        .fill(active ? theme.accent : theme.borderStrong)
+                                                    }
+                                                    .frame(height: 2)
                                                 }
-                                                .frame(height: 2)
+                                                .background(
+                                                    ThemeCorners(theme.radiusSm)
+                                                        .fill(theme.rowFill(active ? theme.accent.opacity(theme.isDark ? 0.14 : 0.08) : (theme.isDark ? theme.canvas.opacity(0.6) : theme.surface)))
+                                                )
+                                                .clipShape(ThemeCorners(theme.radiusSm))
+                                                .overlay(
+                                                    ThemeCorners(theme.radiusSm)
+                                                        .strokeBorder(active ? theme.accent : theme.panelBorder, lineWidth: active ? theme.stateBorder(theme.isHighContrast ? 1.5 : 1.2) : theme.hairline)
+                                                )
                                             }
-                                            .background(
-                                                RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
-                                                    .fill(active ? theme.accent.opacity(theme.isDark ? 0.14 : 0.08) : (theme.isDark ? theme.canvas.opacity(0.6) : theme.surface))
-                                            )
-                                            .clipShape(RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous))
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
-                                                    .strokeBorder(active ? theme.accent : theme.panelBorder, lineWidth: active ? (theme.isHighContrast ? 1.5 : 1.2) : 1)
-                                            )
                                         }
                                         .buttonStyle(.wholeArea)
                                         .id(item.id)
@@ -1558,7 +1562,7 @@ struct FileRadarScreen: View {
                                     .frame(width: 72, height: 72)
                                 Spacer()
                             }
-                            Text(cur.name).font(theme.displayFont(16, weight: .bold)).foregroundStyle(theme.textPrimary).lineLimit(2)
+                            Text(cur.name).heading(16).foregroundStyle(theme.textPrimary).lineLimit(2)
                             VStack(spacing: theme.spaceSm) {
                                 metaLine("Size", model.formatBytes(cur.bytes))
                                 metaLine("Kind", cur.kind)
@@ -1567,7 +1571,7 @@ struct FileRadarScreen: View {
                             }
                             if request != nil && checkedRequest == request && removal == nil {
                                 HStack(spacing: 6) {
-                                    Image(systemName: "lock.fill").font(.system(size: 11)).foregroundStyle(theme.warning)
+                                    Image(systemName: "lock.fill").font(theme.iconFont(11)).foregroundStyle(theme.warning)
                                     Text("This file is protected, or it changed since the scan. Scan again.")
                                         .font(theme.bodyFont(11.5))
                                         .foregroundStyle(theme.textMuted)
@@ -1578,7 +1582,7 @@ struct FileRadarScreen: View {
                             Spacer()
                             VStack(spacing: 6) {
                                 Image(systemName: "doc.text.magnifyingglass")
-                                    .font(.system(size: 26))
+                                    .font(theme.iconFont(26))
                                     .foregroundStyle(theme.textMuted)
                                 Text("Select a file to see what it is.")
                                     .font(theme.bodyFont(13))
@@ -1623,7 +1627,7 @@ struct FileRadarScreen: View {
                         }
                     }
                 }
-                .frame(width: 340)
+                .frame(width: theme.sidePanelWidth(340))
             }
         }
         .padding(18)
@@ -1832,33 +1836,35 @@ struct DuplicatesStudioScreen: View {
                                         ForEach(model.duplicateClusters) { c in
                                             let active = c.id == selection?.id
                                             Button { model.selectedDuplicateClusterId = c.id } label: {
-                                                HStack(spacing: 10) {
-                                                    if let samplePath = c.copies.first?.path {
-                                                        FileIcon(path: samplePath, size: 24)
-                                                            .frame(width: 22, height: 22)
+                                                StateTheme(isSelected: active) { theme in
+                                                    HStack(spacing: 10) {
+                                                        if let samplePath = c.copies.first?.path {
+                                                            FileIcon(path: samplePath, size: 24)
+                                                                .frame(width: 22, height: 22)
+                                                        }
+                                                        VStack(alignment: .leading, spacing: 3) {
+                                                            Text(c.name)
+                                                                .font(theme.bodyFont(13, weight: .semibold))
+                                                                .foregroundStyle(theme.textPrimary)
+                                                                .lineLimit(1)
+                                                                .truncationMode(.middle)
+                                                            Text("\(DuplicateWording.copies(c.copyCount)), \(model.formatBytes(c.wastedBytes)) extra")
+                                                                .font(theme.monoFont(11))
+                                                                .foregroundStyle(active ? theme.accentText : theme.textMuted)
+                                                        }
+                                                        Spacer(minLength: 0)
                                                     }
-                                                    VStack(alignment: .leading, spacing: 3) {
-                                                        Text(c.name)
-                                                            .font(theme.bodyFont(13, weight: .semibold))
-                                                            .foregroundStyle(theme.textPrimary)
-                                                            .lineLimit(1)
-                                                            .truncationMode(.middle)
-                                                        Text("\(DuplicateWording.copies(c.copyCount)), \(model.formatBytes(c.wastedBytes)) extra")
-                                                            .font(theme.monoFont(11))
-                                                            .foregroundStyle(active ? theme.accentText : theme.textMuted)
-                                                    }
-                                                    Spacer(minLength: 0)
+                                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                                    .padding(11)
+                                                    .background(ThemeCorners(theme.radiusSm).fill(theme.rowFill(active ? theme.elevated : theme.canvas.opacity(0.6))))
+                                                    .overlay(
+                                                        ThemeCorners(theme.radiusSm)
+                                                            .strokeBorder(
+                                                                active ? theme.accent : theme.panelBorder,
+                                                                lineWidth: active ? theme.stateBorder(theme.isHighContrast ? 2 : 1.3) : theme.borderWidth
+                                                            )
+                                                    )
                                                 }
-                                                .frame(maxWidth: .infinity, alignment: .leading)
-                                                .padding(11)
-                                                .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(active ? theme.elevated : theme.canvas.opacity(0.6)))
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: theme.radiusSm)
-                                                        .strokeBorder(
-                                                            active ? theme.accent : theme.panelBorder,
-                                                            lineWidth: active ? (theme.isHighContrast ? 2 : 1.3) : (theme.isHighContrast ? 1.5 : 1)
-                                                        )
-                                                )
                                             }
                                             .buttonStyle(.wholeArea)
                                             .id(c.id)
@@ -1883,8 +1889,9 @@ struct DuplicatesStudioScreen: View {
                             HStack(spacing: theme.spaceMd) {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(cur.name)
-                                        .font(theme.displayFont(18, weight: .bold))
+                                        .heading(18)
                                         .foregroundStyle(theme.textPrimary)
+                                        .keptInside()
                                         .lineLimit(1)
                                         .truncationMode(.middle)
                                     Text("\(model.formatBytes(cur.eachBytes)) each · \(model.hasCurrentDuplicateResult ? "same content, byte for byte" : "not checked yet")").font(theme.monoFont(11.5)).foregroundStyle(theme.textMuted)
@@ -1901,7 +1908,7 @@ struct DuplicatesStudioScreen: View {
                                         let kept = copy.id == keepId
                                         HStack(spacing: theme.spaceMd) {
                                             Image(systemName: kept ? "lock.shield.fill" : "checkmark.square.fill")
-                                                .font(.system(size: kept ? 14 : 13.5, weight: .medium))
+                                                .font(theme.iconFont(kept ? 14 : 13.5, weight: .medium))
                                                 .foregroundStyle(kept ? theme.success : theme.accent)
                                                 .frame(width: 18)
                                             VStack(alignment: .leading, spacing: 2) {
@@ -1921,17 +1928,17 @@ struct DuplicatesStudioScreen: View {
                                                     .foregroundStyle(theme.textPrimary)
                                                     .padding(.horizontal, 8)
                                                     .padding(.vertical, 3)
-                                                    .background(RoundedRectangle(cornerRadius: theme.badgeRadius).fill(theme.soft(.success)))
+                                                    .background(ThemeCorners(theme.badgeRadius).fill(theme.soft(.success)))
                                                     .overlay(
-                                                        RoundedRectangle(cornerRadius: theme.badgeRadius)
-                                                            .strokeBorder(theme.isHighContrast ? theme.success : Color.clear, lineWidth: 1)
+                                                        ThemeCorners(theme.badgeRadius)
+                                                            .strokeBorder(theme.isHighContrast ? theme.success : Color.clear, lineWidth: theme.hairline)
                                                     )
                                             }
                                             Button {
                                                 quickLookURL = URL(fileURLWithPath: copy.path)
                                             } label: {
                                                 Image(systemName: "eye")
-                                                    .font(.system(size: 12))
+                                                    .font(theme.iconFont(12))
                                                     .foregroundStyle(theme.textSecondary)
                                                     .frame(width: 24, height: 24)
                                                     .contentShape(Rectangle())
@@ -1940,12 +1947,12 @@ struct DuplicatesStudioScreen: View {
                                             .help("Quick Look copy")
                                         }
                                         .padding(theme.spaceMd)
-                                        .background(RoundedRectangle(cornerRadius: theme.radiusMd).fill(kept ? theme.canvas : theme.soft(.accent)))
+                                        .background(ThemeCorners(theme.radiusMd).fill(kept ? theme.canvas : theme.soft(.accent)))
                                         .overlay(
-                                            RoundedRectangle(cornerRadius: theme.radiusMd)
+                                            ThemeCorners(theme.radiusMd)
                                                 .strokeBorder(
                                                     kept ? theme.panelBorder : theme.accent.opacity(theme.isHighContrast ? 0.95 : 0.45),
-                                                    lineWidth: theme.isHighContrast ? 1.5 : 1
+                                                    lineWidth: theme.borderWidth
                                                 )
                                         )
                                     }
@@ -2123,23 +2130,25 @@ private struct SunburstBreadcrumbChip: View {
             guard !isCurrent else { return }
             action()
         } label: {
-            Text(segment.label)
-                .font(theme.monoFont(11.5, weight: isCurrent ? .semibold : .regular))
-                .foregroundStyle(isCurrent ? theme.textPrimary : (isHovered ? theme.textPrimary : theme.textSecondary))
-                .lineLimit(1)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(
-                    RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
-                        .fill(isCurrent ? theme.elevated : (isHovered ? theme.elevated : theme.surface))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
-                        .strokeBorder(
-                            isCurrent ? theme.accent.opacity(theme.isHighContrast ? 1.0 : 0.65) : (isHovered ? theme.controlBorder : theme.panelBorder),
-                            lineWidth: (isCurrent && theme.isHighContrast) ? 1.5 : 1
-                        )
-                )
+            StateTheme(isSelected: isCurrent) { theme in
+                Text(segment.label)
+                    .font(theme.monoFont(11.5, weight: isCurrent ? .semibold : .regular))
+                    .foregroundStyle(isCurrent ? theme.textPrimary : (isHovered ? theme.textPrimary : theme.textSecondary))
+                    .lineLimit(1)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(
+                        ThemeCorners(theme.buttonRadius)
+                            .fill(theme.rowFill(isCurrent || isHovered ? theme.elevated : theme.surface))
+                    )
+                    .overlay(
+                        ThemeCorners(theme.buttonRadius)
+                            .strokeBorder(
+                                isCurrent ? theme.accent.opacity(theme.isHighContrast ? 1.0 : 0.65) : (isHovered ? theme.controlBorder : theme.panelBorder),
+                                lineWidth: isCurrent ? theme.selectedBorder : theme.hairline
+                            )
+                    )
+            }
         }
         .buttonStyle(.wholeArea)
         .onHover { isHovered = $0 }
@@ -2278,7 +2287,7 @@ private struct InteractiveSunburst: View {
                         ForEach(Array(segments.enumerated()), id: \.element.id) { idx, seg in
                             if idx > 0 {
                                 Image(systemName: "chevron.right")
-                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .font(theme.iconFont(8.5, weight: .semibold))
                                     .foregroundStyle(theme.textMuted)
                             }
                             SunburstBreadcrumbChip(
@@ -2439,7 +2448,7 @@ private struct InteractiveSunburst: View {
                                 VStack(spacing: 3) {
                                     if hoveredCenterHub && model.sunburstRoot != "/" {
                                         Image(systemName: "arrow.up.circle")
-                                            .font(.system(size: 16, weight: .semibold))
+                                            .font(theme.iconFont(16, weight: .semibold))
                                             .foregroundStyle(theme.accent)
                                         Text("Parent Folder")
                                             .font(theme.bodyFont(11.5, weight: .semibold))
@@ -2458,7 +2467,8 @@ private struct InteractiveSunburst: View {
                                             .frame(maxWidth: 132)
                                         Text(selectedSliceId == focus.id && focus.isDirectory ? "Click to open · \(pct)%" : "\(pct)% of folder")
                                             .font(theme.monoFont(10))
-                                            .foregroundStyle(selectedSliceId == focus.id && focus.isDirectory ? theme.accentText : theme.textMuted)
+                                            .foregroundStyle(selectedSliceId == focus.id && focus.isDirectory ? theme.link : theme.textMuted)
+                                            .keptInside(width: 164)
                                     } else {
                                         Text(model.formatBytes(chart.totalBytes))
                                             .font(theme.numericFont(20, weight: .bold))
@@ -2480,6 +2490,7 @@ private struct InteractiveSunburst: View {
                                             )
                                                 .font(theme.monoFont(10))
                                                 .foregroundStyle(theme.textMuted)
+                                                .keptInside(width: 164)
                                         }
                                     }
                                 }
@@ -2495,7 +2506,7 @@ private struct InteractiveSunburst: View {
 
                                     HStack(spacing: 6) {
                                         Image(systemName: hovered.isDirectory ? "folder.fill" : "doc.fill")
-                                            .font(.system(size: 10.5))
+                                            .font(theme.iconFont(10.5))
                                             .foregroundStyle(theme.chartSeries(arc.index))
                                         Text(hovered.name)
                                             .font(theme.bodyFont(12, weight: .semibold))
@@ -2514,14 +2525,14 @@ private struct InteractiveSunburst: View {
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 6)
                                     .background(
-                                        RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
+                                        ThemeCorners(theme.radiusSm)
                                             .fill(theme.chartTooltipBg)
                                     )
                                     .overlay(
-                                        RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
-                                            .strokeBorder(theme.chartTooltipBorder, lineWidth: 1)
+                                        ThemeCorners(theme.radiusSm)
+                                            .strokeBorder(theme.chartTooltipBorder, lineWidth: theme.hairline)
                                     )
-                                    .shadow(color: theme.canvas.opacity(0.45), radius: 8, y: 3)
+                                    .themeShadow(.tooltip)
                                     .position(x: clampedX, y: clampedY)
                                     .allowsHitTesting(false)
                                 }
@@ -2542,60 +2553,62 @@ private struct InteractiveSunburst: View {
                                     let isHovered = hoveredSliceId == f.id
                                     let active = isHovered || (hoveredSliceId == nil && isSelected)
                                     let staged = model.stagedSunburstPaths.contains(f.path)
-                                    HStack(spacing: theme.spaceSm) {
-                                        Button {
-                                            selectedSliceId = f.id
-                                            if f.isDirectory {
-                                                selectedSliceId = nil
-                                                hoveredSliceId = nil
-                                                model.analyzeSunburst(at: f.path)
-                                            }
-                                        } label: {
-                                            VStack(alignment: .leading, spacing: 5) {
-                                                HStack {
-                                                    Image(systemName: f.isDirectory ? "folder.fill" : "doc.fill")
-                                                        .foregroundStyle(active ? theme.accent : theme.textSecondary)
-                                                    Text(f.name)
-                                                        .font(theme.bodyFont(13, weight: .semibold))
-                                                        .foregroundStyle(theme.textPrimary)
-                                                        .lineLimit(1)
-                                                    Spacer()
-                                                    Text(model.formatBytes(f.bytes))
-                                                        .font(theme.monoFont(12))
-                                                        .foregroundStyle(theme.textPrimary)
+                                    StateTheme(isSelected: isSelected) { theme in
+                                        HStack(spacing: theme.spaceSm) {
+                                            Button {
+                                                selectedSliceId = f.id
+                                                if f.isDirectory {
+                                                    selectedSliceId = nil
+                                                    hoveredSliceId = nil
+                                                    model.analyzeSunburst(at: f.path)
                                                 }
-                                                GeometryReader { geo in
-                                                    ZStack(alignment: .leading) {
-                                                        theme.meterShape.fill(theme.meterTrack)
-                                                        theme.meterShape
-                                                            .fill(theme.chartSeries(arc.index))
-                                                            .frame(width: max(8, geo.size.width * CGFloat(Double(f.bytes) / Double(max(1, chart.topSlices.first?.bytes ?? 1)))))
+                                            } label: {
+                                                VStack(alignment: .leading, spacing: 5) {
+                                                    HStack {
+                                                        Image(systemName: f.isDirectory ? "folder.fill" : "doc.fill")
+                                                            .foregroundStyle(active ? theme.accent : theme.textSecondary)
+                                                        Text(f.name)
+                                                            .font(theme.bodyFont(13, weight: .semibold))
+                                                            .foregroundStyle(theme.textPrimary)
+                                                            .lineLimit(1)
+                                                        Spacer()
+                                                        Text(model.formatBytes(f.bytes))
+                                                            .font(theme.monoFont(12))
+                                                            .foregroundStyle(theme.textPrimary)
                                                     }
+                                                    GeometryReader { geo in
+                                                        ZStack(alignment: .leading) {
+                                                            theme.meterShape.fill(theme.meterTrack)
+                                                            theme.meterShape
+                                                                .fill(theme.chartSeries(arc.index))
+                                                                .frame(width: max(8, geo.size.width * CGFloat(Double(f.bytes) / Double(max(1, chart.topSlices.first?.bytes ?? 1)))))
+                                                        }
+                                                    }
+                                                    .frame(height: 5)
                                                 }
-                                                .frame(height: 5)
                                             }
-                                        }
-                                        .buttonStyle(.wholeArea)
+                                            .buttonStyle(.wholeArea)
 
-                                        Button {
-                                            Task { await model.toggleSunburstStage(f) }
-                                        } label: {
-                                            Image(systemName: staged ? "checkmark.square.fill" : "square")
-                                                .foregroundStyle(staged ? theme.accent : theme.textMuted)
+                                            Button {
+                                                Task { await model.toggleSunburstStage(f) }
+                                            } label: {
+                                                Image(systemName: staged ? "checkmark.square.fill" : "square")
+                                                    .foregroundStyle(staged ? theme.accent : theme.textMuted)
+                                            }
+                                            .buttonStyle(.wholeArea)
+                                            .disabled(!model.canStageSunburst)
+                                            .accessibilityLabel(staged ? "Unstage \(f.name)" : "Stage \(f.name)")
                                         }
-                                        .buttonStyle(.wholeArea)
-                                        .disabled(!model.canStageSunburst)
-                                        .accessibilityLabel(staged ? "Unstage \(f.name)" : "Stage \(f.name)")
+                                        .padding(9)
+                                        .background(
+                                            ThemeCorners(theme.radiusSm)
+                                                .fill(theme.rowFill(isHovered ? theme.elevated : (isSelected ? theme.elevated.opacity(0.75) : Color.clear)))
+                                        )
+                                        .overlay(
+                                            ThemeCorners(theme.radiusSm)
+                                                .strokeBorder(active ? theme.accent : (isHovered ? theme.borderStrong : Color.clear), lineWidth: theme.stateBorder(1))
+                                        )
                                     }
-                                    .padding(9)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: theme.radiusSm)
-                                            .fill(isHovered ? theme.elevated : (isSelected ? theme.elevated.opacity(0.75) : Color.clear))
-                                    )
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: theme.radiusSm)
-                                            .strokeBorder(active ? theme.accent : (isHovered ? theme.borderStrong : Color.clear), lineWidth: 1)
-                                    )
                                     .onHover { hovering in
                                         if hovering {
                                             hoveredSliceId = f.id

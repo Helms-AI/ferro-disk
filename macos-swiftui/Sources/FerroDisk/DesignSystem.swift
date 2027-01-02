@@ -42,31 +42,31 @@ struct UiThemeStyle: Sendable, Equatable {
     let spaceMd: CGFloat
     let spaceLg: CGFloat
     let spaceXl: CGFloat
-    let canvas: Color
+    private(set) var canvas: Color
     let rail: Color
-    let surface: Color
-    let elevated: Color
-    let borderRow: Color
-    let borderSubtle: Color
-    let borderStrong: Color
-    let textPrimary: Color
-    let textSecondary: Color
-    let textMuted: Color
+    private(set) var surface: Color
+    private(set) var elevated: Color
+    private(set) var borderRow: Color
+    private(set) var borderSubtle: Color
+    private(set) var borderStrong: Color
+    private(set) var textPrimary: Color
+    private(set) var textSecondary: Color
+    private(set) var textMuted: Color
     /// For icons, fills, borders and large numbers. Small words and links use `accentText`.
-    let accent: Color
-    let accentText: Color
-    let accentFg: Color
-    let accentSoft: Color
-    let success: Color
-    let successSoft: Color
-    let warning: Color
-    let warningSoft: Color
-    let danger: Color
-    let dangerSoft: Color
+    private(set) var accent: Color
+    private(set) var accentText: Color
+    private(set) var accentFg: Color
+    private(set) var accentSoft: Color
+    private(set) var success: Color
+    private(set) var successSoft: Color
+    private(set) var warning: Color
+    private(set) var warningSoft: Color
+    private(set) var danger: Color
+    private(set) var dangerSoft: Color
     let reason: Color
     let reasonSoft: Color
     let focusRing: Color
-    let chartColors: [Color]
+    private(set) var chartColors: [Color]
     let chartAxis: Color
     let chartTooltipBg: Color
     let chartTooltipFg: Color
@@ -86,10 +86,24 @@ struct UiThemeStyle: Sendable, Equatable {
     let radiusSm: CGFloat
     let radiusMd: CGFloat
     let radiusLg: CGFloat
+    /// What the theme's style file sets. Empty without one.
+    let chosen: ThemeStyleValues
+    /// Words that people click.
+    private(set) var link: Color
+    /// Behind the content of a window or sheet.
+    private(set) var backdrop: Color
+    /// The color of a hovered, pressed or selected row, when the style file sets one.
+    private(set) var stateFill: Color?
+    private let hoverColors: StateColors?
+    private let pressedColors: StateColors?
+    private let selectedColors: StateColors?
+    private let overlayColors: StateColors?
 
     /// System colors keep the shell usable if the bundled engine cannot initialize.
     init(from snapshot: FerroThemeSnapshot? = nil) {
         let tokens = snapshot?.tokens
+        let chosen = ThemeStyleValues(snapshot?.style)
+        self.chosen = chosen
         id = snapshot?.id ?? "system"
         name = snapshot?.name ?? "System"
         colorScheme = snapshot.map { $0.mode == .light ? .light : .dark }
@@ -133,8 +147,8 @@ struct UiThemeStyle: Sendable, Equatable {
         sansFamily = Self.installedFamily(in: tokens?.fontSans)
         // The same steps as the engine's RadiusScale, so a radius of 0 is square everywhere.
         radiusSm = CGFloat(tokens?.radiusSm ?? 4)
-        radiusMd = radiusSm * 2
-        radiusLg = radiusSm * 3
+        radiusMd = chosen.radiusMd ?? radiusSm * 2
+        radiusLg = chosen.radiusLg ?? radiusSm * 3
         buttonRadius = CGFloat(tokens?.atomButtonRadiusPx ?? 4)
         inputRadius = CGFloat(tokens?.atomInputRadiusPx ?? 4)
         badgeRadius = CGFloat(tokens?.atomBadgeRadiusPx ?? 4)
@@ -148,6 +162,16 @@ struct UiThemeStyle: Sendable, Equatable {
         fastDuration = still ? 0 : Double(tokens?.durFastMs ?? 0) / 1000
         mediumDuration = still ? 0 : Double(tokens?.durMedMs ?? 0) / 1000
         slowDuration = still ? 0 : Double(tokens?.durSlowMs ?? 0) / 1000
+        link = chosen.link ?? accentText
+        backdrop = canvas
+        let words = StateColors(
+            fill: surface, textPrimary: textPrimary, textSecondary: textSecondary, textMuted: textMuted, accent: accent,
+            accentText: accentText, accentFg: accentFg, link: link, success: success, warning: warning, danger: danger
+        )
+        hoverColors = chosen.hoverBg.map { words.readable(on: $0) }
+        pressedColors = chosen.pressedBg.map { words.readable(on: $0) }
+        overlayColors = chosen.overlayBg.map { words.readable(on: $0) }
+        selectedColors = chosen.selection.map { words.readable(on: $0.fill, text: $0.text) }
     }
 
     /// Themes may ask for up to 128 points. Twice the usual step keeps every window usable.
@@ -177,8 +201,13 @@ struct UiThemeStyle: Sendable, Equatable {
     func panelInset(_ padding: CGFloat) -> CGFloat { max(padding, radiusLg * 0.3) }
 
     /// No animation when the theme's duration is zero or motion is reduced.
-    var fastAnimation: Animation? { fastDuration > 0 ? .easeOut(duration: fastDuration) : nil }
-    var mediumAnimation: Animation? { mediumDuration > 0 ? .easeOut(duration: mediumDuration) : nil }
+    var fastAnimation: Animation? { animation(fastDuration) }
+    var mediumAnimation: Animation? { animation(mediumDuration) }
+
+    private func animation(_ duration: TimeInterval) -> Animation? {
+        guard duration > 0 else { return nil }
+        return chosen.motionCurve?.animation(duration: duration) ?? .easeOut(duration: duration)
+    }
 
     /// One pass of the busy bar. The usual slow step of 400 ms gives 1.25 s, and the limits avoid flicker.
     var sweepAnimation: Animation? {
@@ -208,6 +237,7 @@ struct UiThemeStyle: Sendable, Equatable {
 
     func chartSeries(_ index: Int) -> Color { chartColors[index % chartColors.count] }
 
+    /// The display face as it is, for the wordmark. Headings use `.heading`.
     func displayFont(_ size: CGFloat, weight: Font.Weight = .bold) -> Font {
         if !displayFamily.isEmpty {
             return .custom(displayFamily, size: size).weight(weight)
@@ -216,6 +246,7 @@ struct UiThemeStyle: Sendable, Equatable {
     }
 
     func monoFont(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
+        let size = codeSize(size), weight = labelWeight(weight)
         if !monoFamily.isEmpty {
             return .custom(monoFamily, size: size).weight(weight)
         }
@@ -223,13 +254,18 @@ struct UiThemeStyle: Sendable, Equatable {
     }
 
     func bodyFont(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
+        sansFont(textSize(size), weight: labelWeight(weight))
+    }
+
+    private func sansFont(_ size: CGFloat, weight: Font.Weight) -> Font {
         if !sansFamily.isEmpty { return .custom(sansFamily, size: size).weight(weight) }
         return .system(size: size, weight: weight)
     }
 
     /// Tabular numerals in the body family for metrics and counts (avoids Syne Bold's tiny geometric `0` looking like `o`).
+    /// Large figures keep their size, because their panels are built around them.
     func numericFont(_ size: CGFloat, weight: Font.Weight = .bold) -> Font {
-        bodyFont(size, weight: weight).monospacedDigit()
+        (size < 16 ? bodyFont(size, weight: weight) : sansFont(size, weight: weight)).monospacedDigit()
     }
 
     /// Crisp adaptive panel border ensuring strong edge definition in Light and High Contrast modes.
@@ -248,6 +284,385 @@ struct UiThemeStyle: Sendable, Equatable {
     /// Adaptive capacity meter track background visible in Dark, Light, and High Contrast themes.
     var meterTrack: Color {
         isHighContrast ? elevated : (isDark ? canvas : borderSubtle)
+    }
+}
+
+// MARK: - Values that a style file may replace
+
+/// Colors for what stands on a fill from the style file.
+private struct StateColors: Sendable, Equatable {
+    var fill: Color
+    var textPrimary: Color
+    var textSecondary: Color
+    var textMuted: Color
+    var accent: Color
+    var accentText: Color
+    var accentFg: Color
+    var link: Color
+    var success: Color
+    var warning: Color
+    var danger: Color
+
+    /// The engine checks only the main text on these fills. Any other color that is hard to read turns into it.
+    func readable(on fill: Color, text: Color? = nil) -> StateColors {
+        let main = text ?? textPrimary
+        func keep(_ color: Color, _ minimum: Double = 4.5) -> Color {
+            ThemeContrast.ratio(color, fill) >= minimum ? color : main
+        }
+        var colors = self
+        colors.fill = fill
+        colors.textPrimary = main
+        colors.textSecondary = text == nil ? keep(textSecondary) : main
+        colors.textMuted = text == nil ? keep(textMuted) : main
+        colors.accent = keep(accent, 3)
+        colors.accentFg = colors.accent == accent ? accentFg : fill
+        colors.accentText = keep(accentText)
+        colors.link = keep(link)
+        colors.success = keep(success)
+        colors.warning = keep(warning)
+        colors.danger = keep(danger)
+        return colors
+    }
+}
+
+extension UiThemeStyle {
+    // MARK: Text
+
+    /// The app's 13-point text is the theme's body text, and its 11-point text is the caption.
+    func textSize(_ size: CGFloat) -> CGFloat {
+        let body = chosen.bodySize ?? 13
+        guard size < 12 else { return size * body / 13 }
+        return min(size * (chosen.captionSize ?? 11) / 11, max(size, 12 * body / 13))
+    }
+
+    /// The app's 12-point fixed-width text is the theme's code text.
+    func codeSize(_ size: CGFloat) -> CGFloat {
+        if let code = chosen.codeSize { return size * code / 12 }
+        return size < 12 ? textSize(size) : size
+    }
+
+    /// The app's 20-point heading is the theme's heading. Small headings never fall below body text.
+    func headingSize(_ size: CGFloat) -> CGFloat {
+        max(size * (chosen.headingSize ?? 20) / 20, min(size, textSize(13)))
+    }
+
+    func headingFont(_ size: CGFloat) -> Font {
+        displayFont(headingSize(size), weight: chosen.headingWeight.map(Self.fontWeight) ?? .bold)
+    }
+
+    func headingTracking(_ size: CGFloat) -> CGFloat { (chosen.headingTracking ?? 0) * headingSize(size) }
+
+    func headingLineSpacing(_ size: CGFloat) -> CGFloat {
+        chosen.headingLineHeight.map { Self.lineSpacing($0, size: headingSize(size)) } ?? 0
+    }
+
+    /// Space between the lines of ordinary text.
+    var bodyLineSpacing: CGFloat { lineSpacing(0) }
+
+    func lineSpacing(_ usual: CGFloat) -> CGFloat {
+        chosen.bodyLineHeight.map { Self.lineSpacing($0, size: textSize(13)) } ?? usual
+    }
+
+    /// A font line is already about 1.2 times its size.
+    private static func lineSpacing(_ height: CGFloat, size: CGFloat) -> CGFloat { max(0, (height - 1.2) * size) }
+
+    /// Medium text is a label. Semibold marks the label in use, so it is never the lighter one.
+    private func labelWeight(_ weight: Font.Weight) -> Font.Weight {
+        guard let label = chosen.labelWeight else { return weight }
+        if weight == .medium { return Self.fontWeight(label) }
+        return weight == .semibold ? Self.fontWeight(max(600, label)) : weight
+    }
+
+    private static func fontWeight(_ css: Int) -> Font.Weight {
+        switch css {
+        case ..<350: .light
+        case ..<450: .regular
+        case ..<550: .medium
+        case ..<650: .semibold
+        case ..<750: .bold
+        case ..<850: .heavy
+        default: .black
+        }
+    }
+
+    /// A row that holds a fixed number of lines grows with larger text, and never shrinks.
+    func controlHeight(_ usual: CGFloat) -> CGFloat { usual * max(1, textSize(13) / 13, textSize(11) / 11) }
+
+    /// A column of numbers grows with larger text, and never shrinks.
+    func textWidth(_ usual: CGFloat) -> CGFloat { usual * max(1, textSize(12) / 12, codeSize(12) / 12, codeSize(11) / 11) }
+
+    /// Whether the style file makes any text larger than usual.
+    var enlargesText: Bool { textWidth(1) > 1 || headingSize(20) > 20 }
+
+    /// The width of a side panel. It grows with larger text, but leaves the list beside it enough room.
+    func sidePanelWidth(_ usual: CGFloat) -> CGFloat { min(textWidth(usual), usual * 1.2) }
+
+    // MARK: Icons
+
+    func iconFont(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
+        .system(size: iconSize(size), weight: iconWeight ?? weight)
+    }
+
+    /// For an icon that usually takes the weight and size of the text beside it.
+    func iconFont(inline size: CGFloat) -> Font {
+        iconWeight.map { .system(size: iconSize(size), weight: $0) } ?? bodyFont(size)
+    }
+
+    /// Icons follow larger text a little. They stand in frames of a fixed size.
+    private func iconSize(_ size: CGFloat) -> CGFloat { size * min(1.15, max(1, textSize(13) / 13)) }
+
+    private var iconWeight: Font.Weight? {
+        chosen.iconStroke.map {
+            switch $0 {
+            case ..<1.25: .light
+            case ..<1.45: .regular
+            case ..<1.65: .medium
+            case ..<1.9: .semibold
+            case ..<2.2: .bold
+            default: .heavy
+            }
+        }
+    }
+
+    // MARK: Borders and shadows
+
+    /// Edges of panels, buttons and menus. High contrast never gets a thinner one.
+    var borderWidth: CGFloat { isHighContrast ? max(1.5, chosen.borderWidth ?? 0) : (chosen.borderWidth ?? 1) }
+
+    /// The edge of a selected button or row.
+    var selectedBorder: CGFloat { stateBorder(isHighContrast ? 1.5 : 1) }
+
+    /// Edges of small tags and boxes.
+    var hairline: CGFloat { chosen.borderWidth ?? 1 }
+
+    /// A text box keeps an edge when the theme has no borders.
+    var fieldBorder: CGFloat { max(1, borderWidth) }
+
+    /// The edge that marks a selected or highlighted item, which every theme needs.
+    func stateBorder(_ usual: CGFloat) -> CGFloat { max(usual, chosen.borderWidth ?? 0) }
+
+    func outline(of kind: TextBoxKind, isFocused: Bool, usual: Color) -> (color: Color, width: CGFloat) {
+        guard isFocused else { return (usual, fieldBorder) }
+        return (kind == .search ? textMuted : focusRing, chosen.focusRingWidth ?? 2)
+    }
+
+    func shadow(_ level: ThemeShadow.Level) -> ThemeShadow {
+        if let shadow = chosen.shadow {
+            let (share, radius, y): (Double, CGFloat, CGFloat) = switch level {
+            case .control: (0.4, 3, 1)
+            case .panel: (0.4, 8, 2)
+            case .tooltip: (0.8, 8, 3)
+            case .floating: (1, 16, 6)
+            }
+            let strength = shadow.strength * share
+            return ThemeShadow(color: strength > 0 ? shadow.color.opacity(strength) : .clear, radius: radius, y: y)
+        }
+        return switch level {
+        case .control: ThemeShadow(color: accent.opacity(isDark ? 0.35 : 0.18), radius: 8, y: 2)
+        case .panel: ThemeShadow(color: isDark ? .clear : textPrimary.opacity(0.045), radius: 6, y: 2)
+        case .tooltip: ThemeShadow(color: canvas.opacity(0.45), radius: 8, y: 3)
+        case .floating: ThemeShadow(color: Color(.sRGBLinear, white: 0, opacity: 0.33), radius: 10, y: 4)
+        }
+    }
+
+    /// Light around a meter. A theme without shadows has no glow.
+    func glow(_ color: Color) -> Color { chosen.shadow?.strength == 0 ? .clear : color }
+
+    // MARK: States
+
+    /// The theme for the content of a row or button in this state.
+    func drawn(_ state: ControlState) -> UiThemeStyle {
+        var style = self
+        style.stateFill = nil
+        let colors: StateColors? = switch state {
+        case .normal: nil
+        case .hovered: hoverColors
+        case .pressed: pressedColors
+        case .selected: selectedColors
+        }
+        guard let colors else { return style }
+        style.stateFill = colors.fill
+        style.take(colors)
+        if state == .selected {
+            // Boxes and tags inside the row share its fill, so the row's text stays readable on them.
+            (style.canvas, style.surface, style.elevated) = (colors.fill, colors.fill, colors.fill)
+            (style.accentSoft, style.successSoft, style.warningSoft, style.dangerSoft) = (colors.fill, colors.fill, colors.fill, colors.fill)
+            style.chartColors = chartColors.map { ThemeContrast.ratio($0, colors.fill) >= 1.5 ? $0 : colors.textPrimary }
+            style.borderStrong = colors.textPrimary.opacity(0.45)
+            style.borderSubtle = colors.textPrimary.opacity(0.25)
+        }
+        return style
+    }
+
+    /// The row's color from the style file, or the app's own.
+    func rowFill(_ usual: Color) -> Color { stateFill ?? usual }
+
+    /// The theme for menus, sheets and messages that open above the window.
+    var overlay: UiThemeStyle {
+        var style = self
+        if let overlayColors {
+            style.take(overlayColors)
+            style.backdrop = overlayColors.fill
+            style.surface = overlayColors.fill
+            style.elevated = ThemeContrast.ratio(elevated, overlayColors.fill) > 1.03 ? elevated : canvas
+        }
+        if let border = chosen.overlayBorder { style.borderStrong = border }
+        return style
+    }
+
+    private mutating func take(_ colors: StateColors) {
+        textPrimary = colors.textPrimary
+        textSecondary = colors.textSecondary
+        textMuted = colors.textMuted
+        accent = colors.accent
+        accentText = colors.accentText
+        accentFg = colors.accentFg
+        link = colors.link
+        success = colors.success
+        warning = colors.warning
+        danger = colors.danger
+    }
+
+    /// The style file's look for a disabled control: its usual colors, drawn lighter.
+    var fadesDisabledControls: Bool { chosen.disabledOpacity != nil }
+    func disabledOpacity(_ usual: Double) -> Double { chosen.disabledOpacity ?? usual }
+
+    /// The size of a button while it is pressed. Reduced motion always wins.
+    var pressScale: Double { reducedMotion ? 1 : (chosen.pressScale ?? 1) }
+
+    /// Five colors from little to much, for amounts such as the load of a processor core.
+    var chartLevels: [Color]? { chosen.chartLevels }
+}
+
+// MARK: - Modifiers that read the theme
+
+private struct HeadingText: ViewModifier {
+    @Environment(\.uiTheme) private var theme
+    let size: CGFloat
+    let usualTracking: CGFloat
+
+    func body(content: Content) -> some View {
+        content.font(theme.headingFont(size))
+            .tracking(theme.chosen.headingTracking == nil ? usualTracking : theme.headingTracking(size))
+            .lineSpacing(theme.headingLineSpacing(size))
+    }
+}
+
+/// Shrinks one line of text to a fixed space, but only when the theme enlarges text.
+private struct KeptInside: ViewModifier {
+    @Environment(\.uiTheme) private var theme
+    let width: CGFloat?
+
+    func body(content: Content) -> some View {
+        if theme.enlargesText {
+            content.lineLimit(1).minimumScaleFactor(0.6).frame(maxWidth: width)
+        } else {
+            content
+        }
+    }
+}
+
+private struct ThemeShadowModifier: ViewModifier {
+    @Environment(\.uiTheme) private var theme
+    let level: ThemeShadow.Level
+
+    func body(content: Content) -> some View {
+        let shadow = theme.shadow(level)
+        content.shadow(color: shadow.color, radius: shadow.radius, y: shadow.y)
+    }
+}
+
+private struct ThemeRoot: ViewModifier {
+    let theme: UiThemeStyle
+    let isOverlay: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .lineSpacing(theme.bodyLineSpacing)
+            .environment(\.uiTheme, isOverlay ? theme.overlay : theme)
+            .preferredColorScheme(theme.colorScheme)
+            .tint(theme.accent)
+    }
+}
+
+extension View {
+    func heading(_ size: CGFloat, tracking: CGFloat = 0) -> some View {
+        modifier(HeadingText(size: size, usualTracking: tracking))
+    }
+    func keptInside(width: CGFloat? = nil) -> some View { modifier(KeptInside(width: width)) }
+    func themeShadow(_ level: ThemeShadow.Level) -> some View { modifier(ThemeShadowModifier(level: level)) }
+    /// Gives the theme to a window, or to a sheet, menu or message that opens above it.
+    func themed(_ theme: UiThemeStyle, isOverlay: Bool = false) -> some View {
+        modifier(ThemeRoot(theme: theme, isOverlay: isOverlay))
+    }
+}
+
+/// Hands its content the theme for its state. Rows draw `theme.rowFill` behind themselves.
+struct StateTheme<Content: View>: View {
+    @Environment(\.uiTheme) private var theme
+    @Environment(\.isControlPressed) private var isPressedFromOutside
+    var isSelected: Bool = false
+    var isEnabled: Bool = true
+    @ViewBuilder let content: (UiThemeStyle) -> Content
+    @State private var isHovered = false
+    @State private var isPressedInside = false
+
+    private var state: ControlState {
+        if isSelected { return .selected }
+        guard isEnabled else { return .normal }
+        if isPressedFromOutside || isPressedInside { return .pressed }
+        return isHovered ? .hovered : .normal
+    }
+
+    var body: some View {
+        let drawn = theme.drawn(state)
+        content(drawn)
+            .environment(\.uiTheme, drawn)
+            .environment(\.controlPress, theme.chosen.pressedBg == nil ? nil : $isPressedInside)
+            .onHover { inside in
+                let isHovering = inside && theme.chosen.hoverBg != nil
+                if isHovered != isHovering { isHovered = isHovering }
+            }
+    }
+}
+
+private struct ControlPressedKey: EnvironmentKey { static let defaultValue = false }
+private struct ControlPressKey: EnvironmentKey { static let defaultValue: Binding<Bool>? = nil }
+
+extension EnvironmentValues {
+    /// True inside the label of a button while it is pressed.
+    var isControlPressed: Bool {
+        get { self[ControlPressedKey.self] }
+        set { self[ControlPressedKey.self] = newValue }
+    }
+
+    /// Where a button reports a press to the row around it.
+    var controlPress: Binding<Bool>? {
+        get { self[ControlPressKey.self] }
+        set { self[ControlPressKey.self] = newValue }
+    }
+}
+
+/// The rounded corners of a panel, button or box. A radius that is larger than half the shape gives clean round ends.
+struct ThemeCorners: InsettableShape {
+    /// The built-in themes stay below this radius, so their corners never change.
+    private static let largestUsualRadius: CGFloat = 12
+
+    private let radius: CGFloat
+    private var inset: CGFloat = 0
+
+    init(_ radius: CGFloat) { self.radius = radius }
+
+    func path(in rect: CGRect) -> Path {
+        // A continuous corner takes about 1.53 times its radius. In a lower shape it leaves ticks at the ends.
+        let fits = radius < Self.largestUsualRadius || radius * 1.53 <= min(rect.width, rect.height) / 2
+        return RoundedRectangle(cornerRadius: radius, style: fits ? .continuous : .circular).inset(by: inset).path(in: rect)
+    }
+
+    func inset(by amount: CGFloat) -> ThemeCorners {
+        var shape = self
+        shape.inset += amount
+        return shape
     }
 }
 
@@ -286,12 +701,10 @@ struct SurfacePanel<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        let baseStroke: CGFloat = theme.isHighContrast ? 1.5 : 1
-        let activeStroke: CGFloat = theme.isHighContrast ? 2 : 1.5
         content()
             .padding(theme.panelInset(padding ?? theme.spaceLg))
             .background(
-                RoundedRectangle(cornerRadius: theme.radiusLg, style: .continuous)
+                ThemeCorners(theme.radiusLg)
                     .fill(
                         LinearGradient(
                             colors: rail
@@ -305,43 +718,41 @@ struct SurfacePanel<Content: View>: View {
                             endPoint: .bottom
                         )
                     )
-                    .shadow(color: theme.isDark ? Color.clear : theme.textPrimary.opacity(0.045), radius: 6, y: 2)
+                    .themeShadow(.panel)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: theme.radiusLg, style: .continuous)
+                ThemeCorners(theme.radiusLg)
                     .strokeBorder(
                         highlighted ? theme.accent.opacity(theme.isHighContrast ? 1.0 : 0.85) : theme.panelBorder,
-                        lineWidth: highlighted ? activeStroke : baseStroke
+                        lineWidth: highlighted ? theme.stateBorder(theme.isHighContrast ? 2 : 1.5) : theme.borderWidth
                     )
             )
     }
 }
 
-/// Fill and border of a text field, with the theme's focus ring while typing.
+/// Fill and border of a text box, with an outline while typing.
 private struct InputChrome: ViewModifier {
     @Environment(\.uiTheme) private var theme
     @FocusState private var isFocused: Bool
+    let kind: TextBoxKind
     let fill: Color?
     let border: Color?
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: theme.inputRadius, style: .continuous)
+        let shape = ThemeCorners(theme.inputRadius)
+        let outline = theme.outline(of: kind, isFocused: isFocused, usual: border ?? theme.controlBorder)
         content
             .focused($isFocused)
             .background(shape.fill(fill ?? (theme.isDark ? theme.canvas : theme.surface)))
             .overlay(
-                shape.strokeBorder(
-                    isFocused ? theme.focusRing : (border ?? theme.controlBorder),
-                    lineWidth: isFocused ? 2 : (theme.isHighContrast ? 1.5 : 1)
-                )
-                .allowsHitTesting(false)
+                shape.strokeBorder(outline.color, lineWidth: outline.width).allowsHitTesting(false)
             )
     }
 }
 
 extension View {
-    func inputChrome(fill: Color? = nil, border: Color? = nil) -> some View {
-        modifier(InputChrome(fill: fill, border: border))
+    func inputChrome(_ kind: TextBoxKind = .field, fill: Color? = nil, border: Color? = nil) -> some View {
+        modifier(InputChrome(kind: kind, fill: fill, border: border))
     }
 }
 
@@ -353,34 +764,39 @@ struct PrimaryActionButton: View {
     let action: () -> Void
 
     var body: some View {
+        let looksOff = disabled && !theme.fadesDisabledControls
+        let shadow = theme.shadow(.control)
         Button {
             guard !disabled else { return }
             action()
         } label: {
             HStack(spacing: 6) {
-                if let icon { Image(systemName: icon).font(.system(size: 12, weight: .semibold)) }
+                if let icon { Image(systemName: icon).font(theme.iconFont(12, weight: .semibold)) }
                 Text(title)
                     .lineLimit(1)
             }
-            .fixedSize(horizontal: true, vertical: false)
+            .minimumScaleFactor(theme.enlargesText ? 0.7 : 1)
+            .fixedSize(horizontal: !theme.enlargesText, vertical: false)
             .font(theme.bodyFont(13, weight: .semibold))
-            .foregroundStyle(disabled ? theme.textMuted : theme.accentFg)
+            .foregroundStyle(looksOff ? theme.textMuted : theme.accentFg)
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
             .background(
-                RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
-                    .fill(disabled ? theme.surface : theme.accent)
-                    .shadow(color: disabled ? Color.clear : theme.accent.opacity(theme.isDark ? 0.35 : 0.18), radius: 8, y: 2)
+                ThemeCorners(theme.buttonRadius)
+                    .fill(looksOff ? theme.surface : theme.accent)
+                    .shadow(color: disabled ? Color.clear : shadow.color, radius: shadow.radius, y: shadow.y)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
-                    .strokeBorder(disabled ? theme.panelBorder : Color.clear, lineWidth: theme.isHighContrast ? 1.5 : 1)
+                ThemeCorners(theme.buttonRadius)
+                    .strokeBorder(looksOff ? theme.panelBorder : Color.clear, lineWidth: theme.borderWidth)
             )
+            .opacity(disabled ? theme.disabledOpacity(1) : 1)
         }
         .buttonStyle(.wholeArea)
         .allowsHitTesting(!disabled)
         .accessibilityAddTraits(.isButton)
         .accessibilityValue(Text(disabled ? "Disabled" : ""))
+        .layoutPriority(theme.enlargesText ? 1 : 0)
     }
 }
 
@@ -396,29 +812,36 @@ struct SecondaryActionButton: View {
             guard !disabled else { return }
             action()
         } label: {
-            HStack(spacing: 6) {
-                if let icon { Image(systemName: icon).font(.system(size: 11.5, weight: .medium)) }
-                Text(title)
-                    .lineLimit(1)
+            StateTheme(isEnabled: !disabled) { theme in
+                let looksOff = disabled && !theme.fadesDisabledControls
+                HStack(spacing: 6) {
+                    if let icon { Image(systemName: icon).font(theme.iconFont(11.5, weight: .medium)) }
+                    Text(title)
+                        .lineLimit(1)
+                }
+                .minimumScaleFactor(theme.enlargesText ? 0.7 : 1)
+                .fixedSize(horizontal: !theme.enlargesText, vertical: false)
+                .font(theme.bodyFont(12.5, weight: .medium))
+                .foregroundStyle(looksOff ? theme.textMuted : theme.textPrimary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(
+                    ThemeCorners(theme.buttonRadius)
+                        .fill(theme.rowFill(looksOff ? theme.surface : (theme.isDark ? theme.elevated : theme.surface)))
+                )
+                .overlay(
+                    ThemeCorners(theme.buttonRadius)
+                        .strokeBorder(looksOff ? theme.panelBorder : theme.controlBorder, lineWidth: theme.borderWidth)
+                )
+                .opacity(disabled ? theme.disabledOpacity(1) : 1)
             }
-            .fixedSize(horizontal: true, vertical: false)
-            .font(theme.bodyFont(12.5, weight: .medium))
-            .foregroundStyle(disabled ? theme.textMuted : theme.textPrimary)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(
-                RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
-                    .fill(disabled ? theme.surface : (theme.isDark ? theme.elevated : theme.surface))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
-                    .strokeBorder(disabled ? theme.panelBorder : theme.controlBorder, lineWidth: theme.isHighContrast ? 1.5 : 1)
-            )
         }
         .buttonStyle(.wholeArea)
+        .environment(\.controlPress, nil)
         .allowsHitTesting(!disabled)
         .accessibilityAddTraits(.isButton)
         .accessibilityValue(Text(disabled ? "Disabled" : ""))
+        .layoutPriority(theme.enlargesText ? 1 : 0)
     }
 }
 
@@ -458,7 +881,7 @@ struct ThemedMenuPicker<T: Hashable>: View {
         let longestLabel = options.map { $0.label.count }.max() ?? 10
         let estimated = CGFloat(longestLabel) * 7.6 + 56
         let base = max(width ?? minWidth ?? 148, estimated)
-        return min(280, max(hasDetails ? 228 : 156, base))
+        return theme.textWidth(min(280, max(hasDetails ? 228 : 156, base)))
     }
 
     var body: some View {
@@ -468,46 +891,50 @@ struct ThemedMenuPicker<T: Hashable>: View {
                 isOpen.toggle()
             }
         } label: {
-            HStack(spacing: 6) {
-                if let icon {
-                    Image(systemName: icon)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(disabled ? theme.textMuted : (isOpen ? theme.accent : theme.textSecondary))
+            StateTheme(isEnabled: !disabled) { theme in
+                let looksOff = disabled && !theme.fadesDisabledControls
+                HStack(spacing: 6) {
+                    if let icon {
+                        Image(systemName: icon)
+                            .font(theme.iconFont(11, weight: .medium))
+                            .foregroundStyle(looksOff ? theme.textMuted : (isOpen ? theme.accent : theme.textSecondary))
+                    }
+                    Text(selectedLabel)
+                        .font(theme.bodyFont(12.5, weight: .medium))
+                        .foregroundStyle(looksOff ? theme.textMuted : theme.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if width != nil {
+                        Spacer(minLength: 4)
+                    }
+                    Image(systemName: "chevron.down")
+                        .font(theme.iconFont(9.5, weight: .semibold))
+                        .foregroundStyle(isOpen ? theme.accent : theme.textMuted)
+                        .rotationEffect(.degrees(isOpen ? 180 : 0))
+                        .animation(theme.fastAnimation, value: isOpen)
                 }
-                Text(selectedLabel)
-                    .font(theme.bodyFont(12.5, weight: .medium))
-                    .foregroundStyle(disabled ? theme.textMuted : theme.textPrimary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                if width != nil {
-                    Spacer(minLength: 4)
-                }
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(isOpen ? theme.accent : theme.textMuted)
-                    .rotationEffect(.degrees(isOpen ? 180 : 0))
-                    .animation(theme.fastAnimation, value: isOpen)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 7)
+                .frame(minWidth: width.map { theme.enlargesText ? $0 * 0.75 : $0 } ?? minWidth, maxWidth: (width ?? maxWidth).map(theme.textWidth))
+                .background(
+                    ThemeCorners(theme.inputRadius)
+                        .fill(theme.rowFill(looksOff ? theme.surface : (theme.isDark ? theme.elevated : theme.surface)))
+                )
+                .overlay(
+                    ThemeCorners(theme.inputRadius)
+                        .strokeBorder(
+                            looksOff
+                                ? theme.panelBorder
+                                : (isOpen ? theme.accent : (isTriggerHovered ? theme.accent.opacity(theme.isHighContrast ? 0.9 : 0.65) : theme.controlBorder)),
+                            lineWidth: isOpen ? theme.stateBorder(1.5) : theme.borderWidth
+                        )
+                )
+                .contentShape(ThemeCorners(theme.inputRadius))
+                .opacity(disabled ? theme.disabledOpacity(1) : 1)
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 7)
-            .frame(width: width)
-            .frame(minWidth: width == nil ? minWidth : nil, maxWidth: width == nil ? maxWidth : nil)
-            .background(
-                RoundedRectangle(cornerRadius: theme.inputRadius, style: .continuous)
-                    .fill(disabled ? theme.surface : (theme.isDark ? theme.elevated : theme.surface))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: theme.inputRadius, style: .continuous)
-                    .strokeBorder(
-                        disabled
-                            ? theme.panelBorder
-                            : (isOpen ? theme.accent : (isTriggerHovered ? theme.accent.opacity(theme.isHighContrast ? 0.9 : 0.65) : theme.controlBorder)),
-                        lineWidth: (isOpen || theme.isHighContrast) ? 1.5 : 1
-                    )
-            )
-            .contentShape(RoundedRectangle(cornerRadius: theme.inputRadius, style: .continuous))
         }
         .buttonStyle(.wholeArea)
+        .environment(\.controlPress, nil)
         .onHover { isTriggerHovered = $0 }
         .fixedSize(horizontal: width == nil && maxWidth == nil, vertical: true)
         .layoutPriority(1)
@@ -523,10 +950,9 @@ struct ThemedMenuPicker<T: Hashable>: View {
                     isOpen = false
                 }
             }
-            .environment(\.uiTheme, theme)
-            .preferredColorScheme(theme.colorScheme)
+            .themed(theme, isOverlay: true)
             .presentationCompactAdaptation(.popover)
-            .presentationBackground(theme.surface)
+            .presentationBackground(theme.overlay.surface)
         }
     }
 }
@@ -552,12 +978,12 @@ private struct ThemedMenuPopoverPanel<T: Hashable>: View {
         .padding(6)
         .frame(width: panelWidth)
         .background(
-            RoundedRectangle(cornerRadius: theme.radiusMd, style: .continuous)
+            ThemeCorners(theme.radiusMd)
                 .fill(theme.surface)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: theme.radiusMd, style: .continuous)
-                .strokeBorder(theme.borderStrong, lineWidth: theme.isHighContrast ? 1.5 : 1)
+            ThemeCorners(theme.radiusMd)
+                .strokeBorder(theme.borderStrong, lineWidth: theme.borderWidth)
         )
         .padding(2)
         .background(theme.surface)
@@ -578,7 +1004,6 @@ private struct ThemedMenuPopoverPanel<T: Hashable>: View {
 }
 
 private struct ThemedMenuPopoverRow<T: Hashable>: View {
-    @Environment(\.uiTheme) private var theme
     let option: ThemedMenuOption<T>
     let isSelected: Bool
     let action: () -> Void
@@ -586,53 +1011,51 @@ private struct ThemedMenuPopoverRow<T: Hashable>: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 8) {
-                RoundedRectangle(cornerRadius: theme.radius(upTo: 1.5), style: .continuous)
-                    .fill(isSelected ? theme.accent : Color.clear)
-                    .frame(width: 2.5, height: 18)
+            StateTheme(isSelected: isSelected) { theme in
+                HStack(spacing: 8) {
+                    ThemeCorners(theme.radius(upTo: 1.5))
+                        .fill(isSelected ? theme.accent : Color.clear)
+                        .frame(width: 2.5, height: 18)
 
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(option.label)
-                        .font(theme.bodyFont(12.5, weight: isSelected ? .semibold : .regular))
-                        .foregroundStyle(isSelected ? theme.textPrimary : (isHovered ? theme.textPrimary : theme.textSecondary))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    if let detail = option.detail, !detail.isEmpty {
-                        Text(detail)
-                            .font(theme.monoFont(10.5))
-                            .foregroundStyle(isSelected ? theme.textSecondary : theme.textMuted)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(option.label)
+                            .font(theme.bodyFont(12.5, weight: isSelected ? .semibold : .regular))
+                            .foregroundStyle(isSelected || isHovered ? theme.textPrimary : theme.textSecondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
+                        if let detail = option.detail, !detail.isEmpty {
+                            Text(detail)
+                                .font(theme.monoFont(10.5))
+                                .foregroundStyle(isSelected ? theme.textSecondary : theme.textMuted)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
                     }
+
+                    Spacer(minLength: 10)
+
+                    Image(systemName: "checkmark")
+                        .font(theme.iconFont(10.5, weight: .semibold))
+                        .foregroundStyle(theme.accent)
+                        .opacity(isSelected ? 1 : 0)
+                        .frame(width: 14)
                 }
-
-                Spacer(minLength: 10)
-
-                Image(systemName: "checkmark")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(theme.accent)
-                    .opacity(isSelected ? 1 : 0)
-                    .frame(width: 14)
+                .padding(.leading, 4)
+                .padding(.trailing, 8)
+                .padding(.vertical, 6)
+                .background(
+                    ThemeCorners(theme.radiusSm)
+                        .fill(theme.rowFill(isSelected ? theme.accentSoft : (isHovered ? theme.elevated : Color.clear)))
+                )
+                .overlay(
+                    ThemeCorners(theme.radiusSm)
+                        .strokeBorder(
+                            isSelected && theme.isHighContrast ? theme.accent : Color.clear,
+                            lineWidth: theme.stateBorder(1)
+                        )
+                )
+                .contentShape(ThemeCorners(theme.radiusSm))
             }
-            .padding(.leading, 4)
-            .padding(.trailing, 8)
-            .padding(.vertical, 6)
-            .background(
-                RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
-                    .fill(
-                        isSelected
-                            ? theme.accentSoft
-                            : (isHovered ? theme.elevated : Color.clear)
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
-                    .strokeBorder(
-                        isSelected && theme.isHighContrast ? theme.accent : Color.clear,
-                        lineWidth: 1
-                    )
-            )
-            .contentShape(RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous))
         }
         .buttonStyle(.wholeArea)
         .onHover { isHovered = $0 }
@@ -650,33 +1073,35 @@ struct ThemedSegmentedControl<T: Hashable>: View {
             ForEach(options) { opt in
                 let active = opt.value == selection
                 Button { onSelect(opt.value) } label: {
-                    Text(opt.label)
-                        .font(theme.bodyFont(12, weight: active ? .semibold : .medium))
-                        .foregroundStyle(active ? theme.textPrimary : theme.textSecondary)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 5)
-                        .background(
-                            RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
-                                .fill(active ? (theme.isDark ? theme.elevated : theme.surface) : Color.clear)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
-                                .strokeBorder(active ? theme.accent : Color.clear, lineWidth: theme.isHighContrast ? 1.5 : 1)
-                        )
+                    StateTheme(isSelected: active) { theme in
+                        Text(opt.label)
+                            .font(theme.bodyFont(12, weight: active ? .semibold : .medium))
+                            .foregroundStyle(active ? theme.textPrimary : theme.textSecondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 5)
+                            .background(
+                                ThemeCorners(theme.buttonRadius)
+                                    .fill(theme.rowFill(active ? (theme.isDark ? theme.elevated : theme.surface) : Color.clear))
+                            )
+                            .overlay(
+                                ThemeCorners(theme.buttonRadius)
+                                    .strokeBorder(active ? theme.accent : Color.clear, lineWidth: theme.selectedBorder)
+                            )
+                    }
                 }
                 .buttonStyle(.wholeArea)
             }
         }
         .padding(3)
         .background(
-            RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
+            ThemeCorners(theme.buttonRadius)
                 .fill(theme.isDark ? theme.canvas : theme.elevated.opacity(0.8))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
-                .strokeBorder(theme.panelBorder, lineWidth: theme.isHighContrast ? 1.5 : 1)
+            ThemeCorners(theme.buttonRadius)
+                .strokeBorder(theme.panelBorder, lineWidth: theme.borderWidth)
         )
     }
 }
@@ -694,6 +1119,7 @@ struct ThemedSwitch: View {
     private let thumbSize: CGFloat = 16
 
     var body: some View {
+        let looksOff = disabled && !theme.fadesDisabledControls
         Button {
             guard !disabled else { return }
             action()
@@ -701,14 +1127,14 @@ struct ThemedSwitch: View {
             ZStack(alignment: isOn ? .trailing : .leading) {
                 Capsule(style: .continuous)
                     .fill(
-                        disabled
+                        looksOff
                             ? theme.surface
                             : (isOn ? theme.accent : theme.elevated)
                     )
                     .overlay(
                         Capsule(style: .continuous)
                             .strokeBorder(
-                                disabled
+                                looksOff
                                     ? theme.panelBorder
                                     : (isOn
                                         ? (theme.isHighContrast ? theme.textPrimary : theme.accent)
@@ -719,7 +1145,7 @@ struct ThemedSwitch: View {
 
                 Circle()
                     .fill(
-                        disabled
+                        looksOff
                             ? theme.textMuted
                             : (isOn
                                 ? theme.accentFg
@@ -737,10 +1163,12 @@ struct ThemedSwitch: View {
                     .padding(3)
             }
             .frame(width: trackWidth, height: trackHeight)
+            .opacity(disabled ? theme.disabledOpacity(1) : 1)
             .contentShape(Capsule(style: .continuous))
             .animation(theme.fastAnimation, value: isOn)
         }
         .buttonStyle(.wholeArea)
+        .environment(\.controlPress, nil)
         .onHover { isHovered = $0 }
         .allowsHitTesting(!disabled)
         .accessibilityLabel(Text(accessibilityLabel))
@@ -792,7 +1220,7 @@ struct RadialMeterControl: View {
                     style: StrokeStyle(lineWidth: 12, lineCap: .round)
                 )
                 .rotationEffect(.degrees(-90))
-                .shadow(color: theme.accent.opacity(theme.isDark ? 0.45 : 0.15), radius: 10)
+                .shadow(color: theme.glow(theme.accent.opacity(theme.isDark ? 0.45 : 0.15)), radius: 10)
             VStack(spacing: 4) {
                 Text(primaryValue)
                     .font(theme.numericFont(32, weight: .bold))
@@ -803,6 +1231,7 @@ struct RadialMeterControl: View {
                 Text(detail)
                     .font(theme.monoFont(11))
                     .foregroundStyle(theme.textMuted)
+                    .keptInside(width: 176)
             }
         }
         .frame(width: 224, height: 224)
@@ -823,14 +1252,14 @@ struct StrataMeterRow: View {
         SurfacePanel(elevated: false, highlighted: false, padding: 14) {
             HStack(spacing: 14) {
                 Image(systemName: icon)
-                    .font(.system(size: 18, weight: .medium))
+                    .font(theme.iconFont(18, weight: .medium))
                     .foregroundStyle(isOn ? theme.textPrimary : theme.textMuted)
                     .frame(width: 30)
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(title)
-                                .font(theme.displayFont(14.5, weight: .bold))
+                                .heading(14.5)
                                 .foregroundStyle(theme.textPrimary)
                             Text(subtitle)
                                 .font(theme.bodyFont(11.5))

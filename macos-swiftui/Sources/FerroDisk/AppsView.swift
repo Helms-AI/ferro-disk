@@ -31,7 +31,7 @@ struct AppVaultScreen: View {
         VStack(spacing: theme.spaceMd) {
             HStack(spacing: 10) {
                 HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(theme.textMuted).allowsHitTesting(false)
+                    Image(systemName: "magnifyingglass").font(theme.iconFont(11)).foregroundStyle(theme.textMuted).allowsHitTesting(false)
                     TextField("Search apps…", text: $query)
                         .textFieldStyle(.plain)
                         .font(theme.bodyFont(12.5))
@@ -39,7 +39,7 @@ struct AppVaultScreen: View {
                 }
                 .padding(.horizontal, 10).padding(.vertical, 6)
                 .clickToType()
-                .inputChrome(fill: theme.surface, border: theme.panelBorder)
+                .inputChrome(.search, fill: theme.surface, border: theme.panelBorder)
                 .frame(width: 220)
                 ThemedSegmentedControl(selection: model.appSortMode, options: Self.sortOptions) { model.setAppSortMode($0) }
                 Spacer(minLength: theme.spaceMd)
@@ -57,8 +57,10 @@ struct AppVaultScreen: View {
                         ScrollView {
                             LazyVStack(spacing: 0) {
                                 ForEach(snapshot.rows) { app in
-                                    AppRow(app: app, size: size(app), share: Double(app.totalBytes) / Double(snapshot.maxBytes), isSelected: app.id == selectedAppId) {
-                                        selectedAppId = app.id
+                                    StateTheme(isSelected: app.id == selectedAppId) { _ in
+                                        AppRow(app: app, size: size(app), share: Double(app.totalBytes) / Double(snapshot.maxBytes), isSelected: app.id == selectedAppId) {
+                                            selectedAppId = app.id
+                                        }
                                     }
                                 }
                             }
@@ -76,7 +78,7 @@ struct AppVaultScreen: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
-                .frame(width: 370)
+                .frame(width: theme.sidePanelWidth(370))
             }
         }
         .padding(18)
@@ -118,15 +120,15 @@ private struct AppRow: View {
                 }
                 .frame(width: 96, height: 5)
                 .accessibilityHidden(true)
-                Text(size).font(theme.monoFont(12)).foregroundStyle(theme.textPrimary).frame(width: 84, alignment: .trailing)
+                Text(size).font(theme.monoFont(12)).foregroundStyle(theme.textPrimary).frame(width: theme.textWidth(84), alignment: .trailing)
             }
             .padding(.horizontal, theme.spaceLg)
-            .frame(height: 52)
+            .frame(height: theme.controlHeight(52))
         }
         .buttonStyle(.wholeArea)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-        .background(isSelected ? theme.elevated : .clear)
+        .background(theme.rowFill(isSelected ? theme.elevated : .clear))
         .overlay(alignment: .leading) { if isSelected { Rectangle().fill(theme.accent).frame(width: 3) } }
         .overlay(alignment: .bottom) { Rectangle().fill(theme.borderSubtle).frame(height: 1).padding(.horizontal, theme.spaceLg) }
     }
@@ -143,7 +145,7 @@ private struct AppDetail: View {
             HStack(alignment: .top, spacing: theme.spaceMd) {
                 FileIcon(path: app.path, size: 48).frame(width: 44, height: 44)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(app.name).font(theme.displayFont(17, weight: .bold)).foregroundStyle(theme.textPrimary).lineLimit(2)
+                    Text(app.name).heading(17).foregroundStyle(theme.textPrimary).lineLimit(2)
                     Text(app.bundleId).font(theme.monoFont(11)).foregroundStyle(theme.textMuted).lineLimit(1).truncationMode(.middle)
                 }
             }

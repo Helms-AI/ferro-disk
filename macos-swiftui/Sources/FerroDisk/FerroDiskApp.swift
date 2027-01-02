@@ -25,9 +25,7 @@ struct FerroDiskApp: App {
     var body: some Scene {
         WindowGroup(BuildIdentity.name) {
             FerroRootShell(model: model)
-                .environment(\.uiTheme, model.theme)
-                .preferredColorScheme(model.theme.colorScheme)
-                .tint(model.theme.accent)
+                .themed(model.theme)
                 .frame(minWidth: 1080, minHeight: 680)
                 .onAppear {
                     NSApp.activate(ignoringOtherApps: true)
@@ -61,32 +59,34 @@ struct FerroRootShell: View {
                     ForEach(subTabs, id: \.screen) { tab in
                         let active = model.activeScreen == tab.screen
                         Button { model.navigate(tab.screen) } label: {
-                            HStack(spacing: 5) {
-                                Text(tab.label)
-                                    .font(theme.bodyFont(12.5, weight: active ? .semibold : .regular))
-                                    .foregroundStyle(active ? theme.textPrimary : theme.textSecondary)
-                                if tab.screen == "sentinel_proposals", model.sentinelPendingProposalCount > 0 {
-                                    Text("\(model.sentinelPendingProposalCount)")
-                                        .font(theme.monoFont(10, weight: .semibold))
-                                        .foregroundStyle(theme.textPrimary)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: theme.badgeRadius, style: .continuous)
-                                                .fill(theme.soft(.accent))
-                                        )
+                            StateTheme(isSelected: active) { theme in
+                                HStack(spacing: 5) {
+                                    Text(tab.label)
+                                        .font(theme.bodyFont(12.5, weight: active ? .semibold : .regular))
+                                        .foregroundStyle(active ? theme.textPrimary : theme.textSecondary)
+                                    if tab.screen == "sentinel_proposals", model.sentinelPendingProposalCount > 0 {
+                                        Text("\(model.sentinelPendingProposalCount)")
+                                            .font(theme.monoFont(10, weight: .semibold))
+                                            .foregroundStyle(theme.textPrimary)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(
+                                                ThemeCorners(theme.badgeRadius)
+                                                    .fill(theme.soft(.accent))
+                                            )
+                                    }
                                 }
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 5)
-                            .background(RoundedRectangle(cornerRadius: theme.buttonRadius).fill(active ? theme.elevated : Color.clear))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: theme.buttonRadius)
-                                    .strokeBorder(active && theme.isHighContrast ? theme.accent : Color.clear, lineWidth: 1.5)
-                            )
-                            .overlay(alignment: .bottom) {
-                                if active && !theme.isHighContrast {
-                                    Rectangle().fill(theme.accent).frame(height: 2).padding(.horizontal, 6)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 5)
+                                .background(ThemeCorners(theme.buttonRadius).fill(theme.rowFill(active ? theme.elevated : Color.clear)))
+                                .overlay(
+                                    ThemeCorners(theme.buttonRadius)
+                                        .strokeBorder(active && theme.isHighContrast ? theme.accent : Color.clear, lineWidth: theme.stateBorder(1.5))
+                                )
+                                .overlay(alignment: .bottom) {
+                                    if active && !theme.isHighContrast {
+                                        Rectangle().fill(theme.accent).frame(height: 2).padding(.horizontal, 6)
+                                    }
                                 }
                             }
                         }
@@ -95,7 +95,7 @@ struct FerroRootShell: View {
                     Spacer()
                 }
                 .padding(.horizontal, 18)
-                .frame(height: 38)
+                .frame(height: theme.controlHeight(38))
                 .background(theme.surface.opacity(theme.isHighContrast ? 1.0 : 0.6))
                 .background(theme.canvas)
                 .overlay(alignment: .bottom) {
@@ -128,18 +128,7 @@ struct FerroRootShell: View {
             .ferroScreenProgressOverlay(model.activeScreenProgress)
             .overlay(alignment: .bottomTrailing) {
                 if let toast = model.statusToast {
-                    Text(toast)
-                        .font(theme.bodyFont(12.5, weight: .medium))
-                        .foregroundStyle(theme.textPrimary)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                        .background(RoundedRectangle(cornerRadius: theme.radiusMd).fill(theme.elevated))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: theme.radiusMd)
-                                .strokeBorder(theme.accent.opacity(theme.isHighContrast ? 1.0 : 0.7), lineWidth: theme.isHighContrast ? 1.5 : 1)
-                        )
-                        .shadow(radius: 10, y: 4)
-                        .padding(18)
+                    ToastMessage(text: toast).environment(\.uiTheme, theme.overlay).padding(18)
                 }
             }
         }
@@ -147,9 +136,7 @@ struct FerroRootShell: View {
         .sheet(isPresented: $model.showPreferencesSheet) {
             PreferencesUtilitySheet(model: model)
                 .onAppear { model.performance.appear("settings") }
-                .environment(\.uiTheme, model.theme)
-                .preferredColorScheme(model.theme.colorScheme)
-                .tint(model.theme.accent)
+                .themed(model.theme, isOverlay: true)
         }
     }
 
@@ -161,6 +148,25 @@ struct FerroRootShell: View {
         case "sentinel": return [("Overview", "sentinel_overview"), ("Jobs", "sentinel_profiles"), ("Suggestions", "sentinel_proposals"), ("Playbooks", "sentinel_playbooks"), ("Log", "sentinel_activity")]
         default: return nil
         }
+    }
+}
+
+private struct ToastMessage: View {
+    @Environment(\.uiTheme) private var theme
+    let text: String
+
+    var body: some View {
+        let shape = ThemeCorners(theme.radiusMd)
+        Text(text)
+            .font(theme.bodyFont(12.5, weight: .medium))
+            .foregroundStyle(theme.textPrimary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(shape.fill(theme.chosen.overlayBg ?? theme.elevated))
+            .overlay(shape.strokeBorder(
+                theme.chosen.overlayBorder ?? theme.accent.opacity(theme.isHighContrast ? 1.0 : 0.7), lineWidth: theme.borderWidth
+            ))
+            .themeShadow(.floating)
     }
 }
 
@@ -205,7 +211,7 @@ struct FerroDiskHeader: View {
                 Image(nsImage: icon)
                     .resizable()
                     .frame(width: 22, height: 22)
-                    .clipShape(RoundedRectangle(cornerRadius: theme.radius(upTo: 4), style: .continuous))
+                    .clipShape(ThemeCorners(theme.radius(upTo: 4)))
                     .accessibilityHidden(true)
             }
             HStack(spacing: 0) {
@@ -229,32 +235,34 @@ struct FerroDiskHeader: View {
             pillarButton("Activity", "activity", defaultScreen: "activity_history")
         }
         .padding(3)
-        .background(RoundedRectangle(cornerRadius: theme.buttonRadius).fill(theme.canvas))
-        .overlay(RoundedRectangle(cornerRadius: theme.buttonRadius).strokeBorder(theme.panelBorder))
+        .background(ThemeCorners(theme.buttonRadius).fill(theme.canvas))
+        .overlay(ThemeCorners(theme.buttonRadius).strokeBorder(theme.panelBorder, lineWidth: theme.hairline))
     }
 
     private func pillarButton(_ label: String, _ pillar: String, defaultScreen: String) -> some View {
         let active = activePillar == pillar
-        let shape = RoundedRectangle(cornerRadius: max(0, theme.buttonRadius - 1))
+        let shape = ThemeCorners(max(0, theme.buttonRadius - 1))
         return Button { navigate(defaultScreen) } label: {
-            Text(label)
-                .font(theme.bodyFont(12.5, weight: .medium))
-                .foregroundStyle(active ? theme.textPrimary : theme.textSecondary)
-                .padding(.horizontal, 14)
-                .frame(height: 26)
-                .background(active ? theme.elevated : .clear)
-                .overlay(alignment: .bottom) {
-                    if active {
-                        Rectangle().fill(theme.accent).frame(height: 2)
+            StateTheme(isSelected: active) { theme in
+                Text(label)
+                    .font(theme.bodyFont(12.5, weight: .medium))
+                    .foregroundStyle(active ? theme.textPrimary : theme.textSecondary)
+                    .padding(.horizontal, 14)
+                    .frame(height: 26)
+                    .background(theme.rowFill(active ? theme.elevated : .clear))
+                    .overlay(alignment: .bottom) {
+                        if active {
+                            Rectangle().fill(theme.accent).frame(height: 2)
+                        }
                     }
-                }
-                .clipShape(shape)
-                .overlay {
-                    if active && theme.isHighContrast {
-                        shape.strokeBorder(theme.accent, lineWidth: 1.5)
+                    .clipShape(shape)
+                    .overlay {
+                        if active && theme.isHighContrast {
+                            shape.strokeBorder(theme.accent, lineWidth: theme.stateBorder(1.5))
+                        }
                     }
-                }
-                .contentShape(Rectangle())
+                    .contentShape(Rectangle())
+            }
         }
         .buttonStyle(.wholeArea)
         .accessibilityAddTraits(active ? .isSelected : [])
@@ -288,20 +296,22 @@ struct FerroDiskHeader: View {
 
     private var aiButton: some View {
         let active = activePillar == "ai"
-        let shape = RoundedRectangle(cornerRadius: theme.buttonRadius)
+        let shape = ThemeCorners(theme.buttonRadius)
         return Button { navigate("ai_core") } label: {
-            HStack(spacing: 5) {
-                Text("◆")
-                    .font(theme.bodyFont(10))
-                    .foregroundStyle(active ? theme.accentFg : theme.accent)
-                Text("AI")
-                    .font(theme.displayFont(11.5, weight: .regular))
-                    .foregroundStyle(active ? theme.accentFg : theme.textPrimary)
+            StateTheme(isEnabled: !active) { theme in
+                HStack(spacing: 5) {
+                    Text("◆")
+                        .font(theme.bodyFont(10))
+                        .foregroundStyle(active ? theme.accentFg : theme.accent)
+                    Text("AI")
+                        .font(theme.displayFont(11.5, weight: .regular))
+                        .foregroundStyle(active ? theme.accentFg : theme.textPrimary)
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(shape.fill(theme.rowFill(active ? theme.accent : theme.surface)))
+                .overlay(shape.strokeBorder(active ? theme.accent : theme.panelBorder, lineWidth: theme.hairline))
             }
-            .padding(.horizontal, 10)
-            .frame(height: 28)
-            .background(shape.fill(active ? theme.accent : theme.surface))
-            .overlay(shape.strokeBorder(active ? theme.accent : theme.panelBorder))
         }
         .buttonStyle(.wholeArea)
         .fixedSize()
@@ -312,12 +322,15 @@ struct FerroDiskHeader: View {
 
     private var settingsButton: some View {
         Button { navigate("settings") } label: {
-            Image(systemName: "gearshape")
-                .font(theme.bodyFont(13))
-                .foregroundStyle(theme.textSecondary)
-                .frame(width: 28, height: 28)
-                .contentShape(Rectangle())
-                .overlay(RoundedRectangle(cornerRadius: theme.buttonRadius).strokeBorder(theme.panelBorder))
+            StateTheme { theme in
+                Image(systemName: "gearshape")
+                    .font(theme.iconFont(inline: 13))
+                    .foregroundStyle(theme.textSecondary)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+                    .background(ThemeCorners(theme.buttonRadius).fill(theme.rowFill(.clear)))
+                    .overlay(ThemeCorners(theme.buttonRadius).strokeBorder(theme.panelBorder, lineWidth: theme.hairline))
+            }
         }
         .buttonStyle(.wholeArea)
         .accessibilityLabel("Settings")
