@@ -169,15 +169,9 @@ struct InstalledAppRecord: Identifiable, Codable, Sendable, Equatable {
         return ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
     }
 
-    var lastUsedLabel: String {
-        guard let lastUsed else { return "Never opened" }
-        let fmt = RelativeDateTimeFormatter()
-        fmt.unitsStyle = .abbreviated
-        return fmt.localizedString(for: lastUsed, relativeTo: Date())
-    }
-
+    /// An app without a record of use is unknown, not unused.
     var isUnused90Days: Bool {
-        guard let lastUsed else { return true }
+        guard let lastUsed else { return false }
         return Date().timeIntervalSince(lastUsed) >= 90 * 86_400
     }
 }
@@ -2697,7 +2691,7 @@ actor LiveSystemEngine {
                             let lastUsed = Self.readLastUsedDate(atPath: entry.path)
 
                             var fps: [AppFootprintSpec] = [
-                                AppFootprintSpec(label: "Application Bundle", path: entry.path, maxFiles: 250_000),
+                                AppFootprintSpec(label: "The app", path: entry.path, maxFiles: 250_000),
                             ]
                             var extraChecks: [(String, String)] = [
                                 ("Containers", "\(home)/Library/Containers/\(bundleId)"),

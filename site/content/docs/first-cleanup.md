@@ -4,9 +4,9 @@ Rehearse a cleanup, read the receipt, then do it for real.
 
 ## 1. Rehearse
 
-Open **Settings**, then **Safety**, and set **Deletion Mode** to **Dry-Run Only**. In this mode no button in the app can move a file.
+Open **Settings**, then **Safety**, and set **Deletion mode** to **Dry run only**. In this mode no button in the app can move a file.
 
-![The Safety settings. Deletion Mode is set to Dry-Run Only, and protected system paths are always on.](/images/app-safety.avif)
+![The Safety settings. Deletion mode is set to Dry run only, and protected folders are always on.](/images/app-safety.avif)
 
 ## 2. Choose what to clean
 
@@ -33,7 +33,7 @@ It says **Nothing was moved**, and how many items a real run would move. Dry run
 
 ## 4. Do it for real
 
-Set **Deletion Mode** back to **Move to Trash**. The button now says **Reclaim**. Your files go to the Trash, where you can still put them back.
+Set **Deletion mode** back to **Move to Trash**. The button now says **Reclaim**. Your files go to the Trash, where you can still put them back.
 
 **You get the space when you empty the Trash.** Until then the files are still on your disk.
 

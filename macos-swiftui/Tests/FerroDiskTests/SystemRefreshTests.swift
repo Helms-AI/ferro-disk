@@ -25,7 +25,8 @@ final class SystemRefreshTests: XCTestCase {
         XCTAssertEqual(snapshot.rows.map(\.name), ["A", "B", "Z"])
         XCTAssertEqual(snapshot.selected?.id, "Z")
         let filtered = model.appSnapshot(query: "example.B", selectedID: "Z")
-        XCTAssertEqual(filtered.selected?.id, "B")
+        XCTAssertNil(filtered.selected, "A filter must not choose another app")
+        XCTAssertNil(model.appSnapshot(query: "", selectedID: nil).selected, "Nobody has chosen an app yet")
         XCTAssertEqual(filtered.maxBytes, 300)
         XCTAssertNil(model.appSnapshot(query: "empty", selectedID: "Z").selected)
     }
