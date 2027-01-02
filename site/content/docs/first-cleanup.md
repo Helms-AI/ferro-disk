@@ -17,7 +17,7 @@ Go to **Storage**, then **Deep Cleanup**. FerroDisk measures four groups when th
 | Developer & Build Caches | Xcode builds, simulators, Cargo, Homebrew, npm, pnpm, uv and pip | On |
 | System & App Caches | Temporary files that apps and browsers keep for you | On |
 | Diagnostic & Crash Logs | Old logs and crash reports | On |
-| Downloads & Trash Bins | Old installers, and what is already in the Trash | Off |
+| Downloaded Installers | Installers and archives in your Downloads folder | Off |
 
 ![Deep Cleanup with four groups and a switch for each. The button says how much space they hold together.](/images/app-cleanup.avif)
 

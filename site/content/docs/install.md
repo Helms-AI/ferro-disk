@@ -1,14 +1,22 @@
 # Install FerroDisk
 
-Build the app on your own Mac with one command. There is no ready-made download yet.
+Download the app and drag it to your Applications folder.
 
-## What you need
+## Download it
 
-- macOS 14 or later.
-- Xcode or the Xcode command line tools, with Swift 6.
-- Git.
+You need macOS 14 or later and a Mac with Apple silicon.
 
-## Build and open it
+```sh
+curl -fLO https://github.com/Helms-AI/ferro-disk/releases/download/v0.5.0/ferro-disk-0.5.0-macos-arm64.dmg && open ferro-disk-0.5.0-macos-arm64.dmg
+```
+
+Or get it from the [latest release](https://github.com/Helms-AI/ferro-disk/releases/latest). Apple has checked the app, so macOS opens it without a warning.
+
+The first time it opens, FerroDisk also sets up the [tool server for coding agents](agents): it copies `ferrodisk-mcp` to `~/.local/bin` and adds it to the coding agents on your Mac.
+
+## Build it yourself
+
+You need macOS 14 or later, Xcode or its command line tools with Swift 6, and Git.
 
 ```sh
 git clone https://github.com/Helms-AI/ferro-disk && cd ferro-disk && ./install.sh && open dist/FerroDisk.app
@@ -18,7 +26,7 @@ The build takes about a minute on a recent Mac. The app ends up in `dist/FerroDi
 
 ## What the installer changes
 
-The installer does more than build the app. It also sets up the [tool server for coding agents](agents):
+The script `./install.sh` does more than build the app. It also sets up the [tool server for coding agents](agents):
 
 1. It builds and signs `dist/FerroDisk.app`.
 2. It copies `ferrodisk-mcp` to `~/.local/bin`.
@@ -45,6 +53,8 @@ The app does steps 2 and 3 itself the first time it opens, and again after some 
 | `FERRO_CODESIGN_IDENTITY=-` | Signs the app for this Mac only. Without it, the installer uses your Developer ID if you have one. |
 
 ## Update
+
+Download the new version and drag it to Applications again. If you built it yourself:
 
 ```sh
 cd ferro-disk && git pull && ./install.sh
