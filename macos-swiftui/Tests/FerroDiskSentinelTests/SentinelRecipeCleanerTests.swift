@@ -20,12 +20,37 @@ final class SentinelRecipeCleanerTests: XCTestCase {
 
     func testNoRecipeMayCleanUntilTheUserNamesIt() throws {
         let permissions = SentinelRecipePermissions(homeDirectory: home.path)
-        XCTAssertEqual(permissions.allowed(), [])
-        try permissions.allow(["node", "rust"])
+        XCTAssertEqual(permissions.allowed(), [:])
+        try permissions.allow([recipe(id: "node"), recipe(id: "rust")])
         try permissions.stop(["rust"])
-        XCTAssertEqual(permissions.allowed(), ["node"])
+        XCTAssertEqual(Set(permissions.allowed().keys), ["node"])
         try write(".config/ferrodisk/sentinel/recipe-permissions.json", "broken")
-        XCTAssertEqual(permissions.allowed(), [], "A damaged file allows nothing")
+        XCTAssertEqual(permissions.allowed(), [:], "A damaged file allows nothing")
+    }
+
+    func testAnApprovalCoversOnlyWhatTheUserSaw() async throws {
+        let permissions = SentinelRecipePermissions(homeDirectory: home.path)
+        let seen = recipe(folders: ["cache", "more"])
+        try permissions.allow([seen])
+        func covers(_ changed: SentinelRecipe) -> Bool { permissions.allowed()["demo"]?.covers(changed) == true }
+        XCTAssertTrue(covers(seen))
+        XCTAssertTrue(covers(recipe()), "Fewer folders need no new answer")
+        let wider = recipe(folders: ["cache", "more", "new"])
+        XCTAssertFalse(covers(wider), "An update added a folder")
+        XCTAssertFalse(covers(recipe(cleaner: .uvCache)), "An update changed how it cleans")
+
+        XCTAssertEqual(permissions.needingNewAnswer(among: [wider, recipe(id: "other")]), [wider])
+        let screen = Screen()
+        let desk = SentinelAlertDesk(presenter: screen)
+        await desk.askAgain(about: [wider])
+        await desk.askAgain(about: [wider])
+        XCTAssertEqual(screen.alerts.map(\.title), ["Demo"], "One reminder, not one every ten minutes")
+
+        try write("new/file", "x")
+        XCTAssertEqual(clean([wider], approved: [seen]), [])
+        XCTAssertTrue(exists("new/file"))
+        XCTAssertEqual(clean([wider], approved: [wider]).count, 1)
+        XCTAssertFalse(exists("new/file"))
     }
 
     // MARK: Cleaning
@@ -46,7 +71,7 @@ final class SentinelRecipeCleanerTests: XCTestCase {
     func testEveryGuardKeepsTheFiles() throws {
         try write("cache/file", "x")
         let path = home.path + "/cache"
-        XCTAssertEqual(clean([recipe()], allowed: []), [], "Not allowed")
+        XCTAssertEqual(clean([recipe()], approved: []), [], "Not allowed")
         XCTAssertEqual(clean([recipe()], mode: .observeOnly), [], "Only observing")
         XCTAssertEqual(clean([recipe()], mode: .autoTrash), [], "This mode may not delete for good")
         XCTAssertEqual(clean([recipe(.ask)]), [], "The user decides")
@@ -91,7 +116,7 @@ final class SentinelRecipeCleanerTests: XCTestCase {
         ).clean([both]) {
             let firstIsGone = (try? FileManager.default.contentsOfDirectory(atPath: first))?.isEmpty == true
             return SentinelCleaningRules(
-                isEnabled: true, mode: .guardedReclaim, allowed: ["demo"], kept: firstIsGone ? [second] : [])
+                isEnabled: true, mode: .guardedReclaim, allowed: ["demo": SentinelRecipeApproval(both)], kept: firstIsGone ? [second] : [])
         }
         XCTAssertEqual(done.first?.problems.count, 1)
         XCTAssertFalse(exists("first/file"))
@@ -105,7 +130,7 @@ final class SentinelRecipeCleanerTests: XCTestCase {
         config.isEnabled = true
         config.globalMode = .guardedReclaim
         try SentinelProfileStore(homeDirectory: home.path).saveConfig(config)
-        try SentinelRecipePermissions(homeDirectory: home.path).allow(["demo"])
+        try SentinelRecipePermissions(homeDirectory: home.path).allow([recipe()])
         XCTAssertEqual(rules()?.allow(recipe()), true)
         let memory = AppFolders.current.support(home: home.path).appendingPathComponent("machine_memory.json")
         try FileManager.default.createDirectory(at: memory.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -143,7 +168,8 @@ final class SentinelRecipeCleanerTests: XCTestCase {
         config.globalMode = .guardedReclaim
         try SentinelProfileStore(homeDirectory: home.path).saveConfig(config)
         XCTAssertEqual(observer.cleanRecipes(), [], "Not allowed yet")
-        try SentinelRecipePermissions(homeDirectory: home.path).allow(["out"])
+        let out = try XCTUnwrap(SentinelRecipeStore(homeDirectory: home.path).load().recipes.first { $0.id == "out" })
+        try SentinelRecipePermissions(homeDirectory: home.path).allow([out])
 
         let memory = AppFolders.current.support(home: home.path).appendingPathComponent("machine_memory.json")
         let app = MachineMemoryStore(
@@ -246,7 +272,7 @@ final class SentinelRecipeCleanerTests: XCTestCase {
                 try write(String(path.dropFirst(home.path.count + 1)) + "/file", "x")
             }
         }
-        let done = clean(recipes, allowed: Set(recipes.map(\.id)), megabytes: 1_000_000)
+        let done = clean(recipes, megabytes: 1_000_000)
         XCTAssertEqual(done.map(\.recipeId), recipes.map(\.id))
         XCTAssertEqual(done.flatMap(\.problems), [])
     }
@@ -362,20 +388,21 @@ final class SentinelRecipeCleanerTests: XCTestCase {
     }
 
     private func recipe(
-        _ treatment: SentinelRecipeTreatment = .clean, cleaner: SentinelToolAdapter? = nil,
-        proof: Set<SentinelUnknownFolder.Evidence> = []
+        _ treatment: SentinelRecipeTreatment = .clean, id: String = "demo", folders: [String] = ["cache"],
+        cleaner: SentinelToolAdapter? = nil, proof: Set<SentinelUnknownFolder.Evidence> = []
     ) -> SentinelRecipe {
         SentinelRecipe(
-            id: "demo", name: "Demo", area: .tools, treatment: treatment, aboveSizeMB: 100, note: "Gone.",
-            paths: [home.path + "/cache"], busy: ["demo"], cleaner: cleaner, proof: proof)
+            id: id, name: "Demo", area: .tools, treatment: treatment, aboveSizeMB: 100, note: "Gone.",
+            paths: folders.map { home.path + "/" + $0 }, busy: ["demo"], cleaner: cleaner, proof: proof)
     }
 
     private func clean(
-        _ recipes: [SentinelRecipe], allowed: Set<String> = ["demo"], mode: SentinelGlobalMode = .guardedReclaim,
+        _ recipes: [SentinelRecipe], approved: [SentinelRecipe]? = nil, mode: SentinelGlobalMode = .guardedReclaim,
         megabytes: Int64 = 500, probe: Probe = Probe(), executor: any SentinelFileExecutor = Tools(),
         keeping: [String] = [], measuredAt: Date = Date() + 1_000_000, now: Date = Date()
     ) -> [SentinelRecipeCleanup] {
         let space = Space()
+        let allowed = Dictionary(uniqueKeysWithValues: (approved ?? recipes).map { ($0.id, SentinelRecipeApproval($0)) })
         return SentinelRecipeCleaner(
             homeDirectory: home.path, processProbe: probe, executor: executor,
             runsFile: home.appendingPathComponent("runs.json"), freeSpace: { space.next() }, size: { _ in megabytes * 1_048_576 }

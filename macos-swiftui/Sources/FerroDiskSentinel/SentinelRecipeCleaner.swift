@@ -3,6 +3,21 @@ import FerroDiskIdentity
 import FerroDiskScanner
 import Foundation
 
+/// What the user saw when they let a recipe clean by itself.
+public struct SentinelRecipeApproval: Codable, Sendable, Equatable {
+    public let folders: Set<String>
+    let cleaner: SentinelToolAdapter?
+
+    public init(_ recipe: SentinelRecipe) {
+        folders = Set(recipe.paths)
+        cleaner = recipe.cleaner
+    }
+
+    public func covers(_ recipe: SentinelRecipe) -> Bool {
+        cleaner == recipe.cleaner && folders.isSuperset(of: recipe.paths)
+    }
+}
+
 /// The recipes that the user allowed to clean by themselves. Empty until the
 /// user names one, so a recipe added by an update never starts cleaning.
 public struct SentinelRecipePermissions: Sendable {
@@ -14,26 +29,35 @@ public struct SentinelRecipePermissions: Sendable {
     }
 
     /// A missing or damaged file allows nothing.
-    public func allowed() -> Set<String> {
-        (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Set<String>.self, from: $0) } ?? []
+    public func allowed() -> [String: SentinelRecipeApproval] {
+        (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([String: SentinelRecipeApproval].self, from: $0) } ?? [:]
     }
 
-    public func allow(_ ids: Set<String>) throws { try save(allowed().union(ids)) }
-    public func stop(_ ids: Set<String>) throws { try save(allowed().subtracting(ids)) }
+    public func allow(_ recipes: [SentinelRecipe]) throws {
+        try save(allowed().merging(recipes.map { ($0.id, SentinelRecipeApproval($0)) }) { $1 })
+    }
 
-    private func save(_ ids: Set<String>) throws {
+    public func stop(_ ids: Set<String>) throws { try save(allowed().filter { !ids.contains($0.key) }) }
+
+    /// Allowed recipes that changed since, so they wait for the user.
+    public func needingNewAnswer(among recipes: [SentinelRecipe]) -> [SentinelRecipe] {
+        let allowed = allowed()
+        return recipes.filter { $0.treatment == .clean && allowed[$0.id]?.covers($0) == false }
+    }
+
+    private func save(_ approvals: [String: SentinelRecipeApproval]) throws {
         try FileManager.default.createDirectory(
             at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(ids.sorted()).write(to: file, options: .atomic)
+        try JSONEncoder().encode(approvals).write(to: file, options: .atomic)
     }
 }
 
 /// What the user allows at this moment.
 public struct SentinelCleaningRules: Sendable {
-    let allowed: Set<String>
+    let allowed: [String: SentinelRecipeApproval]
     let kept: [String]
 
-    init?(isEnabled: Bool, mode: SentinelGlobalMode, allowed: Set<String>, kept: [String]) {
+    init?(isEnabled: Bool, mode: SentinelGlobalMode, allowed: [String: SentinelRecipeApproval], kept: [String]) {
         guard isEnabled, mode == .guardedReclaim else { return nil }
         self.allowed = allowed
         self.kept = kept.map { URL(fileURLWithPath: $0).standardizedFileURL.path }
@@ -49,7 +73,7 @@ public struct SentinelCleaningRules: Sendable {
     }
 
     func allow(_ recipe: SentinelRecipe) -> Bool {
-        allowed.contains(recipe.id) && !recipe.paths.contains { path in
+        allowed[recipe.id]?.covers(recipe) == true && !recipe.paths.contains { path in
             kept.contains { path == $0 || path.hasPrefix($0 + "/") || $0.hasPrefix(path + "/") }
         }
     }

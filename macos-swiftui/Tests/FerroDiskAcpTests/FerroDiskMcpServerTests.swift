@@ -597,7 +597,10 @@ final class FerroDiskMcpServerTests: XCTestCase {
         }
 
         XCTAssertEqual(try go()["cleans_by_itself"] as? Bool, false)
-        XCTAssertTrue(try call(["action": "allow", "recipe_ids": ["go"]]).isError, "Needs confirm")
+        let unconfirmed = try call(["action": "allow", "recipe_ids": ["go"]])
+        XCTAssertTrue(unconfirmed.isError, "Needs confirm")
+        let goFolders = [home.path + "/Library/Caches/go-build", home.path + "/go/pkg/mod/cache/download"]
+        XCTAssertEqual((unconfirmed.payload["would_clean"] as? [[String: Any]])?.first?["folders"] as? [String], goFolders)
         XCTAssertTrue(try call(["action": "allow", "recipe_ids": ["docker"], "confirm": true]).isError, "Always asks")
         XCTAssertTrue(try call(["action": "allow", "recipe_ids": ["nope"], "confirm": true]).isError)
         XCTAssertEqual(try go()["cleans_by_itself"] as? Bool, false)
@@ -606,6 +609,14 @@ final class FerroDiskMcpServerTests: XCTestCase {
         XCTAssertEqual(allowed.payload["allowed"] as? [String], ["go"])
         XCTAssertEqual((allowed.payload["still_needed"] as? [String])?.count, 2, "The guard is off and only observes")
         XCTAssertEqual(try go()["cleans_by_itself"] as? Bool, true)
+
+        // As if an update had added the second folder.
+        try Data(#"{"go":{"folders":["\#(goFolders[0])"]}}"#.utf8)
+            .write(to: home.appendingPathComponent(".config/ferrodisk/sentinel/recipe-permissions.json"))
+        let waiting = try XCTUnwrap((try call([:]).payload["needs_new_answer"] as? [[String: Any]])?.first)
+        XCTAssertEqual(waiting["id"] as? String, "go")
+        XCTAssertEqual(waiting["new_folders"] as? [String], [goFolders[1]])
+        XCTAssertEqual(try go()["cleans_by_itself"] as? Bool, false)
         XCTAssertEqual(try call(["action": "stop", "recipe_ids": ["go"]]).payload["allowed"] as? [String], [])
 
         let work = home.appendingPathComponent("work").path

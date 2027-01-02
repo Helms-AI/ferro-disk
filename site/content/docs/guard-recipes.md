@@ -37,6 +37,8 @@ Every recipe starts switched off, including those that an update adds. To allow 
 1. Turn on the [background guard](guard) and set it to **Guarded Reclaim**.
 2. Name the recipe to your coding agent: “Let the FerroDisk recipe `node` clean by itself.”
 
+Your answer covers only the folders the recipe names at that time. If an update adds a folder or changes how the recipe cleans, it stops cleaning by itself. You get a reminder, at most once a week, until you allow it again or stop it.
+
 Only recipes marked “Can be cleaned” can be allowed. To end it, ask your agent to stop the recipe.
 
 The guard checks allowed recipes about every 10 minutes. It cleans one only if all of these are true:

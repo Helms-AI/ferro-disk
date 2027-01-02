@@ -328,6 +328,11 @@ public actor SentinelObserver {
         return SentinelRecipeSurvey { index?.subtreeTotals(atPath: $0)?.bytes }.run(recipes)
     }
 
+    public nonisolated func recipesNeedingNewAnswer() -> [SentinelRecipe] {
+        SentinelRecipePermissions(homeDirectory: homeDirectory)
+            .needingNewAnswer(among: SentinelRecipeStore(homeDirectory: homeDirectory).load().recipes)
+    }
+
     /// Cleans the recipes the user allowed. Blocks until it is done, so call it
     /// from a background task.
     public nonisolated func cleanRecipes() -> [SentinelRecipeCleanup] {

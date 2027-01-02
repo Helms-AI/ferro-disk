@@ -156,6 +156,7 @@ private actor SentinelDaemonRuntime {
             let done = observer.cleanRecipes()
             await pipeline.record(done)
             await alertDesk.report(done)
+            await alertDesk.askAgain(about: observer.recipesNeedingNewAnswer())
             await self?.finishedCleaning()
         }
     }

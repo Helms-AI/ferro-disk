@@ -214,7 +214,7 @@ enum SentinelMcpTools {
             ],
             [
                 "name": "ferro_sentinel_recipes",
-                "description": "Check this Mac against Sentinel's recipes: known things that fill a disk, such as package caches, build data, AI models, virtual machines and backups. Actions: report (default, changes nothing), allow (lets recipes clean by themselves, which deletes files for good), stop (ends that), remember (saves the user's decision about a folder as a recipe; clean also lets it clean by itself). Use allow and remember only after the user decided, recipe by recipe. Never decide for them.",
+                "description": "Check this Mac against Sentinel's recipes: known things that fill a disk, such as package caches, build data, AI models, virtual machines and backups. Actions: report (default, changes nothing), allow (lets recipes clean the folders they name now by themselves, which deletes files for good), stop (ends that), remember (saves the user's decision about a folder as a recipe; clean also lets it clean by itself). Use allow and remember only after the user decided, recipe by recipe. Never decide for them.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
@@ -744,7 +744,7 @@ enum SentinelMcpTools {
             stillNeeded.append("Set the guard to Guarded Reclaim, the only mode that may delete for good.")
         }
         func allowedReply(_ extra: [String: Any] = [:]) -> (payload: [String: Any], isError: Bool) {
-            (extra.merging(["allowed": permissions.allowed().sorted(), "still_needed": stillNeeded]) { $1 }, false)
+            (extra.merging(["allowed": permissions.allowed().keys.sorted(), "still_needed": stillNeeded]) { $1 }, false)
         }
         let needsUser = "Ask the user to decide, then call again with confirm=true."
         do {
@@ -752,12 +752,18 @@ enum SentinelMcpTools {
             case "", "report":
                 return await reportRecipes(store.load(), permissions: permissions, stillNeeded: stillNeeded, observer: observer)
             case "allow":
-                let cleanable = Set(store.load().recipes.filter { $0.treatment == .clean }.map(\.id))
-                guard !args.recipeIds.isEmpty, args.recipeIds.isSubset(of: cleanable) else {
-                    return (["error": "recipe_ids may only name recipes with treatment clean: \(cleanable.sorted().joined(separator: ", "))."], true)
+                let cleanable = store.load().recipes.filter { $0.treatment == .clean }
+                let named = cleanable.filter { args.recipeIds.contains($0.id) }
+                guard !named.isEmpty, named.count == args.recipeIds.count else {
+                    return (["error": "recipe_ids may only name recipes with treatment clean: \(cleanable.map(\.id).joined(separator: ", "))."], true)
                 }
-                guard args.confirm else { return (["error": needsUser], true) }
-                try permissions.allow(args.recipeIds)
+                guard args.confirm else {
+                    return ([
+                        "error": "Show the user what each recipe may delete for good. \(needsUser)",
+                        "would_clean": named.map { ["id": $0.id, "folders": $0.paths, "note": $0.note] as [String: Any] },
+                    ], true)
+                }
+                try permissions.allow(named)
                 return allowedReply()
             case "stop":
                 try permissions.stop(args.recipeIds)
@@ -769,7 +775,7 @@ enum SentinelMcpTools {
                 }
                 guard args.confirm else { return (["error": needsUser], true) }
                 let recipe = try store.remember(path, as: treatment, aboveGigabytes: args.limitGigabytes, note: note)
-                if treatment == .clean { try permissions.allow([recipe.id]) } else { try permissions.stop([recipe.id]) }
+                if treatment == .clean { try permissions.allow([recipe]) } else { try permissions.stop([recipe.id]) }
                 return allowedReply(["recipe_id": recipe.id])
             default:
                 return (["error": "Unknown action '\(args.action)'. Use report, allow, stop or remember."], true)
@@ -786,10 +792,15 @@ enum SentinelMcpTools {
     ) async -> (payload: [String: Any], isError: Bool) {
         let found = await observer.surveyRecipes(loaded.recipes)
         let allowed = permissions.allowed()
+        let changed = permissions.needingNewAnswer(among: loaded.recipes)
         return ([
             "report_only": true,
             "recipe_count": loaded.recipes.count,
             "still_needed": stillNeeded,
+            // Paused since an update, until the user allows them again.
+            "needs_new_answer": changed.map { recipe in
+                ["id": recipe.id, "new_folders": recipe.paths.filter { allowed[recipe.id]?.folders.contains($0) != true }] as [String: Any]
+            },
             "found": found.map { finding in
                 [
                     "id": finding.recipe.id, "name": finding.recipe.name, "area": finding.recipe.area.rawValue,
@@ -797,7 +808,7 @@ enum SentinelMcpTools {
                     "state": finding.state.rawValue, "bytes": finding.bytes,
                     "size": FerroSystemDossier.formatBytes(finding.bytes),
                     "limit": FerroSystemDossier.formatBytes(finding.recipe.aboveSizeMB * 1_048_576),
-                    "cleans_by_itself": finding.recipe.treatment == .clean && allowed.contains(finding.recipe.id),
+                    "cleans_by_itself": finding.recipe.treatment == .clean && allowed[finding.recipe.id]?.covers(finding.recipe) == true,
                     "busy_with": finding.busyWith, "folders": json(finding.folders),
                 ] as [String: Any]
             },
