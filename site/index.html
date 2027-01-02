@@ -81,10 +81,10 @@
           </fieldset>
           <div class="screens">
             <figure data-screen="map"><img src="/images/app-map.avif" alt="A ring of eight folders. Movies, 3.56 GB, is the largest and is red. A list gives each size." width="2440" height="1520" loading="lazy" /><figcaption>Each piece is a folder. <a href="docs/disk-map/">Read the map</a></figcaption></figure>
-            <figure data-screen="cleanup" hidden><img src="/images/app-cleanup.avif" alt="Four groups of caches with a switch for each, and a button that says Reclaim 1.45 GB." width="2437" height="1516" loading="lazy" /><figcaption>Downloads start switched off. <a href="docs/first-cleanup/">Try a cleanup</a></figcaption></figure>
-            <figure data-screen="large" hidden><img src="/images/app-large.avif" alt="Fourteen files over 100 MB, largest first, with details of the chosen film." width="2437" height="1516" loading="lazy" /><figcaption>Press space for Quick Look. <a href="docs/large-files/">Find large files</a></figcaption></figure>
+            <figure data-screen="cleanup" hidden><img src="/images/app-cleanup.avif" alt="Four groups with a switch for each, and a button that says Reclaim 874 MB." width="2440" height="1520" loading="lazy" /><figcaption>Downloads start switched off. <a href="docs/first-cleanup/">Try a cleanup</a></figcaption></figure>
+            <figure data-screen="large" hidden><img src="/images/app-large.avif" alt="Thirteen files of 100 MB or more, largest first, with details of the chosen film." width="2440" height="1520" loading="lazy" /><figcaption>Press space for Quick Look. <a href="docs/large-files/">Find large files</a></figcaption></figure>
             <figure data-screen="duplicates" hidden><img src="/images/app-duplicates.avif" alt="Two identical archives. The newest is marked Kept." width="2440" height="1520" loading="lazy" /><figcaption>Every byte has to match. <a href="docs/duplicates/">Remove duplicates</a></figcaption></figure>
-            <figure data-screen="sentinel" hidden><img src="/images/app-sentinel.avif" alt="The background guard, switched off, with five of its jobs set to Observe and Alert." width="2437" height="1516" loading="lazy" /><figcaption>Off until you turn it on. <a href="docs/guard/">Set up the guard</a></figcaption></figure>
+            <figure data-screen="sentinel" hidden><img src="/images/app-sentinel.avif" alt="The background guard, switched off, with its nine jobs. Each one says that it only tells you." width="2440" height="1520" loading="lazy" /><figcaption>Off until you turn it on. <a href="docs/guard/">Set up the guard</a></figcaption></figure>
           </div>
         </div>
       </section>
@@ -161,15 +161,15 @@
       </section>
 
       <section id="install" class="end" data-theme="dark">
-        <h2>Build it on your Mac</h2>
-        <p>You need macOS 14 and the Xcode command line tools. It takes about a minute.</p>
-        <div class="line"><pre tabindex="0"><code>git clone https://github.com/Helms-AI/ferro-disk &amp;&amp; cd ferro-disk &amp;&amp; ./install.sh &amp;&amp; open dist/FerroDisk.app</code></pre><button type="button" data-copy>Copy</button></div>
+        <h2>Get it for your Mac</h2>
+        <p>You need macOS 14 and Apple silicon. Open the disk image and drag FerroDisk to Applications.</p>
+        <div class="line"><pre tabindex="0"><code>curl -fLO https://github.com/Helms-AI/ferro-disk/releases/download/v0.5.0/ferro-disk-0.5.0-macos-arm64.dmg &amp;&amp; open ferro-disk-0.5.0-macos-arm64.dmg</code></pre><button type="button" data-copy>Copy</button></div>
         <p class="note">This also adds FerroDisk’s tools to the coding agents on your Mac. <a href="docs/agents/#take-the-tools-out-again">How to take them out</a></p>
         <nav class="next" aria-label="Documentation">
           <a href="docs/first-cleanup/"><strong>Your first cleanup</strong>Rehearse it, read the receipt, then do it.</a>
           <a href="docs/developer-files/"><strong>Clear developer files</strong>What is safe, and how to rebuild it.</a>
           <a href="docs/guard/"><strong>Background guard</strong>A warning before the disk is full.</a>
-          <a href="docs/agent-tools/"><strong>Every agent tool</strong>All 21, and what each can change.</a>
+          <a href="docs/agent-tools/"><strong>Every agent tool</strong>All 25, and what each can change.</a>
         </nav>
       </section>
     </main>

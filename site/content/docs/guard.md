@@ -4,7 +4,7 @@ Let FerroDisk watch the disk while you work, and tell you before it fills up.
 
 The guard is called **Sentinel Disk Protector** in the app. **It is off until you turn it on.**
 
-![The guard with its list of jobs. The guard is off, and every job is set to Observe & Alert.](/images/app-sentinel.avif)
+![Sentinel with its list of jobs. Sentinel is off, and every job says that it only tells you.](/images/app-sentinel.avif)
 
 ## Turn it on
 
