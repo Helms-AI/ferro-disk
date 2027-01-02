@@ -158,7 +158,10 @@ final class FerroDiskMcpServerTests: XCTestCase {
 
         let initRes = byId[1]?["result"] as? [String: Any]
         XCTAssertEqual(initRes?["protocolVersion"] as? String, "2024-11-05")
-        XCTAssertEqual((initRes?["serverInfo"] as? [String: Any])?["version"] as? String, "0.4.0")
+        let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let product = try String(contentsOf: repository.appendingPathComponent("VERSION"), encoding: .utf8)
+        XCTAssertEqual((initRes?["serverInfo"] as? [String: Any])?["version"] as? String, product.trimmingCharacters(in: .whitespacesAndNewlines))
         XCTAssertNotNil(byId[2]?["result"])
 
         let tools = (byId[3]?["result"] as? [String: Any])?["tools"] as? [[String: Any]] ?? []

@@ -1,12 +1,13 @@
 import Darwin
 import FerroDiskAcp
+import FerroDiskIdentity
 import FerroDiskScanner
 import FerroDiskSentinel
 import Foundation
 
 // MARK: - ferrodisk-sentinel Background Daemon (SMAppService.agent)
 
-private let daemonVersion = "0.4.0"
+private let daemonVersion = BuildIdentity.version
 
 private actor SentinelDaemonRuntime {
     private let startedAt = Date()

@@ -1,5 +1,6 @@
 import CoreServices
 import Darwin
+import FerroDiskIdentity
 import Foundation
 
 // MARK: - Public Value Models
@@ -244,11 +245,7 @@ public struct IndexReconcileResult: Sendable, Equatable {
 
 public enum VolumeIndexSnapshotStore {
     public static func defaultDirectoryURL() -> URL {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
-        return appSupport
-            .appendingPathComponent("FerroDisk", isDirectory: true)
-            .appendingPathComponent("indexes", isDirectory: true)
+        AppFolders.current.support().appendingPathComponent("indexes", isDirectory: true)
     }
 
     public static func snapshotURL(forRootPath rootPath: String, baseDirectory: URL? = nil) -> URL {

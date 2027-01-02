@@ -1,5 +1,6 @@
 import AppKit
 import FerroDiskAcp
+import FerroDiskIdentity
 import FerroDiskScanner
 import FerroDiskSentinel
 import SwiftUI
@@ -1799,7 +1800,7 @@ private struct SentinelStarterLibrarySheet: View {
                     Text("Starter & Heavyweight Templates")
                         .font(theme.displayFont(16, weight: .bold))
                         .foregroundStyle(theme.textPrimary)
-                    Text("Clone any template into ~/.config/ferrodisk/sentinel/profiles/ in safe Observe & Alert mode.")
+                    Text("Clone any template into ~/.config/\(AppFolders.current.settings().lastPathComponent)/sentinel/profiles/ in safe Observe & Alert mode.")
                         .font(theme.bodyFont(12))
                         .foregroundStyle(theme.textMuted)
                 }

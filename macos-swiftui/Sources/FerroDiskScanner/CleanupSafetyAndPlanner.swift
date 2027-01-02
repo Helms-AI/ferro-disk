@@ -1,4 +1,5 @@
 import Darwin
+import FerroDiskIdentity
 import Foundation
 
 // MARK: - Shared Protected-Path Safety Policy & Full Disk Access Probe
@@ -523,8 +524,7 @@ public actor CleanupPlanTokenStore {
     }
 
     public static func defaultHistoryURL(homeDirectory: String = NSHomeDirectory()) -> URL {
-        URL(fileURLWithPath: homeDirectory)
-            .appendingPathComponent("Library/Application Support/FerroDisk/history.json")
+        AppFolders.current.support(home: homeDirectory).appendingPathComponent("history.json")
     }
 
     private func pruneExpired() {

@@ -1,4 +1,5 @@
 import Darwin
+import FerroDiskIdentity
 import FerroDiskScanner
 import FerroDiskSentinel
 import Foundation
@@ -6,7 +7,7 @@ import os
 
 /// Runs the disk index in its own process and answers control requests.
 public actor IndexService {
-    public static let version = "0.4.1"
+    public static let version = BuildIdentity.version
     private static let log = Logger(subsystem: "ai.helms.ferrodisk", category: "IndexService")
 
     private let paths: IndexServicePaths

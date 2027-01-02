@@ -30,7 +30,7 @@ extension FerroAppModel {
                     if nextStatus == .requiresApproval {
                         self.showToast("Sentinel enabled — approve FerroDisk in System Settings → Login Items.")
                     } else if nextStatus == .notFound {
-                        self.showToast("Sentinel enabled in config (Observe & Alert); run ./install.sh to bundle Login Item.")
+                        self.showToast("Sentinel is on in Observe & Alert. Open the installed FerroDisk app to run it in the background.")
                     } else {
                         self.showToast("Sentinel enabled in \(self.sentinelConfig.globalMode.displayLabel) mode.")
                     }

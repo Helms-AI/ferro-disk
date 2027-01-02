@@ -1,3 +1,4 @@
+import FerroDiskIdentity
 import Foundation
 
 // MARK: - On-Device Machine Memory Contracts
@@ -159,18 +160,13 @@ public actor MachineMemoryStore {
         if let persistenceURL {
             self.persistenceURL = persistenceURL
         } else {
-            let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-                ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
-            self.persistenceURL = appSupport
-                .appendingPathComponent("FerroDisk", isDirectory: true)
-                .appendingPathComponent("machine_memory.json")
+            self.persistenceURL = AppFolders.current.support().appendingPathComponent("machine_memory.json")
         }
 
         if let learnedRulesTomlURL {
             self.learnedRulesTomlURL = learnedRulesTomlURL
         } else {
-            self.learnedRulesTomlURL = URL(fileURLWithPath: NSHomeDirectory())
-                .appendingPathComponent(".config/ferrodisk/learned-rules.toml")
+            self.learnedRulesTomlURL = AppFolders.current.settings().appendingPathComponent("learned-rules.toml")
         }
     }
 

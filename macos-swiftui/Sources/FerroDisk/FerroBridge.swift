@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import FerroDiskAcp
+import FerroDiskIdentity
 import FerroDiskIndexing
 import FerroDiskScanner
 import FerroDiskSentinel
@@ -502,7 +503,7 @@ final class FerroAppModel {
         sentinelProposals.filter { $0.state == .pendingApproval }.count
     }
     private static let mcpAutoInstallVersionKey = "ferro.mcpAutoInstallVersion"
-    private static let currentMcpSchemaVersion = "0.4.0"
+    private static let currentMcpSchemaVersion = BuildIdentity.version
 
     private let memoryStore = MachineMemoryStore()
     private let voicePort = VoiceProfilePort()
@@ -3197,7 +3198,9 @@ final class FerroAppModel {
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let registrar = HarnessMcpRegistrar()
             let canonicalExists = FileManager.default.isExecutableFile(atPath: registrar.canonicalBinaryURL.path)
-            let needsInstall = forceInstall || (lastInstalledVersion != targetVersion) || !canonicalExists
+            // A preview never replaces the command and harness entries of the normal app.
+            let needsInstall = !AppFolders.current.isPreview
+                && (forceInstall || (lastInstalledVersion != targetVersion) || !canonicalExists)
 
             let report: HarnessMcpSyncReport
             var didInstall = false
@@ -4146,9 +4149,7 @@ final class FerroAppModel {
             if let customURL {
                 url = customURL
             } else {
-                let appSup = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-                    ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-                url = appSup.appendingPathComponent("FerroDisk/history.json")
+                url = AppFolders.current.support().appendingPathComponent("history.json")
             }
             var existing: [OperationRecord] = []
             if let data = try? Data(contentsOf: url),
