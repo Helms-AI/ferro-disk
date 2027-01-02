@@ -1,7 +1,7 @@
 schema_version = 1
 id = "runaway-growth-sentinel"
 name = "Runaway Growth Sentinel"
-description = "Watches root.ferroidx for sudden velocity spikes (> 5 GiB/hr or > 50k inodes/hr) with jump-to-AI-Detective alerts."
+description = "Warns you when any folder suddenly grows very fast."
 category = "headroom"
 enabled = true
 priority = 10

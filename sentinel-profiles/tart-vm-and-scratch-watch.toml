@@ -1,7 +1,7 @@
 schema_version = 1
 id = "tart-vm-and-scratch-watch"
 name = "Tart VM & Scratch Watch"
-description = "Opt-in heavyweight template tracking stopped Tart VMs (APFS CoW clones), /private/tmp/claude-501 scratch, migration backups (keeping secrets/), and large driver archives."
+description = "Watches stopped virtual machines, scratch folders and old migration backups."
 category = "snapshots"
 enabled = false
 priority = 55

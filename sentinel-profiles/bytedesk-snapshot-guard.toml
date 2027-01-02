@@ -1,7 +1,7 @@
 schema_version = 1
 id = "bytedesk-snapshot-guard"
 name = "ByteDesk Snapshot Guard"
-description = "Opt-in heavyweight template tracking ~/.config/bytedesk-* snapshot subdirectories with hard secrets and key exclusions."
+description = "Watches the snapshot folders of ByteDesk in ~/.config, and never touches secrets or keys."
 category = "snapshots"
 enabled = false
 priority = 40

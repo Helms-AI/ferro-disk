@@ -1,7 +1,7 @@
 schema_version = 1
 id = "inode-and-temp-guard"
 name = "Inode & Temp Pressure Guard"
-description = "Detects /private/var/folders T/ nlink saturation and Chrome code_sign_clone APFS inode storms."
+description = "Watches temporary folders that fill up with a very large number of files."
 category = "temp_inodes"
 enabled = true
 priority = 15

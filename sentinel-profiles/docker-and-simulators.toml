@@ -1,7 +1,7 @@
 schema_version = 1
 id = "docker-and-simulators"
 name = "Docker & Xcode Simulators"
-description = "Tracks Docker.raw build cache, duplicate iOS SimRuntimes, and unused Shutdown simulator devices using allowlisted adapters."
+description = "Watches Docker's build cache and iOS simulators that you no longer use."
 category = "caches"
 enabled = true
 priority = 30

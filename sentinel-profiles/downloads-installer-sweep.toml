@@ -1,7 +1,7 @@
 schema_version = 1
 id = "downloads-installer-sweep"
 name = "Downloads Installer Sweep"
-description = "Finds ~/Downloads .dmg and .pkg installers older than 14 days for apps already installed in /Applications."
+description = "Finds installers in Downloads that are over 14 days old, for apps you already have."
 category = "installers"
 enabled = true
 priority = 35

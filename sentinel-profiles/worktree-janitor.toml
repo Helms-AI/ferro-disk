@@ -1,7 +1,7 @@
 schema_version = 1
 id = "worktree-janitor"
 name = "Git Worktree Janitor"
-description = "Watches ~/.worktrees and Antigravity worktrees with strict clean, merged, unpushed, and open-FD safety gates."
+description = "Finds old Git worktrees whose work is committed and merged."
 category = "worktrees"
 enabled = true
 priority = 25

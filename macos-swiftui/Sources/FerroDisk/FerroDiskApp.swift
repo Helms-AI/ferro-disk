@@ -158,7 +158,7 @@ struct FerroRootShell: View {
         case "storage": return [("Deep Cleanup", "storage_cleanup"), ("Disk Sunburst", "storage_sunburst")]
         case "files": return [("Large Files", "files_large"), ("Duplicates", "files_duplicates")]
         case "system": return [("Processes", "system_processes"), ("Apps", "system_apps"), ("Startup", "system_startup"), ("Health", "system_health")]
-        case "sentinel": return [("Overview", "sentinel_overview"), ("Profiles", "sentinel_profiles"), ("Proposals", "sentinel_proposals"), ("Playbooks", "sentinel_playbooks"), ("Activity", "sentinel_activity")]
+        case "sentinel": return [("Overview", "sentinel_overview"), ("Jobs", "sentinel_profiles"), ("Suggestions", "sentinel_proposals"), ("Playbooks", "sentinel_playbooks"), ("Log", "sentinel_activity")]
         default: return nil
         }
     }

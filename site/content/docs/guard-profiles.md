@@ -21,7 +21,7 @@ Ten come with the app. Seven are on and three are off, and none of them moves a 
 
 ## Make your own
 
-Go to **Sentinel**, then **Profiles**. Start from one of these jobs, import a file, or describe what you want in a sentence and check the draft. Your jobs are saved in `~/.config/ferrodisk/sentinel/profiles/`.
+Go to **Sentinel**, then **Jobs**, and select **New job**. Start from an example, import a file, or describe what you want in a sentence and check the draft. Your jobs are saved in `~/.config/ferrodisk/sentinel/profiles/`.
 
 ## What is in the file
 
@@ -78,7 +78,7 @@ A trigger fires when any of its limits is reached. Without a limit, any growth i
 
 A `notify_only` job never waits for builds, file age or the budget, because it doesn't touch your files. The same alert repeats only after `cooldown_minutes`, and never within 15 minutes.
 
-A job can’t run a command of your choice. `tool_adapter` only accepts cleaners from a fixed list: Homebrew, uv, npm, Go, Docker and Xcode simulators. A job that points at a protected system folder is refused.
+A job can’t run a command of your choice. `tool_adapter` runs only in Guarded Reclaim, and only accepts cleaners from a fixed list: Homebrew, uv, npm, Go, Docker and Xcode simulators. A job that points at a protected system folder is refused.
 
 ## Check it
 

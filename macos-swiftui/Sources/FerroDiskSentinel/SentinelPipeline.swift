@@ -344,13 +344,18 @@ public actor SentinelGuardedPipeline {
             totalMatchedFiles += candidate.fileCount
 
             var didExecute = false
-            var outcomeLabel = dryRun ? "Dry-Run Match" : "Observed (Alert Only)"
+            let wouldAct = profile.action.changesFiles(in: effectiveMode)
+            var outcomeLabel = switch (dryRun, wouldAct) {
+            case (true, true): "It would act on this"
+            case (true, false): "It would tell you about this"
+            case (false, _): "Told you, and changed nothing"
+            }
 
             if willMutate {
                 do {
                     switch profile.action.kind {
                     case .notifyOnly:
-                        outcomeLabel = "Observed (Alert Only)"
+                        outcomeLabel = "Told you, and changed nothing"
                     case .pruneGitWorktrees:
                         // Git removal bypasses the Trash, so Auto-Trash only reports it.
                         if effectiveMode == .guardedReclaim {
@@ -358,9 +363,9 @@ public actor SentinelGuardedPipeline {
                             didExecute = true
                             totalReclaimedBytes += candidate.bytes
                             mutatedProfiles.insert(profile.id)
-                            outcomeLabel = "Removed worktree, kept branch"
+                            outcomeLabel = "Removed the worktree for good and kept its branch"
                         } else {
-                            outcomeLabel = "Observed (removal needs Guarded Reclaim)"
+                            outcomeLabel = "Told you only. Removing a worktree needs Guarded Reclaim"
                         }
                     case .trashPaths:
                         try executor.trashItem(atPath: stdPath)
@@ -374,16 +379,19 @@ public actor SentinelGuardedPipeline {
                             didExecute = true
                             totalReclaimedBytes += candidate.bytes
                             mutatedProfiles.insert(profile.id)
-                            outcomeLabel = "Unlinked Cache"
+                            outcomeLabel = "Deleted for good"
                         } else {
                             try executor.trashItem(atPath: stdPath)
                             didExecute = true
                             totalReclaimedBytes += candidate.bytes
                             mutatedProfiles.insert(profile.id)
-                            outcomeLabel = "Moved to Trash (Auto-Trash Safe cap)"
+                            outcomeLabel = "Moved to Trash"
                         }
                     case .toolAdapter:
-                        if let adapter = profile.action.adapter {
+                        // A tool's own cleaner bypasses the Trash too.
+                        if effectiveMode != .guardedReclaim {
+                            outcomeLabel = "Told you only. This cleaner needs Guarded Reclaim"
+                        } else if let adapter = profile.action.adapter {
                             let summary = try executor.runToolAdapter(adapter, dryRun: false)
                             didExecute = true
                             totalReclaimedBytes += candidate.bytes

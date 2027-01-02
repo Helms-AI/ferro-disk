@@ -1,7 +1,7 @@
 schema_version = 1
 id = "dev-cache-hygiene"
 name = "Developer Cache Hygiene"
-description = "Monitors Clang ModuleCache, Xcode DerivedData, npm, uv, Homebrew, Go, and Gradle rebuildable caches."
+description = "Watches caches that your tools can rebuild: Xcode, npm, uv, Homebrew, Go and Gradle."
 category = "caches"
 enabled = true
 priority = 20
