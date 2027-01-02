@@ -16,6 +16,7 @@ private actor SentinelDaemonRuntime {
     private let pipeline: SentinelGuardedPipeline
     private let simulator: SentinelDryRunSimulator
     private let powerProbe: DarwinPowerProbe
+    private let alertDesk = SentinelAlertDesk(presenter: AppAlertPresenter())
     private let kqueueWatcher = SentinelKqueueWatcher()
     private let headlessWatcher = SentinelHeadlessWatcher()
 
@@ -77,6 +78,8 @@ private actor SentinelDaemonRuntime {
     func runTick() async -> SentinelObservationReport {
         config = profileStore.loadConfig()
         latestHeadroom = await observer.readHeadroom()
+        // A full disk matters most when the Mac is busy, so this comes before the pauses.
+        if config.isEnabled { await alertDesk.reportLowSpace(latestHeadroom, profiles: profiles) }
 
         if config.pauseOnBattery && !powerProbe.isOnAcPower() {
             pausedReason = "Paused on battery power"
@@ -101,7 +104,7 @@ private actor SentinelDaemonRuntime {
         }
         pausedReason = nil
 
-        let report = await observer.observeLiveIndex()
+        let report = await observer.observeLiveIndex(for: config.isEnabled ? profiles : [])
         latestHeadroom = report.headroom ?? latestHeadroom
 
         var candidates = report.candidates
@@ -110,12 +113,13 @@ private actor SentinelDaemonRuntime {
             candidates += await observer.sweepWorktrees(for: profiles)
         }
         if config.isEnabled && !candidates.isEmpty {
-            _ = await pipeline.evaluate(
+            let outcome = await pipeline.evaluate(
                 candidates: candidates,
                 profiles: profiles,
                 globalMode: config.globalMode,
                 dryRun: false
             )
+            await alertDesk.report(outcome.matched)
         }
         return report
     }
@@ -199,12 +203,13 @@ private actor SentinelDaemonRuntime {
             return SentinelCandidate(path: path, bytes: bytes, fileCount: 1, modifiedAt: mtime, source: .pathWatch)
         }
         guard !candidates.isEmpty else { return }
-        _ = await pipeline.evaluate(
+        let outcome = await pipeline.evaluate(
             candidates: candidates,
             profiles: profiles,
             globalMode: config.globalMode,
             dryRun: false
         )
+        await alertDesk.report(outcome.matched)
     }
 
     private func readPendingProposalCount() -> Int {

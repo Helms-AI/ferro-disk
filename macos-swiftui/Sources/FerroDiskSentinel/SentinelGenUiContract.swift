@@ -124,6 +124,7 @@ public enum SentinelProfileKeyPathBinder {
                 case "path_glob": return .string(trigger.pathGlob ?? "")
                 case "min_growth_mb": return .int(trigger.minGrowthMB ?? 0)
                 case "min_inode_delta": return .int(trigger.minInodeDelta ?? 0)
+                case "above_size_mb": return .int(trigger.aboveSizeMB ?? 0)
                 case "window_hours": return .int(Int64(trigger.windowHours ?? 24))
                 case "headroom_below_percent": return .double(trigger.headroomBelowPercent ?? 15.0)
                 case "interval_minutes": return .int(Int64(trigger.intervalMinutes ?? 60))
@@ -250,6 +251,11 @@ public enum SentinelProfileKeyPathBinder {
                     throw SentinelValidationError.invalidFieldValue(keyPath, "expected integer")
                 }
                 candidate.triggers[idx].minInodeDelta = max(1, v)
+            case "above_size_mb":
+                guard let v = intValue(value) else {
+                    throw SentinelValidationError.invalidFieldValue(keyPath, "expected integer")
+                }
+                candidate.triggers[idx].aboveSizeMB = max(1, v)
             case "window_hours":
                 guard let v = intValue(value) else {
                     throw SentinelValidationError.invalidFieldValue(keyPath, "expected integer")
@@ -299,6 +305,7 @@ public enum SentinelProfileKeyPathBinder {
             if a.pathGlob != b.pathGlob { changed.append("triggers[\(i)].path_glob") }
             if a.minGrowthMB != b.minGrowthMB { changed.append("triggers[\(i)].min_growth_mb") }
             if a.minInodeDelta != b.minInodeDelta { changed.append("triggers[\(i)].min_inode_delta") }
+            if a.aboveSizeMB != b.aboveSizeMB { changed.append("triggers[\(i)].above_size_mb") }
             if a.windowHours != b.windowHours { changed.append("triggers[\(i)].window_hours") }
             if a.headroomBelowPercent != b.headroomBelowPercent { changed.append("triggers[\(i)].headroom_below_percent") }
             if a.intervalMinutes != b.intervalMinutes { changed.append("triggers[\(i)].interval_minutes") }

@@ -213,8 +213,9 @@ public enum SentinelCloudStorageGuard {
 // MARK: - Live Darwin Process & Open-Handle Probe (`libproc` + `getfsstat`)
 
 public struct DarwinProcessProbe: SentinelProcessProbe {
-    private static let guardedBuildNames: Set<String> = [
-        "swift-frontend", "swift-test", "cargo", "rustc", "workerd", "tail", "xcodebuild",
+    /// `go` runs for as long as the compilers and tests it starts.
+    public static let guardedBuildNames: Set<String> = [
+        "swift-build", "swift-frontend", "swift-test", "cargo", "rustc", "go", "workerd", "xcodebuild",
     ]
 
     public init() {}
