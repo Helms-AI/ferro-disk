@@ -1,3 +1,4 @@
+import FerroDiskIdentity
 import FerroDiskScanner
 import FerroDiskSentinel
 import Foundation
@@ -7,7 +8,7 @@ import os
 /// otherwise the app does. The writer lock keeps them from doing both.
 public actor DiskIndexAccess: DiskIndexReading {
     public static let shared = DiskIndexAccess()
-    public static let servicePlistName = "ai.helms.ferrodisk.indexer.plist"
+    public static let servicePlistName = AppFolders.current.service("indexer")
 
     public enum Host: Sendable, Equatable { case none, app, service }
 

@@ -1,3 +1,4 @@
+import FerroDiskIdentity
 import FerroDiskScanner
 import Foundation
 
@@ -76,8 +77,8 @@ public struct SentinelRecipeStore: Sendable {
     ) {
         self.bundledDirectory = bundledDirectory
         self.rulesDirectory = rulesDirectory
-        self.userDirectory = userDirectory ?? URL(fileURLWithPath: homeDirectory)
-            .appendingPathComponent(".config/ferrodisk/sentinel/recipes", isDirectory: true)
+        self.userDirectory = userDirectory ?? AppFolders.current.settings(home: homeDirectory)
+            .appendingPathComponent("sentinel/recipes", isDirectory: true)
         self.homeDirectory = homeDirectory
     }
 

@@ -1,14 +1,15 @@
 import CryptoKit
 import Darwin
 import FerroDiskAcp
+import FerroDiskIdentity
 import FerroDiskIndexing
 import FerroDiskScanner
 import Foundation
 import os
 
-// MARK: - FerroDisk MCP Server v0.4.0 (25 Tools + 5 Playbooks + Universal Harness Installer)
+// MARK: - FerroDisk MCP Server (25 Tools + 5 Playbooks + Universal Harness Installer)
 
-private let mcpServerVersion = "0.4.0"
+private let mcpServerVersion = BuildIdentity.version
 
 private func writeJsonLine(_ object: [String: Any]) throws {
     guard JSONSerialization.isValidJSONObject(object),
@@ -412,8 +413,7 @@ private func readHistoryRecords(limit: Int) -> [[String: Any]] {
 }
 
 private func readCachedScreenSummary() -> [String: String] {
-    let cacheDir = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/FerroDisk/screen-cache", isDirectory: true)
+    let cacheDir = AppFolders.current.support().appendingPathComponent("screen-cache", isDirectory: true)
     guard let files = try? FileManager.default.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: [.contentModificationDateKey]) else {
         return [:]
     }
@@ -1122,6 +1122,11 @@ private func runCliSubcommandIfRequested() -> Bool {
     func flagValue(_ flag: String) -> String? {
         guard let idx = args.firstIndex(of: flag), idx + 1 < args.count else { return nil }
         return args[idx + 1]
+    }
+
+    if AppFolders.current.isPreview, cmd == "install" || cmd == "uninstall" {
+        fputs("\(BuildIdentity.name) leaves the normal app's command and harness entries alone. Use the normal FerroDisk to change them.\n", stderr)
+        exit(1)
     }
 
     switch cmd {

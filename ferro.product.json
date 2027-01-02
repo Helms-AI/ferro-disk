@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "profile": "plugin",
+  "name": "FerroDisk",
+  "slug": "ferro-disk",
+  "bundle_id": "ai.helms.ferrodisk",
+  "data_folder": "FerroDisk",
+  "plugin": "plugin",
+  "app": {
+    "executable": "FerroDisk",
+    "package": "macos-swiftui",
+    "icon": "branding/AppIcon.icns",
+    "info": "Info.plist",
+    "minimum_macos": "14.0",
+    "resources": ["FerroDisk_FerroDisk.bundle", "ferro-ui_FerroUIThemeKit.bundle", "rules/filesystem/macos", "sentinel-profiles", "sentinel-recipes"],
+    "launch_agents": ["LaunchAgents/ai.helms.ferrodisk.indexer.plist", "LaunchAgents/ai.helms.ferrodisk.sentinel.plist"]
+  },
+  "programs": [
+    { "name": "ferrodisk-mcp", "kind": "swift", "package": "macos-swiftui", "in_app": true, "in_plugin": true, "smoke": ["status", "--json"] },
+    { "name": "ferrodisk-sentinel", "kind": "swift", "package": "macos-swiftui", "in_app": true },
+    { "name": "ferrodisk-indexer", "kind": "swift", "package": "macos-swiftui", "in_app": true }
+  ],
+  "identity_files": [{ "path": "macos-swiftui/Sources/FerroDiskIdentity/BuildIdentity.swift", "language": "swift" }],
+  "version_files": [
+    "plugin/.antigravity-plugin/plugin.json",
+    "plugin/.claude-plugin/plugin.json",
+    "plugin/.codex-plugin/plugin.json",
+    "plugin/.cursor-plugin/plugin.json",
+    "plugin/plugin.json"
+  ],
+  "siblings": ["Helms-AI/ferro-ui@v0.3.0"],
+  "tests": [
+    ["mkdir", "-p", ".build"],
+    ["ferro", "build", "--plugger", "plugger.lock", "--target", "macos-arm64", "src/main.ferro", "-o", ".build/ferro-mangodisk-core"],
+    ["swift", "test", "--package-path", "macos-swiftui"]
+  ]
+}

@@ -2,6 +2,7 @@ import AppKit
 import CoreServices
 import CryptoKit
 import Darwin
+import FerroDiskIdentity
 import FerroDiskScanner
 import Foundation
 import os
@@ -3390,10 +3391,7 @@ actor LiveSystemEngine {
     }
 
     private static func historyFileURL() -> URL {
-        let fm = FileManager.default
-        let appSup = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-        return appSup.appendingPathComponent("FerroDisk/history.json")
+        AppFolders.current.support().appendingPathComponent("history.json")
     }
 
     // MARK: - Low-Level Sparse-Safe & Zero-Fork Helpers

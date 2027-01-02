@@ -1,5 +1,6 @@
 import AppKit
 import FerroDiskAcp
+import FerroDiskIdentity
 import FerroDiskScanner
 import SwiftUI
 
@@ -2518,12 +2519,11 @@ struct PreferencesUtilitySheet: View {
                             .clipShape(RoundedRectangle(cornerRadius: theme.radiusMd, style: .continuous))
                     }
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("FerroDisk")
+                        Text(BuildIdentity.name)
                             .font(theme.displayFont(18, weight: .bold))
                             .tracking(1.2)
                             .foregroundStyle(theme.textPrimary)
-                        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-                        Text(version.map { "Native macOS · v\($0)" } ?? "Native macOS")
+                        Text("Native macOS · v\(BuildIdentity.version)")
                             .font(theme.monoFont(11))
                             .foregroundStyle(theme.textMuted)
                     }
@@ -2567,14 +2567,14 @@ struct PreferencesUtilitySheet: View {
                         SecondaryActionButton(
                             title: model.isSyncingMcpHarnesses ? "Syncing…" : "Sync All Harnesses",
                             icon: "arrow.triangle.2.circlepath",
-                            disabled: model.isSyncingMcpHarnesses
+                            disabled: model.isSyncingMcpHarnesses || BuildIdentity.isPreview
                         ) {
                             model.syncUniversalMcpHarnesses(forceInstall: true)
                         }
                     }
 
                     VStack(spacing: 6) {
-                        aboutRow("Installed Binary", "~/.local/bin/ferrodisk-mcp")
+                        aboutRow("Installed Binary", BuildIdentity.isPreview ? "Previews leave the normal app’s command alone" : "~/.local/bin/ferrodisk-mcp")
                         if let report = model.mcpSyncReport {
                             aboutRow("Connected Harnesses", "\(report.registeredCount) / \(report.detectedCount) detected")
                         } else {
