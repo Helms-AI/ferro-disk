@@ -493,6 +493,8 @@ final class FerroAppModel {
     var sentinelProposalScanTask: Task<Void, Never>? = nil
     let sentinelProfileStore = SentinelProfileStore()
     var sentinelPage = SentinelPageState()
+    var sentinelRecipes: SentinelRecipeSnapshot?
+    @ObservationIgnored var sentinelPermissions = SentinelRecipePermissions()
     @ObservationIgnored var sentinelReader: SentinelPageReader?
     @ObservationIgnored lazy var sentinelObserver = Task.detached(priority: .utility) { SentinelObserver() }
     let sentinelIpcClient = SentinelIpcClient()
@@ -1793,7 +1795,10 @@ final class FerroAppModel {
     }
 
     func handleLiveIndexStatsUpdate(_ stats: VolumeIndexStats) {
-        if stats.rootPath == "/" { bootIndexStats = stats }
+        if stats.rootPath == "/" {
+            bootIndexStats = stats
+            refreshSentinelAfterIndexing()
+        }
         guard let scope = currentListingScope else { return }
         let volume = indexedExternalVolumes.first { scope.root == $0 || scope.root.hasPrefix($0 + "/") } ?? "/"
         guard stats.rootPath == volume else { return }

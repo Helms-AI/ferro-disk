@@ -30,7 +30,7 @@ The mode at the top is the most that any job may do. A job can be set lower, nev
 
 ## Try a job first
 
-Select **Dry-Run** beside a job, or **Simulate** for all of them. You see what each job would do today, and nothing moves.
+Select **Dry-Run** beside a job, or **Try without changes** in **Profiles** for all of them. You see what each job would do today, and nothing moves.
 
 ## Put a playbook on trial
 

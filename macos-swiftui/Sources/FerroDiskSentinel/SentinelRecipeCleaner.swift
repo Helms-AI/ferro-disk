@@ -18,6 +18,15 @@ public struct SentinelRecipeApproval: Codable, Sendable, Equatable {
     }
 }
 
+extension SentinelRecipe {
+    /// Whether one of its folders is, holds or lies in a path the user keeps.
+    public func isKept(by kept: [String]) -> Bool {
+        paths.contains { path in
+            kept.contains { path == $0 || path.hasPrefix($0 + "/") || $0.hasPrefix(path + "/") }
+        }
+    }
+}
+
 /// The recipes that the user allowed to clean by themselves. Empty until the
 /// user names one, so a recipe added by an update never starts cleaning.
 public struct SentinelRecipePermissions: Sendable {
@@ -73,9 +82,7 @@ public struct SentinelCleaningRules: Sendable {
     }
 
     func allow(_ recipe: SentinelRecipe) -> Bool {
-        allowed[recipe.id]?.covers(recipe) == true && !recipe.paths.contains { path in
-            kept.contains { path == $0 || path.hasPrefix($0 + "/") || $0.hasPrefix(path + "/") }
-        }
+        allowed[recipe.id]?.covers(recipe) == true && !recipe.isKept(by: kept)
     }
 }
 

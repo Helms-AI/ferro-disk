@@ -1,3 +1,4 @@
+import FerroDiskScanner
 import FerroDiskSentinel
 import XCTest
 @testable import FerroDisk
@@ -54,6 +55,36 @@ final class SentinelRefreshTests: XCTestCase {
         XCTAssertEqual(model.sentinelHeadroom?.tier, .emergency)
         XCTAssertTrue(model.sentinelPage.failed.contains(.headroom))
     }
+
+    func testTheOverviewMeasuresAgainOnceWhenTheIndexIsReady() async {
+        let model = FerroAppModel(startServices: false)
+        let probe = RefreshProbe()
+        await probe.finish()
+        model.sentinelReader = .fixture(probe: probe)
+        model.handleLiveIndexStatsUpdate(.fixture(revision: 1, isBuilding: true))
+        model.navigate("sentinel_overview")
+        await model.sentinelRefreshTask?.value
+        var starts = await probe.starts
+        XCTAssertEqual(starts, 1)
+
+        model.handleLiveIndexStatsUpdate(.fixture(revision: 2, isBuilding: true))
+        XCTAssertFalse(model.isSentinelRefreshing)
+        model.handleLiveIndexStatsUpdate(.fixture(revision: 3, isBuilding: false))
+        await model.sentinelRefreshTask?.value
+        model.handleLiveIndexStatsUpdate(.fixture(revision: 4, isBuilding: false))
+        await model.sentinelRefreshTask?.value
+        starts = await probe.starts
+        XCTAssertEqual(starts, 2)
+    }
+}
+
+private extension VolumeIndexStats {
+    static func fixture(revision: UInt64, isBuilding: Bool) -> Self {
+        Self(
+            rootPath: "/", volumeUUID: "fixture", totalBytes: 1, totalFiles: 1, totalDirs: 1, restrictedDirs: 0,
+            largeFileCount: 0, duplicateCandidateCount: 0, lastEventId: 1, revision: revision, isBuilding: isBuilding,
+            isCatchingUp: false, isWatchingLive: !isBuilding, lastUpdatedAt: Date(), sampleRestrictedPaths: [])
+    }
 }
 
 private actor RefreshProbe {
@@ -90,6 +121,7 @@ private extension SentinelPageReader {
                     pausedReason: "Battery")
             },
             profiles: { SentinelProfileLoadResult(profiles: [], rejectedFiles: []) },
-            events: { [] }, proposals: { [] }, anomalies: { [] })
+            events: { [] }, proposals: { [] }, anomalies: { [] },
+            recipes: { SentinelRecipeSnapshot(findings: [], allowed: [:], kept: [], rejectedFiles: 0) })
     }
 }
