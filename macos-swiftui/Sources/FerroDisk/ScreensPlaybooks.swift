@@ -37,8 +37,7 @@ struct SentinelPlaybooksTabView: View {
                 showsGoalSheet = false
                 session.write(goal: goal)
             }
-            .environment(\.uiTheme, theme)
-            .preferredColorScheme(theme.isDark ? .dark : .light)
+            .themed(theme, isOverlay: true)
         }
     }
 }
@@ -96,7 +95,7 @@ private struct PlaybookNotice: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: theme.spaceSm) {
-            Image(systemName: icon).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(tint)
+            Image(systemName: icon).font(theme.iconFont(11.5, weight: .semibold)).foregroundStyle(tint)
             Text(text)
                 .font(theme.bodyFont(12))
                 .foregroundStyle(theme.textSecondary)
@@ -118,7 +117,7 @@ private struct PlaybookDraftPanel: View {
         SurfacePanel(highlighted: true, padding: 14) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Draft to review")
-                    .font(theme.displayFont(13.5, weight: .bold))
+                    .heading(13.5)
                     .foregroundStyle(theme.textPrimary)
                 Text("Your goal: \(draft.goal)")
                     .font(theme.bodyFont(12))
@@ -225,7 +224,7 @@ private struct PlaybookTrialPanel: View {
         SurfacePanel(padding: 14) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Trial")
-                    .font(theme.displayFont(13.5, weight: .bold))
+                    .heading(13.5)
                     .foregroundStyle(theme.textPrimary)
                 line(status)
                 if session.trial != nil, let result = session.trialResult {
@@ -356,7 +355,7 @@ private struct PlaybookGroupRow: View {
                 Button(action: onToggle) {
                     HStack(spacing: theme.spaceMd) {
                         Image(systemName: isOpen ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(theme.iconFont(10.5, weight: .semibold))
                             .foregroundStyle(theme.textMuted)
                             .frame(width: 12)
                         VStack(alignment: .leading, spacing: 3) {
@@ -419,7 +418,7 @@ private struct PlaybookGroupRow: View {
                     Button {
                         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)])
                     } label: {
-                        Image(systemName: "folder").font(.system(size: 11.5)).foregroundStyle(theme.textSecondary)
+                        Image(systemName: "folder").font(theme.iconFont(11.5)).foregroundStyle(theme.textSecondary)
                     }
                     .buttonStyle(.wholeArea)
                     .help("Show in Finder")
@@ -452,12 +451,16 @@ private struct PlaybookGroupRow: View {
 
     private func choice(_ title: String, path: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title)
-                .font(theme.bodyFont(11.5, weight: .medium))
-                .foregroundStyle(theme.textPrimary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .overlay(RoundedRectangle(cornerRadius: theme.buttonRadius).strokeBorder(theme.controlBorder, lineWidth: 1))
+            StateTheme { theme in
+                let shape = ThemeCorners(theme.buttonRadius)
+                Text(title)
+                    .font(theme.bodyFont(11.5, weight: .medium))
+                    .foregroundStyle(theme.textPrimary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(shape.fill(theme.rowFill(.clear)))
+                    .overlay(shape.strokeBorder(theme.controlBorder, lineWidth: theme.hairline))
+            }
         }
         .buttonStyle(.wholeArea)
         .fixedSize()
@@ -504,7 +507,7 @@ private struct PlaybookGoalSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: theme.spaceMd) {
             Text("Write a playbook with AI")
-                .font(theme.displayFont(16, weight: .bold))
+                .heading(16)
                 .foregroundStyle(theme.textPrimary)
             Text("What should it do with your worktrees?")
                 .font(theme.bodyFont(12.5, weight: .medium))
@@ -514,8 +517,8 @@ private struct PlaybookGoalSheet: View {
                 .foregroundStyle(theme.textPrimary)
                 .scrollContentBackground(.hidden)
                 .padding(theme.spaceSm)
-                .frame(height: 96)
-                .inputChrome()
+                .frame(height: theme.controlHeight(96))
+                .inputChrome(.search)
                 .accessibilityLabel(Text("What should it do with your worktrees?"))
             Text("For example: leave everything alone for two weeks, then clear out finished work.")
                 .font(theme.bodyFont(12))
@@ -546,7 +549,7 @@ private struct PlaybookGoalSheet: View {
         }
         .padding(20)
         .frame(width: 480)
-        .background(theme.canvas)
+        .background(theme.backdrop)
         .task { await loadModels() }
     }
 }

@@ -33,6 +33,7 @@ struct FileIcon: View {
     let path: String
     let size: CGFloat
     @Environment(\.displayScale) private var scale
+    @Environment(\.uiTheme) private var theme
     @State private var bitmap: CGImage?
     @State private var renderedPath: String?
 
@@ -43,7 +44,7 @@ struct FileIcon: View {
                 Image(decorative: bitmap, scale: scale).resizable()
             } else {
                 Image(systemName: path.hasSuffix(".app") ? "app" : "doc")
-                    .resizable().scaledToFit().foregroundStyle(.secondary)
+                    .resizable().scaledToFit().foregroundStyle(theme.stateFill == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(theme.textSecondary))
             }
         }
         .accessibilityHidden(true)

@@ -15,6 +15,8 @@ final class DiskAppearance {
 
     private(set) var current = UiThemeStyle()
     private(set) var lastError: FerroThemeError?
+    /// Why FerroDisk ignores the theme's style file, in words for Settings. The theme itself still works.
+    private(set) var styleProblem: String?
     private(set) var overrideID: String?
 
     // Preview each preset in its own mode even when macOS requests higher contrast.
@@ -49,10 +51,23 @@ final class DiskAppearance {
         }
         reader?.$snapshot.sink { [weak self] snapshot in
             self?.current = UiThemeStyle(from: snapshot)
+            self?.styleProblem = Self.problem(with: snapshot.style)
         }.store(in: &observations)
         reader?.$lastError.sink { [weak self] error in
             self?.lastError = error
         }.store(in: &observations)
+    }
+
+    private static func problem(with style: FerroThemeStyle?) -> String? {
+        guard let style else { return nil }
+        let summary: String
+        switch style.status {
+        case .none, .applied: return nil
+        case .mismatch: summary = "FerroDisk ignores the theme’s style file, because it is for another theme or version."
+        case .invalid: summary = "The theme’s style file can’t be used, so FerroDisk draws the theme without it."
+        case .contrastFailed: summary = "FerroDisk ignores the theme’s style file, because some text would be hard to read."
+        }
+        return style.reason.isEmpty ? summary : "\(summary) Details: \(style.reason)."
     }
 
     func select(_ id: String?) {
