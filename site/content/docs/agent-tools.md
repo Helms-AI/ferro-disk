@@ -1,6 +1,6 @@
 # Every agent tool
 
-All 24 tools in `ferrodisk-mcp` 0.4.0, and whether each one can change anything.
+All 25 tools in `ferrodisk-mcp` 0.4.0, and whether each one can change anything.
 
 ## Look
 
@@ -42,6 +42,7 @@ Plan with a list of `paths`, or with one `preset`: `dev_caches`, `system_caches`
 |---|---|---|
 | `ferro_sentinel_status` | Shows if the guard runs, and how much space is left | No |
 | `ferro_sentinel_recipes` | Checks this Mac against the [recipes](guard-recipes) for known space users | No |
+| `ferro_sentinel_investigate` | Asks the AI model you chose about [large folders that no recipe covers](guard-investigate). Never removes files. | Yes, only your choice of model |
 | `ferro_sentinel_simulate` | Rehearses one job or all of them | No |
 | `ferro_sentinel_generate_profile` | Drafts a job from a sentence. Doesn’t save it. | No |
 | `ferro_sentinel_profiles` | Lists, makes, changes or deletes [jobs](guard-profiles) | Yes |

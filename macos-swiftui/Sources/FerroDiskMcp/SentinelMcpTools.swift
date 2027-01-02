@@ -24,6 +24,10 @@ struct SentinelMcpArgs: Sendable {
     let answer: SentinelPlaybookAnswer?
     let path: String?
     let decision: String?
+    let provider: String?
+    let model: String?
+    let minimumGigabytes: Double
+    let limit: Int
 
     init(from dict: [String: Any]) {
         self.action = (dict["action"] as? String) ?? ""
@@ -43,6 +47,10 @@ struct SentinelMcpArgs: Sendable {
         self.questionId = dict["question_id"] as? String
         self.path = dict["path"] as? String
         self.decision = dict["decision"] as? String
+        self.provider = dict["provider"] as? String
+        self.model = dict["model"] as? String
+        self.minimumGigabytes = max(1, min(1_000, (dict["min_gb"] as? NSNumber)?.doubleValue ?? 5))
+        self.limit = max(1, min(12, (dict["limit"] as? NSNumber)?.intValue ?? 8))
         self.answer = dict["answer"]
             .flatMap { try? JSONSerialization.data(withJSONObject: [$0]) }
             .flatMap { try? JSONDecoder().decode([SentinelPlaybookAnswer].self, from: $0).first }
@@ -59,6 +67,7 @@ enum SentinelMcpTools {
         "ferro_sentinel_service",
         "ferro_sentinel_playbooks",
         "ferro_sentinel_recipes",
+        "ferro_sentinel_investigate",
     ]
 
     static func toolDefinitions() -> [[String: Any]] {
@@ -204,6 +213,27 @@ enum SentinelMcpTools {
                 ],
                 "annotations": readOnlyHints,
             ],
+            [
+                "name": "ferro_sentinel_investigate",
+                "description": "Find large folders that no recipe covers, and ask an AI model what they are. Sentinel checks each answer against measured facts. Report-only: nothing is removed. The user must choose the model first. Actions: models (list the options), choose (save the user's choice), run (can take up to three minutes). Ask the user which model to use and tell them what each option sends. Never choose for them.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "action": ["type": "string", "enum": ["models", "choose", "run"],
+                                   "description": "Operation (default: models)."],
+                        "provider": ["type": "string", "enum": SentinelModelProvider.allCases.map(\.rawValue),
+                                     "description": "Provider of the chosen model. Needed for action=choose."],
+                        "model": ["type": "string", "description": "Name of the chosen model. Needed for action=choose."],
+                        "confirm": ["type": "boolean", "description": "For action=choose: true only if the user picked this model."],
+                        "min_gb": ["type": "number", "description": "Smallest folder to look into, in gigabytes (default: 5)."],
+                        "limit": ["type": "integer", "description": "Most folders to look into, from 1 to 12 (default: 8)."],
+                    ],
+                    "additionalProperties": false,
+                ],
+                "annotations": [
+                    "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true,
+                ],
+            ],
         ]
     }
 
@@ -232,6 +262,9 @@ enum SentinelMcpTools {
         case "ferro_sentinel_recipes":
             let loaded = SentinelRecipeStore(homeDirectory: home).load()
             return await handleRecipes(loaded, observer: observer)
+
+        case "ferro_sentinel_investigate":
+            return await handleInvestigation(args: args, home: home, observer: observer)
 
         case "ferro_sentinel_status":
             let config = store.loadConfig()
@@ -699,6 +732,72 @@ enum SentinelMcpTools {
             },
             "rejected_files": loaded.rejected.map { ["file": $0.filePath, "reason": $0.reason] },
         ], loaded.recipes.isEmpty)
+    }
+
+    // MARK: - Investigator
+
+    @MainActor
+    private static func handleInvestigation(
+        args: SentinelMcpArgs, home: String, observer: SentinelObserver
+    ) async -> (payload: [String: Any], isError: Bool) {
+        let store = SentinelModelChoiceStore(homeDirectory: home)
+        do {
+            switch args.action {
+            case "", "models":
+                return ([
+                    "chosen": (try? store.load()).map(json) ?? NSNull(),
+                    "options": json(await SentinelModelOption.available()),
+                ], false)
+            case "choose":
+                guard let provider = args.provider.flatMap(SentinelModelProvider.init), let model = args.model else {
+                    return (["error": "action=choose needs provider and model."], true)
+                }
+                let choice = try SentinelModelChoice(provider: provider, model: model)
+                guard args.confirm else {
+                    return (["error": "Ask the user to pick this model, then call again with confirm=true."], true)
+                }
+                try store.save(choice)
+                return (["chosen": json(choice)], false)
+            case "run":
+                return try await runInvestigation(args: args, choice: store.load(), home: home, observer: observer)
+            default:
+                return (["error": "Unknown action '\(args.action)'. Use models, choose or run."], true)
+            }
+        } catch SentinelModelChoiceError.notChosen {
+            return ([
+                "needs_model_choice": true,
+                "error": "The user has not chosen a model yet. Show them the options and what each one sends, then call action=choose.",
+                "options": json(await SentinelModelOption.available()),
+            ], true)
+        } catch {
+            return (["error": error.localizedDescription], true)
+        }
+    }
+
+    @MainActor
+    private static func runInvestigation(
+        args: SentinelMcpArgs, choice: SentinelModelChoice, home: String, observer: SentinelObserver
+    ) async throws -> (payload: [String: Any], isError: Bool) {
+        let recipes = SentinelRecipeStore(homeDirectory: home).load().recipes
+        guard let folders = await observer.unknownFolders(
+            besides: recipes, minimumBytes: Int64(args.minimumGigabytes * 1e9), limit: args.limit) else {
+            return (["error": "There is no saved disk index yet. Open FerroDisk and let it finish a scan first."], true)
+        }
+        let findings = try await SentinelInvestigator(model: choice.connect(), homeDirectory: home).investigate(folders)
+        return ([
+            "report_only": true,
+            "model": json(choice),
+            "findings": findings.map { finding in
+                [
+                    "path": finding.folder.path, "size": FerroSystemDossier.formatBytes(finding.folder.bytes),
+                    "bytes": finding.folder.bytes, "idle_days": finding.folder.idleDays.map { $0 as Any } ?? NSNull(),
+                    "evidence": finding.folder.evidence.map(\.rawValue).sorted(),
+                    "used_by": finding.folder.usedBy ?? NSNull() as Any,
+                    "what": finding.what, "loses": finding.loses, "suggestion": finding.treatment.rawValue,
+                    "changed_because": finding.changedBecause ?? NSNull() as Any,
+                ] as [String: Any]
+            },
+        ], false)
     }
 
     // MARK: - Playbooks
