@@ -148,7 +148,7 @@ private struct StartupRow: View {
             }
             .padding(.horizontal, theme.spaceLg).padding(.vertical, 9)
             .background(theme.rowFill(isSelected ? theme.elevated : .clear))
-            .overlay(alignment: .leading) { Rectangle().fill(isSelected ? theme.accent : .clear).frame(width: 3) }
+            .overlay(alignment: .leading) { Rectangle().fill(isSelected ? theme.selectionMark : .clear).frame(width: 3) }
         }
         .buttonStyle(.wholeArea)
         .accessibilityElement(children: .combine)

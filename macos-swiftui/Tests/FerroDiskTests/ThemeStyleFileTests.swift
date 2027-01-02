@@ -171,6 +171,23 @@ final class ThemeStyleFileTests: XCTestCase {
         XCTAssertLessThanOrEqual(larger.sidePanelWidth(340), 408)
     }
 
+    /// Orchid's heavier labels cut "100 MB or more" short in a menu of the usual width.
+    func testMenusHaveRoomForHeavierLabels() throws {
+        let label = "100 MB or more"
+        func width(_ weight: NSFont.Weight) -> CGFloat {
+            (label as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12.5, weight: weight)]).width
+        }
+        for (value, weight) in [(600, NSFont.Weight.semibold), (700, .bold), (800, .heavy)] {
+            let style = try look(#""label_weight":\#(value)"#)
+            XCTAssertGreaterThanOrEqual(style.menuWidth(144) - 144, width(weight) - width(.medium))
+            XCTAssertTrue(style.changesText)
+        }
+        for style in DiskAppearance.presets {
+            XCTAssertEqual(style.menuWidth(144), 144)
+            XCTAssertFalse(style.changesText)
+        }
+    }
+
     func testVeryRoundCornersStayInsideALowShape() {
         let low = CGRect(x: 0, y: 0, width: 200, height: 28)
         XCTAssertEqual(ThemeCorners(48).path(in: low), RoundedRectangle(cornerRadius: 48, style: .circular).path(in: low))
@@ -178,20 +195,37 @@ final class ThemeStyleFileTests: XCTestCase {
     }
 
     func testSearchAndPromptBoxesKeepAGrayOutline() throws {
-        for style in DiskAppearance.presets + [try look(#""focus_ring_width_px":3"#)] {
+        for style in DiskAppearance.presets + [try look(#""focus_ring_width_px":3,"border_width_px":4"#)] {
             XCTAssertEqual(style.outline(of: .search, isFocused: true, usual: style.panelBorder).color, style.textMuted)
             XCTAssertEqual(style.outline(of: .field, isFocused: true, usual: style.panelBorder).color, style.focusRing)
             XCTAssertEqual(style.outline(of: .search, isFocused: false, usual: style.panelBorder).color, style.panelBorder)
             XCTAssertEqual(style.outline(of: .field, isFocused: true, usual: style.panelBorder).width, style.chosen.focusRingWidth ?? 2)
-        }
-        // A box with a search or prompt placeholder must ask for the gray outline.
-        for (name, text) in try sources() {
-            for part in text.components(separatedBy: "TextField(").dropFirst() {
-                let box = part.components(separatedBy: ".inputChrome(")
-                guard box.count > 1, part.contains("\"Search") && !box[0].contains("SecondaryActionButton(") else { continue }
-                XCTAssertTrue(box[1].hasPrefix(".search"), "\(name): a search box needs .inputChrome(.search)")
+            for isFocused in [true, false] {
+                XCTAssertEqual(style.outline(of: .search, isFocused: isFocused, usual: style.panelBorder).width, style.isHighContrast ? 1.5 : 1)
             }
         }
+        // Every box for a search or a prompt must ask for the gray outline.
+        let markers = ["TextField(\"Search", "TextField(\"Ask about", "text: $promptText", "(text: $goal"]
+        var found = 0
+        for (name, text) in try sources() {
+            for marker in markers {
+                for part in text.components(separatedBy: marker).dropFirst() {
+                    found += 1
+                    let isPanel = text.contains("SurfacePanel(elevated: true, promptFocus: isPromptFocused") && marker.contains("Ask about")
+                    let chrome = part.components(separatedBy: ".inputChrome(").dropFirst().first
+                    XCTAssertTrue(isPanel || chrome?.hasPrefix(".search") == true, "\(name): \(marker) needs the gray outline")
+                }
+            }
+        }
+        XCTAssertEqual(found, 8)
+    }
+
+    func testAMarkIsLeftOutWhereTheSelectedColorStandsOut() throws {
+        let solid = try look(##""selected_bg":"#ffb000","selected_fg":"#1a1000""##)
+        XCTAssertEqual(solid.drawn(.selected).selectionMark, .clear)
+        let quiet = try look(##""selected_bg":"#26364a","selected_fg":"#ffffff""##).drawn(.selected)
+        XCTAssertEqual(quiet.selectionMark, quiet.accent)
+        for style in DiskAppearance.presets { XCTAssertEqual(style.drawn(.selected).selectionMark, style.accent) }
     }
 
     func testViewsTakeEverySizeAndColorFromTheTheme() throws {

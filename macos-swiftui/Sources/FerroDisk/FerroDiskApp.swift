@@ -85,7 +85,7 @@ struct FerroRootShell: View {
                                 )
                                 .overlay(alignment: .bottom) {
                                     if active && !theme.isHighContrast {
-                                        Rectangle().fill(theme.accent).frame(height: 2).padding(.horizontal, 6)
+                                        Rectangle().fill(theme.selectionMark).frame(height: 2).padding(.horizontal, 6)
                                     }
                                 }
                             }
@@ -252,7 +252,7 @@ struct FerroDiskHeader: View {
                     .background(theme.rowFill(active ? theme.elevated : .clear))
                     .overlay(alignment: .bottom) {
                         if active {
-                            Rectangle().fill(theme.accent).frame(height: 2)
+                            Rectangle().fill(theme.selectionMark).frame(height: 2)
                         }
                     }
                     .clipShape(shape)

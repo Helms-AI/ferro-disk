@@ -10,7 +10,7 @@ All notable changes to FerroDisk are documented in this file.
 
 ### Changed
 - FerroDisk uses Ferro UI 0.10.0.
-- The AI prompt when you edit a job has a gray outline, like the other prompt and search boxes.
+- Every prompt and search box has the same thin gray outline while you type, in every theme.
 
 ## [0.5.0] - 2027-01-02
 

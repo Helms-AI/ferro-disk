@@ -94,6 +94,7 @@ struct UiThemeStyle: Sendable, Equatable {
     private(set) var backdrop: Color
     /// The color of a hovered, pressed or selected row, when the style file sets one.
     private(set) var stateFill: Color?
+    private var selectionStandsOut = false
     private let hoverColors: StateColors?
     private let pressedColors: StateColors?
     private let selectedColors: StateColors?
@@ -391,6 +392,16 @@ extension UiThemeStyle {
     /// A column of numbers grows with larger text, and never shrinks.
     func textWidth(_ usual: CGFloat) -> CGFloat { usual * max(1, textSize(12) / 12, codeSize(12) / 12, codeSize(11) / 11) }
 
+    /// The width of a menu. Labels heavier than the usual medium weight need more room, about 6% for each step.
+    func menuWidth(_ usual: CGFloat) -> CGFloat {
+        textWidth(usual) * (1 + CGFloat(max(0, (chosen.labelWeight ?? 500) - 500)) / 100 * 0.06)
+    }
+
+    /// Whether text may be wider than usual, because the style file sets its size, weight or spacing.
+    var changesText: Bool {
+        enlargesText || chosen.labelWeight != nil || chosen.headingWeight != nil || chosen.headingSize != nil || chosen.headingTracking != nil
+    }
+
     /// Whether the style file makes any text larger than usual.
     var enlargesText: Bool { textWidth(1) > 1 || headingSize(20) > 20 }
 
@@ -441,9 +452,12 @@ extension UiThemeStyle {
     /// The edge that marks a selected or highlighted item, which every theme needs.
     func stateBorder(_ usual: CGFloat) -> CGFloat { max(usual, chosen.borderWidth ?? 0) }
 
+    /// A search or prompt box has a thin gray outline in every theme. Other fields show the focus ring.
     func outline(of kind: TextBoxKind, isFocused: Bool, usual: Color) -> (color: Color, width: CGFloat) {
-        guard isFocused else { return (usual, fieldBorder) }
-        return (kind == .search ? textMuted : focusRing, chosen.focusRingWidth ?? 2)
+        switch kind {
+        case .search: (isFocused ? textMuted : usual, isHighContrast ? 1.5 : 1)
+        case .field: isFocused ? (focusRing, chosen.focusRingWidth ?? 2) : (usual, fieldBorder)
+        }
     }
 
     func shadow(_ level: ThemeShadow.Level) -> ThemeShadow {
@@ -474,6 +488,7 @@ extension UiThemeStyle {
     func drawn(_ state: ControlState) -> UiThemeStyle {
         var style = self
         style.stateFill = nil
+        style.selectionStandsOut = false
         let colors: StateColors? = switch state {
         case .normal: nil
         case .hovered: hoverColors
@@ -484,6 +499,7 @@ extension UiThemeStyle {
         style.stateFill = colors.fill
         style.take(colors)
         if state == .selected {
+            style.selectionStandsOut = ThemeContrast.ratio(colors.fill, canvas) >= 3
             // Boxes and tags inside the row share its fill, so the row's text stays readable on them.
             (style.canvas, style.surface, style.elevated) = (colors.fill, colors.fill, colors.fill)
             (style.accentSoft, style.successSoft, style.warningSoft, style.dangerSoft) = (colors.fill, colors.fill, colors.fill, colors.fill)
@@ -493,6 +509,9 @@ extension UiThemeStyle {
         }
         return style
     }
+
+    /// The line that marks a selected tab or row. It is left out where the fill already stands out.
+    var selectionMark: Color { selectionStandsOut ? .clear : accent }
 
     /// The row's color from the style file, or the app's own.
     func rowFill(_ usual: Color) -> Color { stateFill ?? usual }
@@ -548,13 +567,13 @@ private struct HeadingText: ViewModifier {
     }
 }
 
-/// Shrinks one line of text to a fixed space, but only when the theme enlarges text.
+/// Shrinks one line of text to a fixed space, but only when the style file changes text.
 private struct KeptInside: ViewModifier {
     @Environment(\.uiTheme) private var theme
     let width: CGFloat?
 
     func body(content: Content) -> some View {
-        if theme.enlargesText {
+        if theme.changesText {
             content.lineLimit(1).minimumScaleFactor(0.6).frame(maxWidth: width)
         } else {
             content
@@ -654,7 +673,8 @@ struct ThemeCorners: InsettableShape {
     init(_ radius: CGFloat) { self.radius = radius }
 
     func path(in rect: CGRect) -> Path {
-        // A continuous corner takes about 1.53 times its radius. In a lower shape it leaves ticks at the ends.
+        // A continuous corner takes about 1.53 times its radius. In a lower shape, a picture of the view
+        // (not the screen) shows ticks at the ends, so this uses a plain round corner.
         let fits = radius < Self.largestUsualRadius || radius * 1.53 <= min(rect.width, rect.height) / 2
         return RoundedRectangle(cornerRadius: radius, style: fits ? .continuous : .circular).inset(by: inset).path(in: rect)
     }
@@ -697,10 +717,13 @@ struct SurfacePanel<Content: View>: View {
     var highlighted: Bool = false
     /// A list beside the main content, drawn on the theme's sidebar color.
     var rail: Bool = false
+    /// Set when the whole panel is a prompt box, which has the same gray outline as a search box.
+    var promptFocus: Bool? = nil
     var padding: CGFloat? = nil
     @ViewBuilder let content: () -> Content
 
     var body: some View {
+        let prompt = promptFocus.map { theme.outline(of: .search, isFocused: $0, usual: theme.panelBorder) }
         content()
             .padding(theme.panelInset(padding ?? theme.spaceLg))
             .background(
@@ -723,8 +746,8 @@ struct SurfacePanel<Content: View>: View {
             .overlay(
                 ThemeCorners(theme.radiusLg)
                     .strokeBorder(
-                        highlighted ? theme.accent.opacity(theme.isHighContrast ? 1.0 : 0.85) : theme.panelBorder,
-                        lineWidth: highlighted ? theme.stateBorder(theme.isHighContrast ? 2 : 1.5) : theme.borderWidth
+                        highlighted ? theme.accent.opacity(theme.isHighContrast ? 1.0 : 0.85) : (prompt?.color ?? theme.panelBorder),
+                        lineWidth: highlighted ? theme.stateBorder(theme.isHighContrast ? 2 : 1.5) : (prompt?.width ?? theme.borderWidth)
                     )
             )
     }
@@ -860,7 +883,9 @@ struct ThemedMenuPicker<T: Hashable>: View {
     let options: [ThemedMenuOption<T>]
     var icon: String? = nil
     var fallbackLabel: String? = nil
+    /// The usual width. It grows with larger text, so the value stays whole.
     var width: CGFloat? = nil
+    /// With a width: how narrow the menu may get when larger text needs the room.
     var minWidth: CGFloat? = nil
     var maxWidth: CGFloat? = nil
     var disabled: Bool = false
@@ -915,7 +940,7 @@ struct ThemedMenuPicker<T: Hashable>: View {
                 }
                 .padding(.horizontal, 11)
                 .padding(.vertical, 7)
-                .frame(minWidth: width.map { theme.enlargesText ? $0 * 0.75 : $0 } ?? minWidth, maxWidth: (width ?? maxWidth).map(theme.textWidth))
+                .frame(minWidth: theme.enlargesText ? minWidth ?? width.map(theme.menuWidth) : width.map(theme.menuWidth) ?? minWidth, maxWidth: (width ?? maxWidth).map(theme.menuWidth))
                 .background(
                     ThemeCorners(theme.inputRadius)
                         .fill(theme.rowFill(looksOff ? theme.surface : (theme.isDark ? theme.elevated : theme.surface)))

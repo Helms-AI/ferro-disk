@@ -83,6 +83,7 @@ struct AiCommandStudioScreen: View {
     @Environment(\.uiTheme) private var theme
     let model: FerroAppModel
     @State private var draftPrompt: String = ""
+    @FocusState private var isPromptFocused: Bool
     @State private var expandedThinkingIds: Set<UUID> = []
     @State private var autoFollowStream: Bool = true
 
@@ -288,12 +289,13 @@ struct AiCommandStudioScreen: View {
                 .allowsHitTesting(!model.isAiThinking)
 
                 // Composer
-                SurfacePanel(elevated: true, padding: theme.spaceMd) {
+                SurfacePanel(elevated: true, promptFocus: isPromptFocused, padding: theme.spaceMd) {
                     VStack(spacing: 10) {
                         TextField("Ask about caches, files, or processes…", text: $draftPrompt)
                             .textFieldStyle(.plain)
                             .font(theme.bodyFont(13))
                             .foregroundStyle(theme.textPrimary)
+                            .focused($isPromptFocused)
                             .onSubmit { submit() }
                             .padding(.vertical, theme.spaceXs)
                             .clickToType()
@@ -302,7 +304,8 @@ struct AiCommandStudioScreen: View {
                                 selection: model.selectedAiAgent,
                                 options: providerOptions,
                                 icon: "cpu",
-                                width: 162
+                                width: 162,
+                                minWidth: 122
                             ) { model.switchAiProvider($0) }
 
                             ThemedMenuPicker(
@@ -310,7 +313,8 @@ struct AiCommandStudioScreen: View {
                                 options: voiceOptions,
                                 icon: "waveform",
                                 fallbackLabel: model.activeDetectiveVoiceLabel,
-                                width: 200
+                                width: 200,
+                                minWidth: 150
                             ) { model.setVoiceBinding($0, for: .detectiveChat) }
 
                             HStack(spacing: 6) {
@@ -1358,7 +1362,7 @@ struct FileRadarScreen: View {
                             Text(model.largeFiles.isEmpty && !model.largeFilesAreCurrent ? "Large files" : LargeFilesHeadline.text(
                                 listed: model.largeFiles.count, matching: Int(model.largeScanProgress.matchingCount),
                                 size: model.formatBytes(model.largeScanProgress.matchingBytes), minimumMB: model.largeFileMinMB))
-                                .heading(15).foregroundStyle(theme.textPrimary)
+                                .heading(15).foregroundStyle(theme.textPrimary).keptInside()
                             Text(scanState).font(theme.bodyFont(12.5)).foregroundStyle(theme.textSecondary).truncationMode(.middle)
                         }
                         .lineLimit(1)

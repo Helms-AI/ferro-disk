@@ -173,7 +173,7 @@ private struct JobRow: View {
         .padding(.horizontal, theme.spaceLg)
         .frame(height: theme.controlHeight(50))
         .background(theme.rowFill(isSelected ? theme.elevated : .clear))
-        .overlay(alignment: .leading) { if isSelected { Rectangle().fill(theme.accent).frame(width: 3) } }
+        .overlay(alignment: .leading) { if isSelected { Rectangle().fill(theme.selectionMark).frame(width: 3) } }
         .overlay(alignment: .bottom) { Rectangle().fill(theme.borderSubtle).frame(height: 1).padding(.horizontal, theme.spaceLg) }
     }
 }
