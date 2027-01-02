@@ -1,0 +1,9 @@
+schema_version = 1
+id = "elixir"
+name = "Hex"
+area = "languages"
+treatment = "clean"
+above_size_mb = 5120
+rules = ["dev.hex-cache"]
+busy = ["beam.smp", "mix"]
+note = "Hex downloads packages again. The next build needs a connection."

@@ -44,7 +44,7 @@ final class DryRunAndLedgerTests: XCTestCase {
         var buckets = Array(repeating: Int64(0), count: days)
         let todayStart = calendar.startOfDay(for: now)
         for rec in records {
-            guard rec.reclaimedBytes > 0 else { continue }
+            guard rec.status != "Dry Run", rec.reclaimedBytes > 0 else { continue }
             let recDayStart = calendar.startOfDay(for: rec.timestamp)
             guard let offset = calendar.dateComponents([.day], from: recDayStart, to: todayStart).day else { continue }
             if offset >= 0 && offset < days {
@@ -90,10 +90,10 @@ final class DryRunAndLedgerTests: XCTestCase {
         XCTAssertEqual(dryRunRecord.freeBeforeBytes, dryRunRecord.freeAfterBytes)
         XCTAssertEqual(dryRunRecord.reclaimedBytes, 200_000)
 
-        // Activity sparkbar must reflect today's dry-run receipt cleanly
+        // A dry run moves nothing, so the chart stays empty
         let sparkbar = Self.computeDailyTotals(from: [dryRunRecord], days: 30, now: now)
         XCTAssertEqual(sparkbar.count, 30)
-        XCTAssertEqual(sparkbar[29], 200_000)
+        XCTAssertEqual(sparkbar[29], 0)
         XCTAssertEqual(sparkbar.prefix(29).reduce(0, +), 0)
     }
 
@@ -493,7 +493,7 @@ final class DryRunAndLedgerTests: XCTestCase {
 
         let sparkbar = Self.computeDailyTotals(from: readBack, days: 30, now: now)
         XCTAssertEqual(sparkbar.count, 30)
-        XCTAssertEqual(sparkbar[29], measuredBytes)
+        XCTAssertEqual(sparkbar[29], 0)
     }
 
     // MARK: 7. Empty Ledger JSON Encoding Behavior (Cycle 10)

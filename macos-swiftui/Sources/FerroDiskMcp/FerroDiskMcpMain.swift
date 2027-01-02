@@ -1,14 +1,15 @@
 import CryptoKit
 import Darwin
 import FerroDiskAcp
+import FerroDiskIdentity
 import FerroDiskIndexing
 import FerroDiskScanner
 import Foundation
 import os
 
-// MARK: - FerroDisk MCP Server v0.4.0 (21 Tools + 5 Playbooks + Universal Harness Installer)
+// MARK: - FerroDisk MCP Server (25 Tools + 5 Playbooks + Universal Harness Installer)
 
-private let mcpServerVersion = "0.4.0"
+private let mcpServerVersion = BuildIdentity.version
 
 private func writeJsonLine(_ object: [String: Any]) throws {
     guard JSONSerialization.isValidJSONObject(object),
@@ -412,8 +413,7 @@ private func readHistoryRecords(limit: Int) -> [[String: Any]] {
 }
 
 private func readCachedScreenSummary() -> [String: String] {
-    let cacheDir = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/FerroDisk/screen-cache", isDirectory: true)
+    let cacheDir = AppFolders.current.support().appendingPathComponent("screen-cache", isDirectory: true)
     guard let files = try? FileManager.default.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: [.contentModificationDateKey]) else {
         return [:]
     }
@@ -489,27 +489,32 @@ private func handleToolCall(name: String, args: McpToolArgs) async -> [String: A
         let memorySummary = await memoryStore.renderDossierSummary()
         let memorySnap = await memoryStore.snapshot()
         let fdaGranted = FerroSafetyPolicy.hasFullDiskAccess(homeDirectory: home)
+        // Built in parts, because Xcode 26.3 gives up on one large nested literal.
+        let freeBytes = vol?.availableBytes ?? 0
+        let usedBytes = vol?.usedBytes ?? 0
+        let volume: [String: Any] = [
+            "name": vol?.name ?? "Macintosh HD",
+            "total_bytes": vol?.totalBytes ?? 0,
+            "free_bytes": freeBytes,
+            "used_bytes": usedBytes,
+            "free_label": MangoByteFormat.format(freeBytes),
+            "used_label": MangoByteFormat.format(usedBytes),
+        ]
+        let machineMemory: [String: Any] = [
+            "observed_scan_count": memorySnap.observedScanCount,
+            "discovered_dev_roots_count": memorySnap.discoveredDevRoots.count,
+            "preferences_count": memorySnap.preferences.count,
+            "learned_rules_count": memorySnap.learnedRules.count,
+            "summary": memorySummary,
+        ]
         let payload: [String: Any] = [
             "read_only": true,
             "full_disk_access_granted": fdaGranted,
-            "volume": [
-                "name": vol?.name ?? "Macintosh HD",
-                "total_bytes": vol?.totalBytes ?? 0,
-                "free_bytes": vol?.availableBytes ?? 0,
-                "used_bytes": vol?.usedBytes ?? 0,
-                "free_label": MangoByteFormat.format(vol?.availableBytes ?? 0),
-                "used_label": MangoByteFormat.format(vol?.usedBytes ?? 0),
-            ],
+            "volume": volume,
             "home_path": home,
             "home_directories": Array(homeNames),
             "cached_screens": readCachedScreenSummary(),
-            "machine_memory": [
-                "observed_scan_count": memorySnap.observedScanCount,
-                "discovered_dev_roots_count": memorySnap.discoveredDevRoots.count,
-                "preferences_count": memorySnap.preferences.count,
-                "learned_rules_count": memorySnap.learnedRules.count,
-                "summary": memorySummary,
-            ],
+            "machine_memory": machineMemory,
         ]
         return toolTextResult(jsonObject: payload)
 
@@ -1124,6 +1129,11 @@ private func runCliSubcommandIfRequested() -> Bool {
         return args[idx + 1]
     }
 
+    if AppFolders.current.isPreview, cmd == "install" || cmd == "uninstall" {
+        fputs("\(BuildIdentity.name) leaves the normal app's command and harness entries alone. Use the normal FerroDisk to change them.\n", stderr)
+        exit(1)
+    }
+
     switch cmd {
     case "serve":
         return false
@@ -1171,7 +1181,7 @@ private func runCliSubcommandIfRequested() -> Bool {
         if asJson {
             printJson(report)
         } else {
-            print("ferrodisk-mcp v\(mcpServerVersion) (21 tools, 5 playbooks)")
+            print("ferrodisk-mcp v\(mcpServerVersion) (25 tools, 5 playbooks)")
             print("Binary: \(report.installedBinaryPath)")
             print("Registered: \(report.registeredCount)/\(report.detectedCount) detected harnesses")
             for r in report.results where r.detected || r.registered {
@@ -1187,7 +1197,7 @@ private func runCliSubcommandIfRequested() -> Bool {
 
     case "--help", "-h", "help":
         print("""
-        ferrodisk-mcp v\(mcpServerVersion) — Universal macOS Disk & Cleanup MCP Server (21 tools, 5 playbooks)
+        ferrodisk-mcp v\(mcpServerVersion) — Universal macOS Disk & Cleanup MCP Server (25 tools, 5 playbooks)
 
         Usage:
           ferrodisk-mcp [serve]                            Run MCP JSON-RPC 2.0 server over stdio

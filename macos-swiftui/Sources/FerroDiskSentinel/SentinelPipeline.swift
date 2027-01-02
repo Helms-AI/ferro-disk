@@ -17,6 +17,8 @@ public actor SentinelGuardedPipeline {
         let status: String
     }
 
+    static let shortestAlertGapMinutes = 15
+
     private let homeDirectory: String
     private let memoryStore: MachineMemoryStore
     private let processProbe: any SentinelProcessProbe
@@ -107,6 +109,7 @@ public actor SentinelGuardedPipeline {
                 for: candidate,
                 stdPath: stdPath,
                 profiles: enabledProfiles,
+                rehearsal: dryRun,
                 now: now
             ) else {
                 continue
@@ -139,8 +142,17 @@ public actor SentinelGuardedPipeline {
                 continue
             }
 
+            let effectiveMode = SentinelOperatingMode.resolveEffective(
+                profileMode: profile.mode,
+                globalCeiling: globalMode
+            )
+            let willMutate = !dryRun && effectiveMode != .observeOnly && profile.action.kind.isMutating
+            // Everything below protects files from a cleanup. A profile that
+            // can only notify has nothing to protect them from.
+            let watchOnly = !profile.action.kind.isMutating
+
             // Stage 4: FerroSafetyPolicy Gate (protected OS roots, symlinks, root/Home/Downloads/Trash)
-            if let safetyReason = FerroSafetyPolicy.blockReason(
+            if !watchOnly, let safetyReason = FerroSafetyPolicy.blockReason(
                 for: stdPath,
                 homeDirectory: homeDirectory,
                 keepSuppressedPaths: []
@@ -170,12 +182,6 @@ public actor SentinelGuardedPipeline {
                 eventRecords.append(deadLetterEvent(entry))
                 continue
             }
-
-            let effectiveMode = SentinelOperatingMode.resolveEffective(
-                profileMode: profile.mode,
-                globalCeiling: globalMode
-            )
-            let willMutate = !dryRun && effectiveMode != .observeOnly && profile.action.kind.isMutating
 
             // Stage 6: iCloud / CloudStorage Gate (never auto-deletes synced items)
             if let cloudReason = SentinelCloudStorageGuard.blockReason(
@@ -208,7 +214,7 @@ public actor SentinelGuardedPipeline {
                 continue
             }
 
-            if profile.guards.requireNoOpenHandles || profile.action.kind == .pruneGitWorktrees {
+            if !watchOnly && (profile.guards.requireNoOpenHandles || profile.action.kind == .pruneGitWorktrees) {
                 // Share one reading between candidates, but look again
                 // immediately before changing anything.
                 if openPaths == nil { openPaths = processProbe.openPathSnapshot() }
@@ -243,7 +249,7 @@ public actor SentinelGuardedPipeline {
 
             // Shared caches serve every build. A worktree only matters to
             // processes using it, which the check above already covers.
-            if !activeBuilds.isEmpty && profile.category == .caches {
+            if !watchOnly && !activeBuilds.isEmpty && profile.category == .caches {
                 let entry = SentinelDeadLetterEntry(
                     timestamp: now,
                     profileId: profile.id,
@@ -257,7 +263,7 @@ public actor SentinelGuardedPipeline {
             }
 
             // Stage 8: Git Safety Gate
-            if profile.guards.requireGitCleanMerged || profile.action.kind == .pruneGitWorktrees {
+            if !watchOnly && (profile.guards.requireGitCleanMerged || profile.action.kind == .pruneGitWorktrees) {
                 let gitState = gitProbe.inspectWorktree(atPath: stdPath)
                 switch gitState {
                 case .cleanMergedSecondary:
@@ -298,7 +304,7 @@ public actor SentinelGuardedPipeline {
             // Stage 9: Budget Cap & Execution / Receipt Ledger
             let usedBytes = bytesUsedByProfile[profile.id, default: 0]
             let usedFiles = filesUsedByProfile[profile.id, default: 0]
-            if profile.budget.maxBytesPerRun > 0 && (usedBytes + candidate.bytes) > profile.budget.maxBytesPerRun {
+            if !watchOnly && profile.budget.maxBytesPerRun > 0 && (usedBytes + candidate.bytes) > profile.budget.maxBytesPerRun {
                 let entry = SentinelDeadLetterEntry(
                     timestamp: now,
                     profileId: profile.id,
@@ -310,7 +316,7 @@ public actor SentinelGuardedPipeline {
                 eventRecords.append(deadLetterEvent(entry))
                 continue
             }
-            if profile.budget.maxFilesPerRun > 0 && (usedFiles + candidate.fileCount) > profile.budget.maxFilesPerRun {
+            if !watchOnly && profile.budget.maxFilesPerRun > 0 && (usedFiles + candidate.fileCount) > profile.budget.maxFilesPerRun {
                 let entry = SentinelDeadLetterEntry(
                     timestamp: now,
                     profileId: profile.id,
@@ -323,19 +329,33 @@ public actor SentinelGuardedPipeline {
                 continue
             }
 
+            // Sentinel looks every minute. Say the same thing once per cooldown.
+            if !dryRun && !willMutate {
+                let alertKey = "alert|\(profile.id)|\(stdPath)"
+                let quiet = Double(max(Self.shortestAlertGapMinutes, profile.budget.cooldownMinutes) * 60)
+                if let last = await cooldownLedger.lastRunDate(forProfileId: alertKey),
+                   now.timeIntervalSince(last) < quiet { continue }
+                await cooldownLedger.recordRun(forProfileId: alertKey, at: now)
+            }
+
             bytesUsedByProfile[profile.id] = usedBytes + candidate.bytes
             filesUsedByProfile[profile.id] = usedFiles + candidate.fileCount
             totalMatchedBytes += candidate.bytes
             totalMatchedFiles += candidate.fileCount
 
             var didExecute = false
-            var outcomeLabel = dryRun ? "Dry-Run Match" : "Observed (Alert Only)"
+            let wouldAct = profile.action.changesFiles(in: effectiveMode)
+            var outcomeLabel = switch (dryRun, wouldAct) {
+            case (true, true): "It would act on this"
+            case (true, false): "It would tell you about this"
+            case (false, _): "Told you, and changed nothing"
+            }
 
             if willMutate {
                 do {
                     switch profile.action.kind {
                     case .notifyOnly:
-                        outcomeLabel = "Observed (Alert Only)"
+                        outcomeLabel = "Told you, and changed nothing"
                     case .pruneGitWorktrees:
                         // Git removal bypasses the Trash, so Auto-Trash only reports it.
                         if effectiveMode == .guardedReclaim {
@@ -343,9 +363,9 @@ public actor SentinelGuardedPipeline {
                             didExecute = true
                             totalReclaimedBytes += candidate.bytes
                             mutatedProfiles.insert(profile.id)
-                            outcomeLabel = "Removed worktree, kept branch"
+                            outcomeLabel = "Removed the worktree for good and kept its branch"
                         } else {
-                            outcomeLabel = "Observed (removal needs Guarded Reclaim)"
+                            outcomeLabel = "Told you only. Removing a worktree needs Guarded Reclaim"
                         }
                     case .trashPaths:
                         try executor.trashItem(atPath: stdPath)
@@ -359,16 +379,19 @@ public actor SentinelGuardedPipeline {
                             didExecute = true
                             totalReclaimedBytes += candidate.bytes
                             mutatedProfiles.insert(profile.id)
-                            outcomeLabel = "Unlinked Cache"
+                            outcomeLabel = "Deleted for good"
                         } else {
                             try executor.trashItem(atPath: stdPath)
                             didExecute = true
                             totalReclaimedBytes += candidate.bytes
                             mutatedProfiles.insert(profile.id)
-                            outcomeLabel = "Moved to Trash (Auto-Trash Safe cap)"
+                            outcomeLabel = "Moved to Trash"
                         }
                     case .toolAdapter:
-                        if let adapter = profile.action.adapter {
+                        // A tool's own cleaner bypasses the Trash too.
+                        if effectiveMode != .guardedReclaim {
+                            outcomeLabel = "Told you only. This cleaner needs Guarded Reclaim"
+                        } else if let adapter = profile.action.adapter {
                             let summary = try executor.runToolAdapter(adapter, dryRun: false)
                             didExecute = true
                             totalReclaimedBytes += candidate.bytes
@@ -455,6 +478,25 @@ public actor SentinelGuardedPipeline {
         )
     }
 
+    /// Adds recipe cleanups to the event log and the history the app shows.
+    public func record(_ cleanups: [SentinelRecipeCleanup], now: Date = Date()) {
+        guard !cleanups.isEmpty else { return }
+        appendEvents(cleanups.map {
+            SentinelEventRecord(
+                timestamp: now, kind: $0.problems.isEmpty ? "action" : "dead_letter", profileId: $0.recipeId, path: "",
+                bytes: $0.freedBytes, stage: .budgetReceipt,
+                detail: $0.problems.isEmpty ? "Recipe cleaned" : $0.problems.prefix(5).joined(separator: " "))
+        })
+        let free = VolumeSpaceReader.read(atPath: "/", fallbackName: "Macintosh HD")?.availableBytes ?? 0
+        for cleanup in cleanups {
+            appendHistoryReceipt(HistoryReceiptEntry(
+                id: "srecipe_\(UUID().uuidString.lowercased())", timestamp: now,
+                title: "Sentinel cleaned \(cleanup.recipeName)", scope: "sentinel", reclaimedBytes: cleanup.freedBytes,
+                itemCount: 1, freeBeforeBytes: free - cleanup.freedBytes, freeAfterBytes: free,
+                status: cleanup.problems.isEmpty ? "Completed" : "Completed with errors"))
+        }
+    }
+
     public func readRecentEvents(limit: Int = 100) -> [SentinelEventRecord] {
         guard let text = try? String(contentsOf: eventsLogURL, encoding: .utf8) else {
             return []
@@ -478,6 +520,7 @@ public actor SentinelGuardedPipeline {
         for candidate: SentinelCandidate,
         stdPath: String,
         profiles: [SentinelJobProfile],
+        rehearsal: Bool,
         now: Date
     ) -> SentinelJobProfile? {
         for profile in profiles {
@@ -489,14 +532,15 @@ public actor SentinelGuardedPipeline {
             }
             if excluded { continue }
 
-            if profile.guards.minAgeHours > 0 {
+            if profile.guards.minAgeHours > 0, profile.action.kind.isMutating {
                 let ageSeconds = now.timeIntervalSince(candidate.modifiedAt)
                 if ageSeconds < Double(profile.guards.minAgeHours * 3600) {
                     continue
                 }
             }
 
-            for trigger in profile.triggers {
+            for trigger in profile.triggers
+            where trigger.isReached(by: candidate, rehearsal: rehearsal, now: now) {
                 if let glob = trigger.pathGlob, !glob.isEmpty {
                     if SentinelGlobMatcher.matches(path: stdPath, glob: glob, homeDirectory: homeDirectory) {
                         return profile

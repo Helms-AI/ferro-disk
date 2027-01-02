@@ -21,6 +21,18 @@ final class MachineMemoryStoreTests: XCTestCase {
         }
     }
 
+    func testSeesWhatAnotherProcessSaved() async throws {
+        let guardStore = MachineMemoryStore(persistenceURL: memoryURL, learnedRulesTomlURL: tomlURL)
+        let app = MachineMemoryStore(persistenceURL: memoryURL, learnedRulesTomlURL: tomlURL)
+        _ = await guardStore.snapshot()
+        await app.recordDecision(path: "/tmp/one", label: "One", approved: false)
+        let suppressed = await guardStore.isSuppressedPath("/tmp/one/file")
+        XCTAssertTrue(suppressed, "A folder the user keeps later must count at once")
+        await guardStore.recordDecision(path: "/tmp/two", label: "Two", approved: false)
+        let paths = await app.snapshot().preferences.map(\.path)
+        XCTAssertEqual(Set(paths), ["/tmp/one", "/tmp/two"], "Neither may overwrite the other")
+    }
+
     func testRetentionPruningAndSampleCap() async {
         let store = MachineMemoryStore(persistenceURL: memoryURL, learnedRulesTomlURL: tomlURL)
         let now = Date()

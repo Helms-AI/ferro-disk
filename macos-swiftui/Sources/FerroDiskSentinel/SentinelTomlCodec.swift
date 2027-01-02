@@ -42,6 +42,7 @@ public enum SentinelTomlCodec {
         "path_glob",
         "min_growth_mb",
         "min_inode_delta",
+        "above_size_mb",
         "window_hours",
         "headroom_below_percent",
         "interval_minutes",
@@ -192,6 +193,11 @@ public enum SentinelTomlCodec {
                         throw SentinelValidationError.invalidFieldValue("min_inode_delta", "must be integer")
                     }
                     triggers[tIdx].minInodeDelta = v
+                case "above_size_mb":
+                    guard let v = Int64(val) else {
+                        throw SentinelValidationError.invalidFieldValue("above_size_mb", "must be integer")
+                    }
+                    triggers[tIdx].aboveSizeMB = v
                 case "window_hours":
                     guard let v = Int(val) else {
                         throw SentinelValidationError.invalidFieldValue("window_hours", "must be integer")
@@ -336,6 +342,7 @@ public enum SentinelTomlCodec {
                 pathGlob: raw.pathGlob,
                 minGrowthMB: raw.minGrowthMB,
                 minInodeDelta: raw.minInodeDelta,
+                aboveSizeMB: raw.aboveSizeMB,
                 windowHours: raw.windowHours,
                 headroomBelowPercent: raw.headroomBelowPercent,
                 intervalMinutes: raw.intervalMinutes
@@ -490,6 +497,9 @@ public enum SentinelTomlCodec {
             if let minInodeDelta = trigger.minInodeDelta {
                 lines.append("min_inode_delta = \(minInodeDelta)")
             }
+            if let aboveSizeMB = trigger.aboveSizeMB {
+                lines.append("above_size_mb = \(aboveSizeMB)")
+            }
             if let windowHours = trigger.windowHours {
                 lines.append("window_hours = \(windowHours)")
             }
@@ -624,6 +634,7 @@ public enum SentinelTomlCodec {
         var pathGlob: String?
         var minGrowthMB: Int64?
         var minInodeDelta: Int64?
+        var aboveSizeMB: Int64?
         var windowHours: Int?
         var headroomBelowPercent: Double?
         var intervalMinutes: Int?

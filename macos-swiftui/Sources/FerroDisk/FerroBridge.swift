@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import FerroDiskAcp
+import FerroDiskIdentity
 import FerroDiskIndexing
 import FerroDiskScanner
 import FerroDiskSentinel
@@ -67,43 +68,26 @@ struct LiveProcessRow: Identifiable, Equatable, Sendable {
     let ioMBs: Double
     let isProtected: Bool
     let path: String
+    /// With the number, this tells two processes apart.
+    var started: UInt64 = 0
 }
 
 struct StartupAgentCard: Identifiable, Codable, Sendable {
+    /// The path of its property list.
     let id: String
+    /// The label that launchd knows it by.
     let name: String
-    let detail: String
+    /// The app or program behind it.
+    let title: String
     let stage: String
     var enabled: Bool
     let isProtected: Bool
     let program: String
-    let runAtLoad: Bool
-    let isRunning: Bool
-    let pid: Int?
+    let moment: StartupMoment
+    let programIsGone: Bool
+    var pid: Int?
 
-    init(
-        id: String,
-        name: String,
-        detail: String,
-        stage: String,
-        enabled: Bool,
-        isProtected: Bool,
-        program: String = "",
-        runAtLoad: Bool = false,
-        isRunning: Bool = false,
-        pid: Int? = nil
-    ) {
-        self.id = id
-        self.name = name
-        self.detail = detail
-        self.stage = stage
-        self.enabled = enabled
-        self.isProtected = isProtected
-        self.program = program
-        self.runAtLoad = runAtLoad
-        self.isRunning = isRunning
-        self.pid = pid
-    }
+    var isRunning: Bool { pid != nil }
 }
 
 struct AiToolCallRecord: Identifiable, Codable, Sendable, Equatable {
@@ -364,18 +348,18 @@ final class FerroAppModel {
         guard let st = bootIndexStats else { return "Starting index…" }
         if st.isBuilding {
             if st.totalDirs > 0 {
-                return "Indexing · \(st.totalDirs.formatted()) dirs · \(st.totalFiles.formatted()) files"
+                return "Indexing · \(st.totalDirs.formatted()) folders · \(st.totalFiles.formatted()) files"
             }
             return "Indexing boot volume…"
         }
         if let progress = st.checkProgress {
             return "Live · checking folders, \(progress.formatted(.percent.precision(.fractionLength(0)))) done"
         }
-        if st.isCatchingUp { return "Catching up (\(st.totalDirs.formatted()) dirs)…" }
+        if st.isCatchingUp { return "Catching up (\(st.totalDirs.formatted()) folders)…" }
         if st.isWatchingLive {
-            return "Live · \(st.totalDirs.formatted()) dirs · \(st.totalFiles.formatted()) files"
+            return "Live · \(st.totalDirs.formatted()) folders · \(st.totalFiles.formatted()) files"
         }
-        return "\(st.totalDirs.formatted()) dirs · \(st.totalFiles.formatted()) files"
+        return "\(st.totalDirs.formatted()) folders · \(st.totalFiles.formatted()) files"
     }
 
     var isAnalyzingDisk: Bool { isAnalyzingSunburst }
@@ -384,7 +368,6 @@ final class FerroAppModel {
     var largeFileMinMB: Int = 100
     var largeFileCategory: String = "all"
     var largeScanWasStopped: Bool = false
-    var selectedLargeFileId: String? = nil
     var largeScanProgress: ScanProgressSnapshot = ScanProgressSnapshot(filesChecked: 0, bytesScanned: 0, elapsedSeconds: 0, currentPath: "", isRunning: false)
 
     var duplicateClusters: [DuplicateCluster] = [] {
@@ -448,6 +431,8 @@ final class FerroAppModel {
 
     var launchAgents: [StartupAgentCard] = []
     var isScanningStartup: Bool = false
+    /// False until macOS has said which startup items are running.
+    var startupStateIsKnown: Bool = false
 
     var healthScore: Int = 0
     var healthTiles: [HealthDiagnosticTile] = []
@@ -458,7 +443,7 @@ final class FerroAppModel {
     var devFootprintReport: DevFootprintReport? = nil
     var isScanningDevFootprints: Bool = false
     var isMcpDetectiveAvailable: Bool = FerroAppModel.resolveMcpServerBinaryPath() != nil
-    let mcpDetectiveToolCount: Int = 21
+    let mcpDetectiveToolCount: Int = 25
     let mcpPlaybookCount: Int = 5
     var mcpSyncReport: HarnessMcpSyncReport? = nil
     var isSyncingMcpHarnesses: Bool = false
@@ -492,6 +477,8 @@ final class FerroAppModel {
     var sentinelProposalScanTask: Task<Void, Never>? = nil
     let sentinelProfileStore = SentinelProfileStore()
     var sentinelPage = SentinelPageState()
+    var sentinelRecipes: SentinelRecipeSnapshot?
+    @ObservationIgnored var sentinelPermissions = SentinelRecipePermissions()
     @ObservationIgnored var sentinelReader: SentinelPageReader?
     @ObservationIgnored lazy var sentinelObserver = Task.detached(priority: .utility) { SentinelObserver() }
     let sentinelIpcClient = SentinelIpcClient()
@@ -502,7 +489,7 @@ final class FerroAppModel {
         sentinelProposals.filter { $0.state == .pendingApproval }.count
     }
     private static let mcpAutoInstallVersionKey = "ferro.mcpAutoInstallVersion"
-    private static let currentMcpSchemaVersion = "0.4.0"
+    private static let currentMcpSchemaVersion = BuildIdentity.version
 
     private let memoryStore = MachineMemoryStore()
     private let voicePort = VoiceProfilePort()
@@ -844,38 +831,6 @@ final class FerroAppModel {
         }
     }
 
-    @discardableResult
-    func stepLargeFileSelection(delta: Int, matching query: String = "") -> String? {
-        let ids = filteredLargeFiles(matching: query).map(\.id)
-        let next = Self.stepSelectionId(in: ids, currentId: selectedLargeFileId, delta: delta)
-        selectedLargeFileId = next
-        return next
-    }
-
-    @discardableResult
-    func stepLargeFileSelection(delta: Int, currentId: String?, matching query: String = "") -> String? {
-        let ids = filteredLargeFiles(matching: query).map(\.id)
-        let next = Self.stepSelectionId(in: ids, currentId: currentId, delta: delta)
-        selectedLargeFileId = next
-        return next
-    }
-
-    @discardableResult
-    func stepDuplicateClusterSelection(delta: Int) -> String? {
-        let ids = duplicateClusters.map(\.id)
-        let next = Self.stepSelectionId(in: ids, currentId: selectedDuplicateClusterId, delta: delta)
-        selectedDuplicateClusterId = next
-        return next
-    }
-
-    @discardableResult
-    func stepDuplicateClusterSelection(delta: Int, currentId: String?) -> String? {
-        let ids = duplicateClusters.map(\.id)
-        let next = Self.stepSelectionId(in: ids, currentId: currentId, delta: delta)
-        selectedDuplicateClusterId = next
-        return next
-    }
-
     func keptCopyId(in cluster: DuplicateCluster) -> String? {
         Self.keptCopyId(in: cluster, rule: dupRule)
     }
@@ -905,7 +860,7 @@ final class FerroAppModel {
 
     func appSnapshot(query: String, selectedID: String?) -> AppVaultSnapshot {
         let rows = filteredApps(matching: query)
-        let selected = selectedID.flatMap { id in rows.first { $0.id == id } } ?? rows.first
+        let selected = selectedID.flatMap { id in rows.first { $0.id == id } }
         return AppVaultSnapshot(rows: rows, selected: selected, maxBytes: max(1, installedApps.first?.totalBytes ?? 0))
     }
 
@@ -1049,7 +1004,8 @@ final class FerroAppModel {
             volume: volume,
             strata: strata,
             strataTargets: strataTargets,
-            cleanupRuleCatalog: cleanupRuleCatalog
+            cleanupRuleCatalog: cleanupRuleCatalog,
+            ticksFollowRisk: true
         )
         persistScreen(ScreenCacheRegistry.storageCleanup, payload: payload, scopeKey: volume.name)
     }
@@ -1141,7 +1097,8 @@ final class FerroAppModel {
         if let entry = cleanup, strata.isEmpty, cleanupState == .idle {
             strata = entry.payload.strata
             if strataTargets.isEmpty {
-                strataTargets = entry.payload.strataTargets
+                strataTargets = entry.payload.ticksFollowRisk == true
+                    ? entry.payload.strataTargets : CleanupSurvey.withoutRiskyTicks(entry.payload.strataTargets)
             }
             if cleanupRuleCatalog.isEmpty && !entry.payload.cleanupRuleCatalog.isEmpty {
                 cleanupRuleCatalog = entry.payload.cleanupRuleCatalog
@@ -1198,7 +1155,8 @@ final class FerroAppModel {
             screenCachedAt[entry.screenId] = entry.cachedAt
         }
 
-        if let entry = health, healthTiles.isEmpty {
+        // Older results counted a DNS tile that nothing had checked.
+        if let entry = health, healthTiles.isEmpty, !entry.payload.tiles.contains(where: { $0.id == "dns" }) {
             healthScore = entry.payload.score
             healthTiles = entry.payload.tiles
             localSnapshots = entry.payload.localSnapshots
@@ -1671,7 +1629,7 @@ final class FerroAppModel {
         let previousState = cleanupState
         cleanupState = .applying
         let count = selection.paths.count
-        let title = "Deep Cleanup · \(count) target\(count == 1 ? "" : "s")"
+        let title = "Deep Cleanup · \(count) place\(count == 1 ? "" : "s")"
         Task { [weak self] in
             let engine = LiveSystemEngine.shared
             if selection.dryRun {
@@ -1700,7 +1658,7 @@ final class FerroAppModel {
             guard let self else { return }
             self.history = Self.deduplicateHistory(hist)
             self.volume = vol
-            self.showToast("Moved \(rec.itemCount) of \(count) locations to Trash (\(self.formatBytes(rec.reclaimedBytes)))")
+            self.showToast("Moved \(rec.itemCount) of \(count) places to the Trash (\(self.formatBytes(rec.reclaimedBytes)))")
             self.cleanupState = .idle
             self.runStrataScan()
         }
@@ -1792,7 +1750,10 @@ final class FerroAppModel {
     }
 
     func handleLiveIndexStatsUpdate(_ stats: VolumeIndexStats) {
-        if stats.rootPath == "/" { bootIndexStats = stats }
+        if stats.rootPath == "/" {
+            bootIndexStats = stats
+            refreshSentinelAfterIndexing()
+        }
         guard let scope = currentListingScope else { return }
         let volume = indexedExternalVolumes.first { scope.root == $0 || scope.root.hasPrefix($0 + "/") } ?? "/"
         guard stats.rootPath == volume else { return }
@@ -1864,7 +1825,7 @@ final class FerroAppModel {
         root: String, minimum: Int64, hidden: Bool, exclusions: [String]
     ) async -> [LargeFileItem]? {
         guard !Task.isCancelled, let records = await DiskIndexAccess.shared.largeFiles(
-            under: root, minimumBytes: minimum, includeHidden: hidden, excludedPatterns: exclusions, limit: 2_000
+            under: root, minimumBytes: minimum, includeHidden: hidden, excludedPatterns: exclusions, limit: LargeFilesHeadline.limit
         ), !Task.isCancelled else { return nil }
         return records.map {
             LargeFileItem(id: $0.path, name: $0.name, path: $0.path, bytes: $0.bytes,
@@ -2118,7 +2079,6 @@ final class FerroAppModel {
 
         if !isSameScope {
             largeFiles = []
-            selectedLargeFileId = nil
         }
         largeScanWasStopped = false
         largeScanFailed = false
@@ -2352,7 +2312,6 @@ final class FerroAppModel {
                self.duplicateScope == scope, self.duplicateClusters.isEmpty {
                 self.displayedDuplicateScope = scope
                 self.duplicateClusters = entry.payload.clusters
-                self.selectedDuplicateClusterId = entry.payload.clusters.first?.id
                 self.screenCachedAt[entry.screenId] = entry.cachedAt
             }
             if self.activeScreen == "files_duplicates" { self.startDuplicateScan(automatic: true) }
@@ -2404,7 +2363,6 @@ final class FerroAppModel {
                       self.duplicateClusters.isEmpty, !groups.isEmpty else { return }
                 self.displayedDuplicateScope = scanScope
                 self.duplicateClusters = groups
-                self.selectedDuplicateClusterId = groups.first?.id
             }
         }
 
@@ -2459,18 +2417,16 @@ final class FerroAppModel {
             self.duplicateClusters = sortedClusters
             if let currentId = self.selectedDuplicateClusterId,
                !sortedClusters.contains(where: { $0.id == currentId }) {
-                self.selectedDuplicateClusterId = sortedClusters.first?.id
-            } else if self.selectedDuplicateClusterId == nil {
-                self.selectedDuplicateClusterId = sortedClusters.first?.id
+                self.selectedDuplicateClusterId = nil
             }
             self.isScanningDuplicates = false
             self.performance.complete(.duplicates, selected: self.selectedPage)
             self.automaticDuplicateScan = false
             if sortedClusters.isEmpty {
-                self.duplicateScanProgressText = "No duplicates found ≥ \(self.formatBytes(minBytes))"
+                self.duplicateScanProgressText = "No copies of \(self.formatBytes(minBytes)) or more"
             } else {
                 let totalWasted = self.totalDuplicateWastedBytes
-                self.duplicateScanProgressText = "\(sortedClusters.count) clusters · \(self.formatBytes(totalWasted)) reclaimable"
+                self.duplicateScanProgressText = DuplicateWording.headline(groups: sortedClusters.count, size: self.formatBytes(totalWasted))
             }
             self.refreshPolicy.markRefreshed(screenId: "files_duplicates")
             self.persistDuplicatesCache()
@@ -2698,15 +2654,13 @@ final class FerroAppModel {
         startupTask = Task { [weak self] in
             let items = await LiveSystemEngine.shared.scanStartupItems()
             guard let self, !Task.isCancelled else { return }
-            self.launchAgents = items
             async let running = LiveSystemEngine.systemProbe("/bin/launchctl", ["list"])
             async let disabled = LiveSystemEngine.systemProbe("/bin/launchctl", ["print-disabled", "gui/\(getuid())"])
-            let (state, overrides) = await (running, disabled)
+            async let services = LiveSystemEngine.systemProbe("/bin/launchctl", ["print", "system"])
+            let (state, overrides, system) = await (running, disabled, services)
             guard !Task.isCancelled else { return }
-            self.launchAgents = Self.enrichStartupItems(items, running: state.text, disabled: overrides.text)
-            if let issue = state.issue ?? overrides.issue {
-                self.showToast("Startup status · " + issue)
-            }
+            self.launchAgents = Self.enrichStartupItems(items, running: state.text, disabled: overrides.text, system: system.text)
+            self.startupStateIsKnown = (state.issue ?? overrides.issue ?? system.issue) == nil
             self.refreshPolicy.markRefreshed(screenId: "system_startup")
             self.isScanningStartup = false
             self.performance.complete(.startup, selected: self.selectedPage)
@@ -2749,28 +2703,16 @@ final class FerroAppModel {
         }
     }
 
-    func flushDnsAndRecheck() {
+    func clearDnsCache() {
         Task { [weak self] in
             let ok = await LiveSystemEngine.shared.flushDnsCache()
             guard let self else { return }
-            self.showToast(ok ? "Flushed macOS DNS resolver cache" : "DNS flush completed with warnings")
-            self.runHealthCheck()
-        }
-    }
-
-    func inspectLocalSnapshots() {
-        if let latest = localSnapshots.last {
-            let shortName = latest.replacingOccurrences(of: "com.apple.TimeMachine.", with: "")
-            showToast("\(localSnapshots.count) local APFS snapshot\(localSnapshots.count == 1 ? "" : "s") · latest \(shortName)")
+            self.showToast(ok ? "The DNS cache is empty" : "macOS didn’t clear the DNS cache")
         }
     }
 
     func applyHealthAction(for tile: HealthDiagnosticTile) {
         switch tile.id {
-        case "dns":
-            flushDnsAndRecheck()
-        case "snapshots":
-            inspectLocalSnapshots()
         case "fda":
             if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
                 NSWorkspace.shared.open(url)
@@ -2855,11 +2797,11 @@ final class FerroAppModel {
 
     func exportHistoryToFile() {
         guard !history.isEmpty else {
-            showToast("No receipts to export yet")
+            showToast("There is nothing to export yet")
             return
         }
         let panel = NSSavePanel()
-        panel.title = "Export Audit History"
+        panel.title = "Export activity"
         panel.nameFieldStringValue = "history.json"
         panel.allowedContentTypes = [.json]
         panel.canCreateDirectories = true
@@ -2870,21 +2812,33 @@ final class FerroAppModel {
         do {
             let data = try Self.encodeHistoryLedgerJSON(records)
             try data.write(to: url, options: .atomic)
-            showToast("Exported \(records.count) audit records to \(url.lastPathComponent)")
+            showToast("Saved \(records.count) entr\(records.count == 1 ? "y" : "ies") to \(url.lastPathComponent)")
         } catch {
-            showToast("Failed to export history: \(error.localizedDescription)")
+            showToast("Couldn’t save the file: \(error.localizedDescription)")
         }
     }
 
-    func terminateProcess(_ p: LiveProcessRow) {
-        guard !p.isProtected else { return }
-        let pid = p.id
+    func copyHistory() {
+        guard let data = try? Self.encodeHistoryLedgerJSON(history) else { return showToast("Couldn’t copy the activity") }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(String(decoding: data, as: UTF8.self), forType: .string)
+        showToast("Copied \(history.count) entr\(history.count == 1 ? "y" : "ies")")
+    }
+
+    func askToQuit(_ process: LiveProcessRow) {
         Task { [weak self] in
-            let ok = await LiveSystemEngine.shared.terminateProcess(pid: pid)
-            guard let self else { return }
-            self.showToast(ok ? "Sent SIGTERM to \(p.name) (PID \(p.id))" : "Permission denied terminating \(p.name)")
-            let procs = await LiveSystemEngine.shared.sampleProcessList()
-            self.applyProcessSample(procs)
+            var message: String
+            switch RunningProcess.askToQuit(process) {
+            case .alreadyEnded: message = "\(process.name) had already ended"
+            case .refused: message = "macOS doesn’t let FerroDisk quit \(process.name)"
+            case .asked:
+                for _ in 0..<12 where RunningProcess.isRunning(process) { try? await Task.sleep(for: .milliseconds(250)) }
+                message = RunningProcess.isRunning(process)
+                    ? "\(process.name) is still running. It may be waiting for your answer." : "\(process.name) has quit"
+            }
+            self?.showToast(message)
+            let rows = await LiveSystemEngine.shared.sampleProcessList()
+            self?.applyProcessSample(rows)
         }
     }
 
@@ -3197,7 +3151,9 @@ final class FerroAppModel {
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let registrar = HarnessMcpRegistrar()
             let canonicalExists = FileManager.default.isExecutableFile(atPath: registrar.canonicalBinaryURL.path)
-            let needsInstall = forceInstall || (lastInstalledVersion != targetVersion) || !canonicalExists
+            // A preview never replaces the command and harness entries of the normal app.
+            let needsInstall = !AppFolders.current.isPreview
+                && (forceInstall || (lastInstalledVersion != targetVersion) || !canonicalExists)
 
             let report: HarnessMcpSyncReport
             var didInstall = false
@@ -3901,16 +3857,16 @@ final class FerroAppModel {
         } else if lower.contains("app") || lower.contains("unused") || lower.contains("docker") {
             guard available.contains(.apps), let biggest = installedApps.first else {
                 return AiChatMessage(
-                    isUser: false, text: isScanningApps ? "App Vault is measuring installed apps." : "Open App Vault to check installed apps and their sizes.",
-                    actionTitle: "Open App Vault", actionTargetScreen: "system_apps"
+                    isUser: false, text: isScanningApps ? "FerroDisk is measuring your apps." : "Open Apps to see your installed apps and their sizes.",
+                    actionTitle: "Open Apps", actionTargetScreen: "system_apps"
                 )
             }
             let unusedCount = installedApps.filter(\.isUnused90Days).count
             let biggestText = "\(biggest.name) (\(formatBytes(biggest.totalBytes)))"
             return AiChatMessage(
                 isUser: false,
-                text: "App Vault indexed \(installedApps.count) apps (\(unusedCount) unused 90d+). Largest real allocated footprint is \(biggestText).",
-                actionTitle: "Open App Vault",
+                text: "You have \(installedApps.count) apps. \(unusedCount) of them were not used for 90 days. The largest is \(biggestText).",
+                actionTitle: "Open Apps",
                 actionTargetScreen: "system_apps"
             )
         } else if lower.contains("health") || lower.contains("ssd") || lower.contains("snapshot") || lower.contains("smart") {
@@ -4146,9 +4102,7 @@ final class FerroAppModel {
             if let customURL {
                 url = customURL
             } else {
-                let appSup = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-                    ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-                url = appSup.appendingPathComponent("FerroDisk/history.json")
+                url = AppFolders.current.support().appendingPathComponent("history.json")
             }
             var existing: [OperationRecord] = []
             if let data = try? Data(contentsOf: url),
@@ -4275,17 +4229,6 @@ final class FerroAppModel {
         return presets
     }
 
-    nonisolated static func stepSelectionId(
-        in orderedIds: [String],
-        currentId: String?,
-        delta: Int
-    ) -> String? {
-        guard !orderedIds.isEmpty else { return nil }
-        let currentIndex = currentId.flatMap { orderedIds.firstIndex(of: $0) } ?? 0
-        let clamped = max(0, min(orderedIds.count - 1, currentIndex + delta))
-        return orderedIds[clamped]
-    }
-
     nonisolated static func sortDuplicateClusters(_ clusters: [DuplicateCluster]) -> [DuplicateCluster] {
         let normalized = clusters.map { cluster -> DuplicateCluster in
             let sortedCopies = cluster.copies.sorted { lhs, rhs in
@@ -4388,7 +4331,8 @@ final class FerroAppModel {
                 memMB: row.memMB >= 10.0 ? row.memMB.rounded() : ((row.memMB * 10.0).rounded() / 10.0),
                 ioMBs: (row.ioMBs * 10.0).rounded() / 10.0,
                 isProtected: row.isProtected,
-                path: row.path
+                path: row.path,
+                started: row.started
             )
         }
         guard !previous.isEmpty else {
@@ -4447,12 +4391,12 @@ final class FerroAppModel {
         var buckets = Array(repeating: Int64(0), count: days)
         let todayStart = calendar.startOfDay(for: now)
         for rec in records {
-            guard rec.reclaimedBytes > 0 else { continue }
+            guard rec.cleanedBytes > 0 else { continue }
             let recDayStart = calendar.startOfDay(for: rec.timestamp)
             guard let dayOffset = calendar.dateComponents([.day], from: recDayStart, to: todayStart).day else { continue }
             if dayOffset >= 0 && dayOffset < days {
                 let idx = (days - 1) - dayOffset
-                buckets[idx] &+= rec.reclaimedBytes
+                buckets[idx] &+= rec.cleanedBytes
             }
         }
         return buckets
@@ -4543,29 +4487,34 @@ final class FerroAppModel {
         }
     }
 
+    /// Your items and those of the whole Mac live in different launchd domains, where the same label can mean two programs.
     nonisolated static func enrichStartupItems(
-        _ items: [StartupAgentCard], running: String, disabled: String
+        _ items: [StartupAgentCard], running: String, disabled: String, system: String
     ) -> [StartupAgentCard] {
-        let runningByLabel = readLaunchctlRunningMap(running)
-        let disabledOverrides = readLaunchctlDisabledMap(disabled)
+        let own = (running: readLaunchctlRunningMap(running), disabled: readLaunchctlDisabledMap(disabled))
+        let whole = (running: readLaunchctlServices(system), disabled: readLaunchctlDisabledMap(system))
         return items.map { item in
-            let enabled = disabledOverrides[item.name].map { !$0 } ?? item.enabled
-            let runtimeEntry = runningByLabel[item.name]
-            let pid = runtimeEntry ?? nil
-            var detail = item.detail
-            if let pid {
-                detail += " · Running (PID \(pid))"
-            } else if !enabled {
-                detail += " · Disabled"
-            } else if runtimeEntry != nil {
-                detail += " · Loaded"
-            }
-            return StartupAgentCard(
-                id: item.id, name: item.name, detail: detail, stage: item.stage, enabled: enabled,
-                isProtected: item.isProtected, program: item.program, runAtLoad: item.runAtLoad,
-                isRunning: pid != nil, pid: pid
-            )
+            let domain = item.isProtected ? whole : own
+            var item = item
+            item.enabled = domain.disabled[item.name].map { !$0 } ?? item.enabled
+            item.pid = domain.running[item.name] ?? nil
+            return item
         }
+    }
+
+    /// Reads `launchctl print system`, whose services are lines of process, last exit and label.
+    nonisolated private static func readLaunchctlServices(_ out: String) -> [String: Int] {
+        var map: [String: Int] = [:]
+        var inServices = false
+        for line in out.split(whereSeparator: \.isNewline) {
+            let text = line.trimmingCharacters(in: .whitespaces)
+            if text == "services = {" { inServices = true; continue }
+            if inServices, text == "}" { break }
+            guard inServices, let label = text.split(separator: "\t").last,
+                  let pid = text.split(whereSeparator: \.isWhitespace).first.flatMap({ Int($0) }), pid > 0 else { continue }
+            map[label.trimmingCharacters(in: .whitespaces)] = pid
+        }
+        return map
     }
 
     nonisolated private static func readLaunchctlRunningMap(_ out: String) -> [String: Int?] {

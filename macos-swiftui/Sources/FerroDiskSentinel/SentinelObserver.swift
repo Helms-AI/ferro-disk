@@ -201,9 +201,11 @@ public actor SentinelObserver {
     private let baselineURL: URL
     private let screenCacheDirectory: URL
     private let indexSnapshotURL: URL
+    private let sizeHistoryURL: URL
     private let homeDirectory: String
 
     private var baseline: SentinelBaselineSnapshot
+    private var sizes: [String: SentinelSizeHistory]
     private var lastScreenCacheMtimes: [String: Date] = [:]
     private var appRevision: UInt64?
     private var latestAnomalies: [SentinelVelocityAnomaly] = []
@@ -212,14 +214,20 @@ public actor SentinelObserver {
         baselineURL: URL? = nil,
         screenCacheDirectory: URL? = nil,
         indexSnapshotURL: URL? = nil,
+        sizeHistoryURL: URL? = nil,
         homeDirectory: String = NSHomeDirectory()
     ) {
         self.homeDirectory = homeDirectory
         let appSupport = SentinelProfileStore.defaultAppSupportDirectory(homeDirectory: homeDirectory)
-        self.baselineURL = baselineURL ?? appSupport.appendingPathComponent("sentinel-baseline.json")
+        let resolvedBaselineURL = baselineURL ?? appSupport.appendingPathComponent("sentinel-baseline.json")
+        self.baselineURL = resolvedBaselineURL
         self.screenCacheDirectory = screenCacheDirectory ?? appSupport.appendingPathComponent("screen-cache", isDirectory: true)
         self.indexSnapshotURL = indexSnapshotURL ?? appSupport.appendingPathComponent("indexes/root.ferroidx")
-        self.baseline = Self.loadBaseline(from: self.baselineURL)
+        let resolvedSizeHistoryURL = sizeHistoryURL
+            ?? resolvedBaselineURL.deletingLastPathComponent().appendingPathComponent("sentinel-size-history.json")
+        self.sizeHistoryURL = resolvedSizeHistoryURL
+        self.baseline = Self.loadBaseline(from: resolvedBaselineURL)
+        self.sizes = Self.loadSizes(from: resolvedSizeHistoryURL)
     }
 
     /// The app already has an index. Read only the five watched directories
@@ -231,7 +239,8 @@ public actor SentinelObserver {
         let sample = await index.sentinelSample(roots: roots, previous: previous)
         guard let sample, !Task.isCancelled else { return nil }
         if sample.revision != previous {
-            _ = observeSlices(sample.slices, indexRevision: sample.revision)
+            // The daemon owns the size history, so the app must not overwrite it.
+            _ = observeSlices(sample.slices, indexRevision: sample.revision, recordsSizes: false)
             appRevision = sample.revision
         }
         return latestAnomalies
@@ -260,7 +269,10 @@ public actor SentinelObserver {
 
     /// Reads `indexes/root.ferroidx` directly without re-scanning the drive, diffs top-level
     /// home and system slices against `sentinel-baseline.json`, and returns velocity anomalies.
-    public func observeLiveIndex(now: Date = Date()) -> SentinelObservationReport {
+    /// Folders that a profile names exactly are measured too, wherever they are.
+    public func observeLiveIndex(
+        for profiles: [SentinelJobProfile] = [], now: Date = Date()
+    ) -> SentinelObservationReport {
         let headroom = readHeadroom(now: now)
         let screenSignals = detectChangedScreenCaches()
 
@@ -294,6 +306,13 @@ public actor SentinelObserver {
             }
         }
 
+        for path in Self.exactPaths(in: profiles, homeDirectory: homeDirectory) where seen.insert(path).inserted {
+            guard let totals = index.subtreeTotals(atPath: path) else { continue }
+            slices.append(IndexedFolderSlice(
+                name: URL(fileURLWithPath: path).lastPathComponent, path: path, bytes: totals.bytes,
+                isDirectory: true, fileCount: totals.fileCount, dirCount: totals.dirCount))
+        }
+
         return observeSlices(
             slices,
             indexRevision: stats.revision,
@@ -301,6 +320,49 @@ public actor SentinelObserver {
             headroomOverride: headroom,
             screenSignalsOverride: screenSignals
         )
+    }
+
+    /// Measures recipes with the saved index, so this does not walk their folders.
+    public func surveyRecipes(_ recipes: [SentinelRecipe]) -> [SentinelRecipeFinding] {
+        let index = VolumeDiskIndex.load(from: indexSnapshotURL)
+        return SentinelRecipeSurvey { index?.subtreeTotals(atPath: $0)?.bytes }.run(recipes)
+    }
+
+    public nonisolated func recipesNeedingNewAnswer() -> [SentinelRecipe] {
+        SentinelRecipePermissions(homeDirectory: homeDirectory)
+            .needingNewAnswer(among: SentinelRecipeStore(homeDirectory: homeDirectory).load().recipes)
+    }
+
+    /// Cleans the recipes the user allowed. Blocks until it is done, so call it
+    /// from a background task.
+    public nonisolated func cleanRecipes() -> [SentinelRecipeCleanup] {
+        let home = homeDirectory
+        guard let rules = SentinelCleaningRules.current(homeDirectory: home), !rules.allowed.isEmpty,
+              let saved = try? FileManager.default.attributesOfItem(atPath: indexSnapshotURL.path)[.modificationDate] as? Date,
+              let index = VolumeDiskIndex.load(from: indexSnapshotURL) else { return [] }
+        return SentinelRecipeCleaner(homeDirectory: home) { index.subtreeTotals(atPath: $0)?.bytes }
+            .clean(SentinelRecipeStore(homeDirectory: home).load().recipes, measuredAt: saved) {
+                SentinelCleaningRules.current(homeDirectory: home)
+            }
+    }
+
+    /// Large folders that no recipe covers, or nil without a saved index.
+    /// Blocks while it checks them, so call it from a background task.
+    public nonisolated func unknownFolders(
+        besides recipes: [SentinelRecipe], minimumBytes: Int64, limit: Int
+    ) async -> [SentinelUnknownFolder]? {
+        guard let index = VolumeDiskIndex.load(from: indexSnapshotURL) else { return nil }
+        return SentinelUnknownFolderFinder(
+            homeDirectory: homeDirectory, covered: recipes.flatMap(\.paths), minimumBytes: minimumBytes
+        ) { index.directChildren(atPath: $0) }.find(limit: limit)
+    }
+
+    static func exactPaths(in profiles: [SentinelJobProfile], homeDirectory: String) -> [String] {
+        profiles.filter(\.enabled).flatMap(\.triggers).compactMap(\.pathGlob)
+            .flatMap { SentinelGlobMatcher.expandBraces(
+                SentinelTomlCodec.expandPathPrefix($0, homeDirectory: homeDirectory)) }
+            .filter { $0.hasPrefix("/") && !$0.contains(where: { "*?[".contains($0) }) }
+            .map { URL(fileURLWithPath: $0).standardizedFileURL.path }
     }
 
     /// Sweeps whole worktrees for profiles that prune them. Sizes come from the
@@ -317,7 +379,12 @@ public actor SentinelObserver {
     }
 
     /// Facts for a playbook, sized from the saved index.
-    public func playbookItems(for playbook: SentinelPlaybook) -> [SentinelPlaybookItem] {
+    public nonisolated func playbookItems(for playbook: SentinelPlaybook) async -> [SentinelPlaybookItem] {
+        measurePlaybook(playbook)
+    }
+
+    /// Blocks until every folder is checked, so call it from a background task.
+    public nonisolated func measurePlaybook(_ playbook: SentinelPlaybook) -> [SentinelPlaybookItem] {
         let index = VolumeDiskIndex.load(from: indexSnapshotURL)
         return WorktreeFactCollector(homeDirectory: homeDirectory).collect(roots: playbook.roots) {
             index?.subtreeTotals(atPath: $0)
@@ -330,7 +397,8 @@ public actor SentinelObserver {
         indexRevision: UInt64,
         now: Date = Date(),
         headroomOverride: SentinelHeadroomStatus? = nil,
-        screenSignalsOverride: [SentinelScreenCacheSignal]? = nil
+        screenSignalsOverride: [SentinelScreenCacheSignal]? = nil,
+        recordsSizes: Bool = true
     ) -> SentinelObservationReport {
         let headroom = headroomOverride ?? readHeadroom(now: now)
         let screenSignals = screenSignalsOverride ?? detectChangedScreenCaches()
@@ -362,6 +430,11 @@ public actor SentinelObserver {
                 dirCount: slice.dirCount,
                 recordedAt: now
             )
+
+            if recordsSizes {
+                sizes[stdPath, default: SentinelSizeHistory()]
+                    .record(bytes: currentNode.bytes, inodes: currentNode.inodes, at: now)
+            }
 
             if hasPreviousBaseline, let prev = baseline.nodes[stdPath] {
                 let deltaBytes = currentNode.bytes - prev.bytes
@@ -401,18 +474,19 @@ public actor SentinelObserver {
                         detectedAt: now
                     ))
                 }
-
-                if deltaBytes > 0 || deltaInodes > 0 {
-                    candidates.append(SentinelCandidate(
-                        path: stdPath,
-                        bytes: currentNode.bytes,
-                        fileCount: currentNode.fileCount,
-                        inodeDelta: max(0, deltaInodes),
-                        modifiedAt: now,
-                        source: .indexDelta
-                    ))
-                }
             }
+
+            let previous = baseline.nodes[stdPath]
+            candidates.append(SentinelCandidate(
+                path: stdPath,
+                bytes: currentNode.bytes,
+                fileCount: currentNode.fileCount,
+                inodeDelta: max(0, currentNode.inodes - (previous?.inodes ?? currentNode.inodes)),
+                modifiedAt: now,
+                source: .indexDelta,
+                sizeHistory: sizes[stdPath],
+                hasGrown: previous.map { currentNode.bytes > $0.bytes || currentNode.inodes > $0.inodes } ?? false
+            ))
 
             nextNodes[stdPath] = currentNode
         }
@@ -430,6 +504,7 @@ public actor SentinelObserver {
             nodes: nextNodes
         )
         persistBaseline()
+        if recordsSizes { persistSizes(now: now) }
 
         if !anomalies.isEmpty {
             latestAnomalies = Array((anomalies + latestAnomalies).prefix(50))
@@ -541,6 +616,16 @@ public actor SentinelObserver {
         if let data = try? encoder.encode(baseline) {
             try? data.write(to: baselineURL, options: .atomic)
         }
+    }
+
+    private static func loadSizes(from url: URL) -> [String: SentinelSizeHistory] {
+        guard let data = try? Data(contentsOf: url) else { return [:] }
+        return (try? JSONDecoder().decode([String: SentinelSizeHistory].self, from: data)) ?? [:]
+    }
+
+    private func persistSizes(now: Date) {
+        sizes = sizes.filter { $0.value.lastMeasured.map { now.timeIntervalSince($0) < 30 * 86_400 } ?? false }
+        if let data = try? JSONEncoder().encode(sizes) { try? data.write(to: sizeHistoryURL, options: .atomic) }
     }
 
     private static func formatAnomalySummary(

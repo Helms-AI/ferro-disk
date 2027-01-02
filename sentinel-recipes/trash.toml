@@ -1,0 +1,8 @@
+schema_version = 1
+id = "trash"
+name = "Trash"
+area = "system"
+treatment = "ask"
+above_size_mb = 10240
+paths = ["~/.Trash"]
+note = "Emptying the Trash deletes its files for good."

@@ -1,3 +1,4 @@
+import FerroDiskIdentity
 import Foundation
 
 /// Typed cache key for persisting a single screen's non-real-time state.
@@ -46,11 +47,7 @@ public actor ScreenStateCacheStore {
         if let directoryURL {
             self.directoryURL = directoryURL
         } else {
-            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-                ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
-            self.directoryURL = appSupport
-                .appendingPathComponent("FerroDisk", isDirectory: true)
-                .appendingPathComponent("screen-cache", isDirectory: true)
+            self.directoryURL = AppFolders.current.support().appendingPathComponent("screen-cache", isDirectory: true)
         }
     }
 

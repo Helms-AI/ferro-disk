@@ -1,12 +1,13 @@
 import Darwin
 import FerroDiskAcp
+import FerroDiskIdentity
 import FerroDiskScanner
 import FerroDiskSentinel
 import Foundation
 
 // MARK: - ferrodisk-sentinel Background Daemon (SMAppService.agent)
 
-private let daemonVersion = "0.4.0"
+private let daemonVersion = BuildIdentity.version
 
 private actor SentinelDaemonRuntime {
     private let startedAt = Date()
@@ -16,6 +17,7 @@ private actor SentinelDaemonRuntime {
     private let pipeline: SentinelGuardedPipeline
     private let simulator: SentinelDryRunSimulator
     private let powerProbe: DarwinPowerProbe
+    private let alertDesk = SentinelAlertDesk(presenter: AppAlertPresenter())
     private let kqueueWatcher = SentinelKqueueWatcher()
     private let headlessWatcher = SentinelHeadlessWatcher()
 
@@ -24,12 +26,19 @@ private actor SentinelDaemonRuntime {
     private var latestHeadroom: SentinelHeadroomStatus?
     private var pausedReason: String?
     private var lastWorktreeSweep: Date?
+    private var isCheckingTrials = false
+    private var isCleaning = false
+    private var cleanup: Task<Void, Never>?
+    private var lastRecipeCheck: Date?
+    private static let recipeCheckInterval: TimeInterval = 600
+    private let playbookStore: SentinelPlaybookStore
     private static let worktreeSweepInterval: TimeInterval = 6 * 3_600
 
     init(homeDirectory: String = NSHomeDirectory()) {
         self.profileStore = SentinelProfileStore(homeDirectory: homeDirectory)
         self.serviceController = SentinelServiceController(profileStore: self.profileStore)
         self.observer = SentinelObserver(homeDirectory: homeDirectory)
+        self.playbookStore = SentinelPlaybookStore(homeDirectory: homeDirectory)
         let memStore = MachineMemoryStore()
         self.pipeline = SentinelGuardedPipeline(homeDirectory: homeDirectory, memoryStore: memStore)
         self.simulator = SentinelDryRunSimulator(homeDirectory: homeDirectory, memoryStore: memStore)
@@ -77,6 +86,8 @@ private actor SentinelDaemonRuntime {
     func runTick() async -> SentinelObservationReport {
         config = profileStore.loadConfig()
         latestHeadroom = await observer.readHeadroom()
+        // A full disk matters most when the Mac is busy, so this comes before the pauses.
+        if config.isEnabled { await alertDesk.reportLowSpace(latestHeadroom, profiles: profiles) }
 
         if config.pauseOnBattery && !powerProbe.isOnAcPower() {
             pausedReason = "Paused on battery power"
@@ -101,7 +112,7 @@ private actor SentinelDaemonRuntime {
         }
         pausedReason = nil
 
-        let report = await observer.observeLiveIndex()
+        let report = await observer.observeLiveIndex(for: config.isEnabled ? profiles : [])
         latestHeadroom = report.headroom ?? latestHeadroom
 
         var candidates = report.candidates
@@ -110,15 +121,52 @@ private actor SentinelDaemonRuntime {
             candidates += await observer.sweepWorktrees(for: profiles)
         }
         if config.isEnabled && !candidates.isEmpty {
-            _ = await pipeline.evaluate(
+            let outcome = await pipeline.evaluate(
                 candidates: candidates,
                 profiles: profiles,
                 globalMode: config.globalMode,
                 dryRun: false
             )
+            await alertDesk.report(outcome.matched)
+        }
+        if config.isEnabled {
+            checkPlaybookTrials()
+            cleanRecipes()
         }
         return report
     }
+
+    /// Checking hundreds of worktrees takes a while, so status requests must not wait for it.
+    private func checkPlaybookTrials() {
+        guard !isCheckingTrials else { return }
+        isCheckingTrials = true
+        Task.detached(priority: .background) { [playbookStore, observer, weak self] in
+            playbookStore.checkDueTrials { observer.measurePlaybook($0) }
+            await self?.finishedTrialCheck()
+        }
+    }
+
+    /// Deleting a large cache takes minutes, so it runs apart from the other checks.
+    private func cleanRecipes() {
+        guard config.globalMode == .guardedReclaim, !isCleaning,
+              lastRecipeCheck.map({ Date().timeIntervalSince($0) >= Self.recipeCheckInterval }) ?? true else { return }
+        isCleaning = true
+        lastRecipeCheck = Date()
+        cleanup = Task.detached(priority: .background) { [observer, pipeline, alertDesk, weak self] in
+            let done = observer.cleanRecipes()
+            await pipeline.record(done)
+            await alertDesk.report(done)
+            await alertDesk.askAgain(about: observer.recipesNeedingNewAnswer())
+            await self?.finishedCleaning()
+        }
+    }
+
+    private func finishedCleaning() { isCleaning = false }
+
+    /// `--once` ends the process, so it waits for a cleanup that it started.
+    func waitForCleanup() async { await cleanup?.value }
+
+    private func finishedTrialCheck() { isCheckingTrials = false }
 
     func handleIpc(_ request: SentinelIpcRequest) async -> SentinelIpcResponse {
         switch request.method {
@@ -199,12 +247,13 @@ private actor SentinelDaemonRuntime {
             return SentinelCandidate(path: path, bytes: bytes, fileCount: 1, modifiedAt: mtime, source: .pathWatch)
         }
         guard !candidates.isEmpty else { return }
-        _ = await pipeline.evaluate(
+        let outcome = await pipeline.evaluate(
             candidates: candidates,
             profiles: profiles,
             globalMode: config.globalMode,
             dryRun: false
         )
+        await alertDesk.report(outcome.matched)
     }
 
     private func readPendingProposalCount() -> Int {
@@ -251,6 +300,7 @@ enum FerroDiskSentinelDaemonMain {
         let runtime = SentinelDaemonRuntime()
         if runOnce {
             _ = await runtime.runTick()
+            await runtime.waitForCleanup()
             return
         }
 

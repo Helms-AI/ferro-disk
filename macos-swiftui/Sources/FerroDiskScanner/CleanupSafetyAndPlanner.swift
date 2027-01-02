@@ -1,4 +1,5 @@
 import Darwin
+import FerroDiskIdentity
 import Foundation
 
 // MARK: - Shared Protected-Path Safety Policy & Full Disk Access Probe
@@ -15,6 +16,10 @@ public enum FerroSafetyPolicy {
         "/private/var/vm",
         "/var/vm",
     ]
+
+    public static func isSystemPath(_ path: String) -> Bool {
+        protectedPrefixes.contains { path == $0 || path.hasPrefix($0 + "/") }
+    }
 
     public static func blockReason(
         for rawPath: String,
@@ -58,7 +63,7 @@ public enum FerroSafetyPolicy {
             if candidate == stdTrash {
                 return "Trash root folder cannot be removed directly"
             }
-            if protectedPrefixes.contains(where: { candidate == $0 || candidate.hasPrefix($0 + "/") }) {
+            if isSystemPath(candidate) {
                 return "Protected macOS system path"
             }
         }
@@ -519,8 +524,7 @@ public actor CleanupPlanTokenStore {
     }
 
     public static func defaultHistoryURL(homeDirectory: String = NSHomeDirectory()) -> URL {
-        URL(fileURLWithPath: homeDirectory)
-            .appendingPathComponent("Library/Application Support/FerroDisk/history.json")
+        AppFolders.current.support(home: homeDirectory).appendingPathComponent("history.json")
     }
 
     private func pruneExpired() {

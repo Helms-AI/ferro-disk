@@ -1,0 +1,9 @@
+schema_version = 1
+id = "simulators"
+name = "Simulators"
+area = "tools"
+treatment = "ask"
+above_size_mb = 30720
+paths = ["~/Library/Developer/CoreSimulator/Devices"]
+busy = ["Simulator"]
+note = "Apps and data inside the simulators are lost."

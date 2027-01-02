@@ -20,6 +20,7 @@ public enum SentinelGitWorktreeState: Sendable, Equatable {
 public protocol SentinelProcessProbe: Sendable {
     func openHandleHolder(forPath path: String) -> String?
     func activeBuildProcesses() -> [String]
+    func runningPrograms(named names: Set<String>) -> [String]
     func hasMountedDiskImage(underPath path: String) -> Bool
     /// One reading of every path in use, for checking many candidates.
     func openPathSnapshot() -> SentinelOpenPathSnapshot?
@@ -213,8 +214,9 @@ public enum SentinelCloudStorageGuard {
 // MARK: - Live Darwin Process & Open-Handle Probe (`libproc` + `getfsstat`)
 
 public struct DarwinProcessProbe: SentinelProcessProbe {
-    private static let guardedBuildNames: Set<String> = [
-        "swift-frontend", "swift-test", "cargo", "rustc", "workerd", "tail", "xcodebuild",
+    /// `go` runs for as long as the compilers and tests it starts.
+    public static let guardedBuildNames: Set<String> = [
+        "swift-build", "swift-frontend", "swift-test", "cargo", "rustc", "go", "workerd", "xcodebuild",
     ]
 
     public init() {}
@@ -236,19 +238,62 @@ public struct DarwinProcessProbe: SentinelProcessProbe {
         openPathSnapshot()?.holder(forPath: path)
     }
 
+    private static func isInterpreter(_ name: String) -> Bool {
+        ["node", "ruby", "php", "sh", "bash", "zsh", "dash"].contains(name) || name.lowercased().hasPrefix("python")
+    }
+
+    /// The script an interpreter runs: npm is `node …/npm-cli.js`, and pip is
+    /// `python3 -m pip`.
+    static func scriptName(in arguments: [String]) -> String? {
+        var rest = arguments.dropFirst()
+        while let next = rest.popFirst() {
+            if next == "-m" { return rest.first }
+            if next == "-c" || next == "-e" { return nil }
+            if next.hasPrefix("-") { continue }
+            let name = URL(fileURLWithPath: next).deletingPathExtension().lastPathComponent
+            return name.hasSuffix("-cli") ? String(name.dropLast(4)) : name
+        }
+        return nil
+    }
+
+    private static func arguments(of pid: pid_t) -> [String] {
+        var request = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&request, 3, nil, &size, nil, 0) == 0, size > 4 else { return [] }
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard sysctl(&request, 3, &buffer, &size, nil, 0) == 0, size > 4 else { return [] }
+        let count = Int(buffer.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) })
+        // The count, the program's path, padding, then the arguments.
+        let rest = buffer[4..<size].drop { $0 != 0 }.drop { $0 == 0 }
+        return rest.split(separator: 0, maxSplits: max(1, count), omittingEmptySubsequences: false)
+            .prefix(count).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// FerroDisk keeps folders open to watch them for changes.
+    static func countsAsUse(process: String?, isFolder: Bool) -> Bool {
+        !(isFolder && process?.lowercased().hasPrefix("ferrodisk") == true)
+    }
+
     /// Open files and working directories. The kernel reports resolved paths,
     /// such as /private/var for /var.
     public func openPathSnapshot() -> SentinelOpenPathSnapshot? {
         let selfPid = getpid()
         var holders: [String: String] = [:]
         for pid in Self.liveProcessIds() where pid > 1 && pid != selfPid {
-            let holder = "\(processName(pid: pid) ?? "pid-\(pid)")(pid=\(pid))"
+            let name = processName(pid: pid)
+            let holder = "\(name ?? "pid-\(pid)")(pid=\(pid))"
 
             var directories = proc_vnodepathinfo()
             if proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &directories,
                             Int32(MemoryLayout<proc_vnodepathinfo>.size)) > 0 {
                 let current = Self.string(from: &directories.pvi_cdir.vip_path)
                 if !current.isEmpty { holders[current] = holder }
+            }
+
+            // A running program doesn't hold its own file open.
+            var program = [UInt8](repeating: 0, count: 4 * Int(MAXPATHLEN))
+            if proc_pidpath(pid, &program, UInt32(program.count)) > 0 {
+                holders[String(decoding: program.prefix { $0 != 0 }, as: UTF8.self)] = holder
             }
 
             let needed = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
@@ -263,6 +308,8 @@ public struct DarwinProcessProbe: SentinelProcessProbe {
                 var info = vnode_fdinfowithpath()
                 guard proc_pidfdinfo(pid, descriptor.proc_fd, PROC_PIDFDVNODEPATHINFO, &info,
                                      Int32(MemoryLayout<vnode_fdinfowithpath>.size)) > 0 else { continue }
+                let isFolder = info.pvip.vip_vi.vi_stat.vst_mode & S_IFMT == S_IFDIR
+                guard Self.countsAsUse(process: name, isFolder: isFolder) else { continue }
                 let path = Self.string(from: &info.pvip.vip_path)
                 if !path.isEmpty { holders[path] = holder }
             }
@@ -275,11 +322,16 @@ public struct DarwinProcessProbe: SentinelProcessProbe {
     }
 
     public func activeBuildProcesses() -> [String] {
-        var found: Set<String> = []
+        runningPrograms(named: Self.guardedBuildNames)
+    }
 
+    public func runningPrograms(named names: Set<String>) -> [String] {
+        var found: Set<String> = []
         for pid in Self.liveProcessIds() where pid > 1 {
-            if let name = processName(pid: pid), Self.guardedBuildNames.contains(name) {
-                found.insert(name)
+            guard let name = processName(pid: pid) else { continue }
+            if names.contains(name) { found.insert(name) }
+            if Self.isInterpreter(name), let script = Self.scriptName(in: Self.arguments(of: pid)), names.contains(script) {
+                found.insert(script)
             }
         }
         return found.sorted()
@@ -445,6 +497,11 @@ public struct SentinelWorktreeRemovalError: Error, Equatable, Sendable, Localize
     public var errorDescription: String? { reason }
 }
 
+public struct SentinelToolError: Error, Equatable, Sendable, LocalizedError {
+    public let reason: String
+    public var errorDescription: String? { reason }
+}
+
 public struct LiveSentinelExecutor: SentinelFileExecutor {
     public init() {}
 
@@ -506,23 +563,33 @@ public struct LiveSentinelExecutor: SentinelFileExecutor {
             args = dryRun ? ["simctl", "list", "devices", "unavailable"] : ["simctl", "delete", "unavailable"]
         }
 
+        return "\(adapter.rawValue): \(try Self.run(binary, args))"
+    }
+
+    /// Without this, `brew cleanup` also uninstalls formulae that nothing depends on.
+    static let toolEnvironment = ["HOMEBREW_NO_AUTOREMOVE": "1"]
+
+    static func run(_ binary: String, _ arguments: [String]) throws -> String {
+        let name = URL(fileURLWithPath: binary).lastPathComponent
         guard FileManager.default.isExecutableFile(atPath: binary) else {
-            return "Adapter \(adapter.rawValue) unavailable (binary not installed)"
+            throw SentinelToolError(reason: "\(name) is not installed.")
         }
         let proc = Process()
         let out = Pipe()
         proc.executableURL = URL(fileURLWithPath: binary)
-        proc.arguments = args
+        proc.arguments = arguments
+        proc.environment = ProcessInfo.processInfo.environment.merging(toolEnvironment) { $1 }
         proc.standardOutput = out
         proc.standardError = out
         proc.standardInput = FileHandle.nullDevice
         try proc.run()
         let data = out.fileHandleForReading.readDataToEndOfFile()
         proc.waitUntilExit()
-        let summary = String(data: data, encoding: .utf8)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .prefix(240) ?? ""
-        return "\(adapter.rawValue) (exit=\(proc.terminationStatus)): \(summary)"
+        let summary = String(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines).prefix(240))
+        guard proc.terminationStatus == 0 else {
+            throw SentinelToolError(reason: "\(name) stopped with status \(proc.terminationStatus). \(summary)")
+        }
+        return summary
     }
 
     private func resolveBinary(_ name: String) -> String? {

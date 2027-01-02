@@ -1,5 +1,6 @@
 import AppKit
 import FerroDiskAcp
+import FerroDiskIdentity
 import FerroDiskScanner
 import SwiftUI
 
@@ -8,23 +9,23 @@ import SwiftUI
 struct TelemetryDeckScreen: View {
     @Environment(\.uiTheme) private var theme
     let model: FerroAppModel
-    @State private var selectedPid: Int? = nil
+    @State private var chosen: LiveProcessRow?
     @State private var query: String = ""
     @State private var userOnly: Bool = false
 
     private static let viewModeOptions: [ThemedMenuOption<Bool>] = [
-        ThemedMenuOption(value: false, label: "Flat"),
-        ThemedMenuOption(value: true, label: "Tree"),
+        ThemedMenuOption(value: false, label: "List"),
+        ThemedMenuOption(value: true, label: "By app"),
     ]
 
     private static let scopeOptions: [ThemedMenuOption<Bool>] = [
         ThemedMenuOption(value: false, label: "All"),
-        ThemedMenuOption(value: true, label: "User"),
+        ThemedMenuOption(value: true, label: "Can quit"),
     ]
 
     var body: some View {
         VStack(spacing: 14) {
-            HStack(spacing: 12) {
+            HStack(spacing: theme.spaceMd) {
                 CpuOscilloscopeCard(model: model)
                 MemoryOscilloscopeCard(model: model)
                 ActivityWaveformCard(model: model)
@@ -34,7 +35,7 @@ struct TelemetryDeckScreen: View {
             HStack(spacing: 10) {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(theme.textMuted).allowsHitTesting(false)
-                    TextField("Filter processes or PID…", text: $query)
+                    TextField("Search by name or PID…", text: $query)
                         .textFieldStyle(.plain)
                         .font(theme.bodyFont(12.5))
                         .foregroundStyle(theme.textPrimary)
@@ -50,8 +51,7 @@ struct TelemetryDeckScreen: View {
                 }
                 .padding(.horizontal, 10).padding(.vertical, 6)
                 .clickToType()
-                .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.surface))
-                .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
+                .inputChrome(fill: theme.surface, border: theme.panelBorder)
                 .frame(width: 240)
 
                 ThemedSegmentedControl(
@@ -69,8 +69,9 @@ struct TelemetryDeckScreen: View {
                 ) { userOnly = $0 }
 
                 Spacer()
-                Text(model.telemetryPaused ? "Paused" : "\(model.processes.count) processes · \(max(1000, model.updateIntervalMs * 4)) ms")
-                    .font(theme.monoFont(11)).foregroundStyle(theme.textMuted)
+                Text(model.telemetryPaused ? "Paused" : "The \(model.processes.count) busiest")
+                    .font(theme.bodyFont(12.5)).foregroundStyle(theme.textSecondary)
+                    .help("FerroDisk lists and searches the busiest processes, not all of them.")
                 SecondaryActionButton(
                     title: model.telemetryPaused ? "Resume" : "Pause",
                     icon: model.telemetryPaused ? "play.fill" : "pause.fill"
@@ -83,7 +84,7 @@ struct TelemetryDeckScreen: View {
                 model: model,
                 query: query,
                 userOnly: userOnly,
-                selectedPid: $selectedPid
+                chosen: $chosen
             )
         }
         .padding(18)
@@ -92,6 +93,7 @@ struct TelemetryDeckScreen: View {
 
 private struct CpuCoreTrackShape: Shape {
     let count: Int
+    let cornerRadius: CGFloat
 
     func path(in rect: CGRect) -> Path {
         guard count > 0, rect.width > 0, rect.height > 0 else { return Path() }
@@ -100,7 +102,7 @@ private struct CpuCoreTrackShape: Shape {
         var path = Path()
         for idx in 0..<count {
             let x = rect.minX + CGFloat(idx) * (barWidth + spacing)
-            path.addRoundedRect(in: CGRect(x: x, y: rect.minY, width: barWidth, height: rect.height), cornerSize: CGSize(width: 2, height: 2))
+            path.addRoundedRect(in: CGRect(x: x, y: rect.minY, width: barWidth, height: rect.height), cornerSize: CGSize(width: cornerRadius, height: cornerRadius))
         }
         return path
     }
@@ -109,6 +111,7 @@ private struct CpuCoreTrackShape: Shape {
 private struct CpuCoreBarsShape: Shape {
     let loads: [Double]
     let hotOnly: Bool
+    let cornerRadius: CGFloat
 
     func path(in rect: CGRect) -> Path {
         guard !loads.isEmpty, rect.width > 0, rect.height > 0 else { return Path() }
@@ -121,9 +124,35 @@ private struct CpuCoreBarsShape: Shape {
             let x = rect.minX + CGFloat(idx) * (barWidth + spacing)
             let barH = max(3, min(rect.height, CGFloat(load) * rect.height))
             let barRect = CGRect(x: x, y: rect.maxY - barH, width: barWidth, height: barH)
-            path.addRoundedRect(in: barRect, cornerSize: CGSize(width: 2, height: 2))
+            path.addRoundedRect(in: barRect, cornerSize: CGSize(width: cornerRadius, height: cornerRadius))
         }
         return path
+    }
+}
+
+/// One figure with a small chart. All three cards have the same height.
+private struct MeterCard<Chart: View>: View {
+    @Environment(\.uiTheme) private var theme
+    let title: String
+    let value: String
+    let note: String
+    @ViewBuilder let chart: () -> Chart
+
+    var body: some View {
+        SurfacePanel(padding: 14) {
+            VStack(alignment: .leading, spacing: theme.spaceXs) {
+                HStack {
+                    Text(title).font(theme.bodyFont(12.5, weight: .medium))
+                    Spacer()
+                    Text(note).font(theme.bodyFont(12))
+                }
+                .foregroundStyle(theme.textSecondary).lineLimit(1)
+                Text(value).font(theme.numericFont(22, weight: .bold)).foregroundStyle(theme.textPrimary).lineLimit(1)
+                Spacer(minLength: 0)
+                chart()
+            }
+            .frame(maxHeight: .infinity, alignment: .top)
+        }
     }
 }
 
@@ -132,26 +161,13 @@ private struct CpuOscilloscopeCard: View {
     let model: FerroAppModel
 
     var body: some View {
-        SurfacePanel(padding: 14) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("CPU LOAD · \(model.coreLoads.count) CORES").font(theme.monoFont(10.5)).foregroundStyle(theme.textMuted)
-                    Spacer()
-                    Circle().fill(model.telemetryPaused ? theme.textMuted : theme.accent).frame(width: 6, height: 6)
-                }
-                Text(String(format: "%.1f%%", model.cpuPercent))
-                    .font(theme.numericFont(24, weight: .bold))
-                    .foregroundStyle(theme.textPrimary)
-                ZStack {
-                    CpuCoreTrackShape(count: model.coreLoads.count)
-                        .fill(theme.meterTrack)
-                    CpuCoreBarsShape(loads: model.coreLoads, hotOnly: false)
-                        .fill(theme.borderStrong)
-                    CpuCoreBarsShape(loads: model.coreLoads, hotOnly: true)
-                        .fill(theme.accent)
-                }
-                .frame(height: 30)
+        MeterCard(title: "CPU", value: String(format: "%.0f%%", model.cpuPercent), note: "\(model.coreLoads.count) cores") {
+            ZStack {
+                CpuCoreTrackShape(count: model.coreLoads.count, cornerRadius: theme.radius(upTo: 2)).fill(theme.meterTrack)
+                CpuCoreBarsShape(loads: model.coreLoads, hotOnly: false, cornerRadius: theme.radius(upTo: 2)).fill(theme.borderStrong)
+                CpuCoreBarsShape(loads: model.coreLoads, hotOnly: true, cornerRadius: theme.radius(upTo: 2)).fill(theme.accent)
             }
+            .frame(height: 30)
         }
     }
 }
@@ -161,49 +177,26 @@ private struct MemoryOscilloscopeCard: View {
     let model: FerroAppModel
 
     var body: some View {
-        let frac = model.memTotalGB > 0 ? min(1.0, model.memUsedGB / model.memTotalGB) : 0
-        SurfacePanel(padding: 14) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("MEMORY").font(theme.monoFont(10.5)).foregroundStyle(theme.textMuted)
-                Text(String(format: "%.1f / %.0f GB", model.memUsedGB, model.memTotalGB))
-                    .font(theme.numericFont(24, weight: .bold))
-                    .foregroundStyle(theme.textPrimary)
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(theme.meterTrack)
-                        Capsule()
-                            .fill(frac > 0.85 ? theme.accent : theme.borderStrong)
-                            .frame(width: geo.size.width * CGFloat(frac))
-                    }
+        let used = model.memTotalGB > 0 ? min(1.0, model.memUsedGB / model.memTotalGB) : 0
+        MeterCard(title: "Memory", value: String(format: "%.1f of %.0f GB", model.memUsedGB, model.memTotalGB),
+                  note: "\(model.formatMB(model.swapUsedMB)) on disk") {
+            GeometryReader { space in
+                theme.meterShape.fill(theme.meterTrack).overlay(alignment: .leading) {
+                    theme.meterShape.fill(used > 0.85 ? theme.accent : theme.borderStrong).frame(width: space.size.width * used)
                 }
-                .frame(height: 10)
-                Text("SWAP: \(model.formatMB(model.swapUsedMB)) · \(String(format: "%.0f%%", frac * 100)) USED")
-                    .font(theme.monoFont(10.5)).foregroundStyle(theme.textMuted)
             }
+            .frame(height: 10)
         }
+        .help("When memory is short, macOS moves some of it to the disk.")
     }
 }
 
 private struct ActivityWaveformCard: View {
-    @Environment(\.uiTheme) private var theme
     let model: FerroAppModel
 
     var body: some View {
-        SurfacePanel(padding: 14) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("ACTIVITY WAVEFORM").font(theme.monoFont(10.5)).foregroundStyle(theme.textMuted)
-                    Spacer()
-                    Text(model.telemetryPaused ? "PAUSED" : "LIVE")
-                        .font(theme.monoFont(9.5, weight: .medium))
-                        .foregroundStyle(model.telemetryPaused ? theme.textMuted : theme.accent)
-                }
-                Text(String(format: "%.1f MB/s", model.diskIoMBs))
-                    .font(theme.numericFont(24, weight: .bold))
-                    .foregroundStyle(theme.textPrimary)
-
-                WaveformVectorView(points: model.ioHistory)
-            }
+        MeterCard(title: "Disk", value: String(format: "%.1f MB/s", model.diskIoMBs), note: "read and written") {
+            WaveformVectorView(points: model.ioHistory)
         }
     }
 }
@@ -279,15 +272,15 @@ private struct WaveformVectorView: View {
             WaveformFillShape(points: points)
                 .fill(
                     LinearGradient(
-                        colors: [theme.accent.opacity(0.28), theme.accent.opacity(0.0)],
+                        colors: [theme.chartSeries(0).opacity(0.28), theme.chartSeries(0).opacity(0.0)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
                 )
             WaveformLineShape(points: points)
-                .stroke(theme.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                .stroke(theme.chartSeries(0), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
             WaveformTailDotShape(points: points)
-                .fill(theme.accent)
+                .fill(theme.chartSeries(0))
         }
         .frame(height: 30)
         .clipped()
@@ -295,11 +288,11 @@ private struct WaveformVectorView: View {
 }
 
 private enum ProcessSortColumn: String, CaseIterable {
-    case name = "PROCESS"
+    case name = "Process"
     case pid = "PID"
     case cpu = "CPU"
-    case mem = "MEM"
-    case io = "I/O"
+    case mem = "Memory"
+    case io = "Disk"
 }
 
 private struct ProcessDisplayEntry: Identifiable, Equatable, Sendable {
@@ -336,7 +329,7 @@ private struct ProcessRowView: View, Equatable {
               let range = attr.range(of: searchQuery, options: [.caseInsensitive, .diacriticInsensitive]) else {
             return attr
         }
-        attr[range].foregroundColor = theme.accent
+        attr[range].foregroundColor = theme.accentText
         attr[range].font = theme.bodyFont(12.5, weight: .bold)
         return attr
     }
@@ -346,7 +339,7 @@ private struct ProcessRowView: View, Equatable {
         let cpuFraction = min(1.0, max(0.0, p.cpu / max(1.0, cpuPeak)))
 
         Button(action: onSelect) {
-            HStack(spacing: 8) {
+            HStack(spacing: theme.spaceSm) {
                 HStack(spacing: 6) {
                     if entry.depth > 0 {
                         HStack(spacing: 4) {
@@ -386,20 +379,20 @@ private struct ProcessRowView: View, Equatable {
                             .foregroundStyle(theme.textMuted)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
-                            .background(RoundedRectangle(cornerRadius: max(3, theme.radiusSm - 2)).fill(theme.isDark ? theme.canvas : theme.elevated))
+                            .background(RoundedRectangle(cornerRadius: theme.badgeRadius).fill(theme.isDark ? theme.canvas : theme.elevated))
                     }
                     Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                Text("\(p.id)")
+                Text(verbatim: String(p.id))
                     .font(theme.monoFont(11.5))
                     .foregroundStyle(theme.textSecondary)
                     .frame(width: 56, alignment: .trailing)
 
                 Text(String(format: "%.1f%%", p.cpu))
                     .font(theme.monoFont(11.5, weight: p.cpu >= 25 ? .semibold : .regular))
-                    .foregroundStyle(p.cpu >= 50 ? theme.accent : theme.textPrimary)
+                    .foregroundStyle(theme.textPrimary)
                     .frame(width: 64, alignment: .trailing)
 
                 Text(memText)
@@ -442,7 +435,8 @@ private struct ProcessStreamSplitView: View {
     let model: FerroAppModel
     let query: String
     let userOnly: Bool
-    @Binding var selectedPid: Int?
+    @Binding var chosen: LiveProcessRow?
+    @State private var toQuit: LiveProcessRow?
     @State private var sortColumn: ProcessSortColumn = .cpu
     @State private var sortAscending: Bool = false
     @State private var collapsedTreeGroups: Set<String> = []
@@ -563,12 +557,12 @@ private struct ProcessStreamSplitView: View {
             HStack(spacing: 4) {
                 if alignment == .trailing { Spacer(minLength: 0) }
                 Text(column.rawValue)
-                    .font(theme.monoFont(10.5, weight: active ? .semibold : .regular))
-                    .foregroundStyle(active ? theme.accent : theme.textMuted)
+                    .font(theme.bodyFont(12, weight: active ? .semibold : .regular))
+                    .foregroundStyle(active ? theme.textPrimary : theme.textSecondary)
                 if active {
                     Image(systemName: sortAscending ? "chevron.up" : "chevron.down")
                         .font(.system(size: 8.5, weight: .bold))
-                        .foregroundStyle(theme.accent)
+                        .foregroundStyle(theme.textPrimary)
                 }
                 if alignment == .leading { Spacer(minLength: 0) }
             }
@@ -583,12 +577,12 @@ private struct ProcessStreamSplitView: View {
         let rows = sortedProcesses
         let entries = displayEntries(from: rows)
         let cpuPeak = max(10.0, rows.lazy.map(\.cpu).max() ?? 100.0)
-        let selectedProcess = selectedPid.flatMap { pid in rows.first { $0.id == pid } } ?? rows.first
+        let selectedProcess = ProcessChoice.current(chosen, in: model.processes)
 
         HStack(spacing: 14) {
-            SurfacePanel(padding: 12) {
+            SurfacePanel(padding: theme.spaceMd) {
                 VStack(spacing: 6) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: theme.spaceSm) {
                         sortHeader(.name, alignment: .leading)
                         sortHeader(.pid, alignment: .trailing, width: 56)
                         sortHeader(.cpu, alignment: .trailing, width: 64)
@@ -596,12 +590,12 @@ private struct ProcessStreamSplitView: View {
                         sortHeader(.io, alignment: .trailing, width: 78)
                     }
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
+                    .padding(.vertical, theme.spaceXs)
 
-                    Divider().overlay(theme.borderSubtle)
+                    Divider().overlay(theme.borderRow)
 
                     ScrollView {
-                        LazyVStack(spacing: 4) {
+                        LazyVStack(spacing: theme.spaceXs) {
                             let activePid = selectedProcess?.id
                             let q = trimmedQuery
                             ForEach(entries) { entry in
@@ -612,7 +606,7 @@ private struct ProcessStreamSplitView: View {
                                     memText: model.formatMB(entry.process.memMB),
                                     searchQuery: q,
                                     theme: theme,
-                                    onSelect: { selectedPid = entry.process.id },
+                                    onSelect: { chosen = entry.process },
                                     onToggleGroup: entry.groupKey.map { key in
                                         { toggleTreeGroup(key) }
                                     }
@@ -625,781 +619,65 @@ private struct ProcessStreamSplitView: View {
             }
             .frame(maxWidth: .infinity)
 
-            SurfacePanel(elevated: true, padding: 16) {
-                if let p = selectedProcess {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack(alignment: .top, spacing: 8) {
-                            Text(p.name)
-                                .font(theme.displayFont(17, weight: .bold))
-                                .foregroundStyle(theme.textPrimary)
-                                .lineLimit(2)
-                                .truncationMode(.middle)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 6)
-                            Text("PID \(p.id)")
-                                .font(theme.monoFont(11.5))
-                                .foregroundStyle(theme.accent)
-                                .fixedSize(horizontal: true, vertical: true)
-                        }
-                        Text(p.path).font(theme.monoFont(11)).foregroundStyle(theme.textMuted).lineLimit(3)
-                        Divider().overlay(theme.borderSubtle)
-                        HStack {
-                            Text("CPU Usage").font(theme.bodyFont(12)).foregroundStyle(theme.textMuted)
-                            Spacer()
-                            Text(String(format: "%.1f%%", p.cpu)).font(theme.monoFont(12)).foregroundStyle(theme.textPrimary)
-                        }
-                        HStack {
-                            Text("Resident Memory").font(theme.bodyFont(12)).foregroundStyle(theme.textMuted)
-                            Spacer()
-                            Text(model.formatMB(p.memMB)).font(theme.monoFont(12)).foregroundStyle(theme.textPrimary)
-                        }
-                        HStack {
-                            Text("Disk I/O").font(theme.bodyFont(12)).foregroundStyle(theme.textMuted)
-                            Spacer()
-                            Text(p.ioMBs >= 0.05 ? String(format: "%.1f MB/s", p.ioMBs) : "0.0 MB/s")
-                                .font(theme.monoFont(12)).foregroundStyle(theme.textPrimary)
-                        }
-                        Spacer()
-                        if p.isProtected {
-                            HStack(spacing: 6) {
-                                Image(systemName: "lock.fill").foregroundStyle(theme.textMuted)
-                                Text("System-protected process").font(theme.bodyFont(12)).foregroundStyle(theme.textMuted)
-                            }
-                        } else {
-                            PrimaryActionButton(title: "Send SIGTERM", icon: "xmark.octagon") {
-                                model.terminateProcess(p)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .trailing)
-                        }
-                    }
+            SurfacePanel {
+                if let selectedProcess {
+                    detail(selectedProcess, isListed: model.processes.contains { $0.id == selectedProcess.id && $0.started == selectedProcess.started })
                 } else {
-                    Text(model.processes.isEmpty ? (model.telemetryPaused ? "Sampling paused" : "Sampling live processes…") : "No matching processes").font(theme.bodyFont(13)).foregroundStyle(theme.textMuted)
+                    Text(model.processes.isEmpty ? (model.telemetryPaused ? "Paused." : "Looking…") : "Select a process to see where it runs from, or to ask it to quit.")
+                        .font(theme.bodyFont(13)).foregroundStyle(theme.textSecondary).multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .frame(width: 310)
         }
+        .confirmationDialog(
+            "Ask \(toQuit?.name ?? "it") to quit?",
+            isPresented: Binding(get: { toQuit != nil }, set: { if !$0 { toQuit = nil } }), presenting: toQuit
+        ) { process in
+            Button("Ask it to quit", role: .destructive) { model.askToQuit(process) }
+            Button("Cancel", role: .cancel) {}
+        } message: { process in
+            Text("\(process.path)\nIt can lose work that isn’t saved.")
+        }
+    }
+
+    private func detail(_ process: LiveProcessRow, isListed: Bool) -> some View {
+        let isRunning = isListed || RunningProcess.isRunning(process)
+        return VStack(alignment: .leading, spacing: theme.spaceMd) {
+            Text(process.name).font(theme.displayFont(16, weight: .bold)).foregroundStyle(theme.textPrimary)
+                .lineLimit(2).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)
+            Text(process.path).font(theme.monoFont(11.5)).foregroundStyle(theme.textSecondary)
+                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            if !isListed {
+                Text(isRunning ? "It isn’t among the busiest now. These are its last figures." : "It has ended. These are its last figures.")
+                    .font(theme.bodyFont(12.5)).foregroundStyle(theme.textPrimary).fixedSize(horizontal: false, vertical: true)
+            }
+            Divider().overlay(theme.borderSubtle)
+            figure("PID", "\(process.id)")
+            figure("CPU", String(format: "%.1f%%", process.cpu))
+            figure("Memory", model.formatMB(process.memMB))
+            figure("Disk", String(format: "%.1f MB/s", process.ioMBs))
+            Spacer(minLength: 0)
+            if process.isProtected {
+                Text("macOS needs this process, so FerroDisk doesn’t offer to quit it.")
+                    .font(theme.bodyFont(12.5)).foregroundStyle(theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+            } else if isRunning {
+                SecondaryActionButton(title: "Ask it to quit…", icon: "xmark.circle") { toQuit = process }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func figure(_ name: String, _ value: String) -> some View {
+        HStack {
+            Text(name).font(theme.bodyFont(12.5)).foregroundStyle(theme.textSecondary)
+            Spacer()
+            Text(value).font(theme.monoFont(12)).foregroundStyle(theme.textPrimary)
+        }
     }
 }
 
 // MARK: - Screen 07: System -> Apps (Live App Vault + Real Leftover Dissector)
-
-struct AppVaultScreen: View {
-    @Environment(\.uiTheme) private var theme
-    let model: FerroAppModel
-    @State private var selectedAppId: String? = nil
-    @State private var query: String = ""
-
-    private static let sortOptions: [ThemedMenuOption<String>] = [
-        ThemedMenuOption(value: "largest", label: "Largest"),
-        ThemedMenuOption(value: "name", label: "Name"),
-        ThemedMenuOption(value: "unused90", label: "Unused 90d+"),
-    ]
-
-    private func footprintSegmentColor(index: Int) -> Color {
-        switch index % 5 {
-        case 0: return theme.accent
-        case 1: return theme.warning
-        case 2: return theme.success
-        case 3: return theme.borderStrong
-        default: return theme.textMuted.opacity(0.75)
-        }
-    }
-
-    private func shortFootprintLabel(_ raw: String) -> String {
-        let lower = raw.lowercased()
-        if lower.contains("bundle") { return "App" }
-        if lower.contains("support") { return "Support" }
-        if lower.contains("cache") { return "Caches" }
-        if lower.contains("container") { return "Containers" }
-        if lower.contains("log") { return "Logs" }
-        if lower.contains("pref") { return "Prefs" }
-        return raw
-    }
-
-    var body: some View {
-        let snapshot = model.appSnapshot(query: query, selectedID: selectedAppId)
-        let apps = snapshot.rows
-        let selectedApp = snapshot.selected
-        let maxBytes = snapshot.maxBytes
-
-        VStack(spacing: 12) {
-            HStack(spacing: 10) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(theme.textMuted).allowsHitTesting(false)
-                    TextField("Search installed apps…", text: $query)
-                        .textFieldStyle(.plain)
-                        .font(theme.bodyFont(12.5))
-                        .foregroundStyle(theme.textPrimary)
-                }
-                .padding(.horizontal, 10).padding(.vertical, 6)
-                .clickToType()
-                .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.surface))
-                .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: theme.isHighContrast ? 1.5 : 1))
-                .frame(width: 240)
-
-                ThemedSegmentedControl(selection: model.appSortMode, options: Self.sortOptions) {
-                    model.setAppSortMode($0)
-                }
-
-                Spacer()
-
-                if model.isScanningApps && !model.installedApps.isEmpty {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(theme.accent)
-                            .frame(width: 6, height: 6)
-                        if let date = model.screenCachedAt["system_apps"] {
-                            Text("Updating · \(date.formatted(date: .abbreviated, time: .shortened))")
-                                .font(theme.monoFont(11)).foregroundStyle(theme.textMuted)
-                        } else {
-                            Text("Calculating footprints…")
-                                .font(theme.monoFont(11)).foregroundStyle(theme.textMuted)
-                        }
-                    }
-                } else if !model.installedApps.isEmpty {
-                    Text(model.appsScanWasStopped ? "Indexing stopped" : "\(apps.count) apps")
-                        .font(theme.monoFont(11))
-                        .foregroundStyle(theme.textMuted)
-                }
-
-                SecondaryActionButton(
-                    title: model.isScanningApps ? "Stop" : "Rescan /Applications",
-                    icon: model.isScanningApps ? "stop.fill" : "arrow.clockwise"
-                ) {
-                    if model.isScanningApps {
-                        model.stopAppIndexing()
-                    } else {
-                        model.scanApps()
-                    }
-                }
-            }
-
-            HStack(spacing: 16) {
-                if model.isScanningApps && model.installedApps.isEmpty {
-                    SurfacePanel(padding: 24) {
-                        HStack(spacing: 10) {
-                            ProgressView().controlSize(.small)
-                            Text("Calculating real /Applications + Library footprint sizes in parallel…").font(theme.bodyFont(13)).foregroundStyle(theme.textSecondary)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if apps.isEmpty {
-                    SurfacePanel(padding: 24) {
-                        VStack(spacing: 10) {
-                            Spacer()
-                            Text(model.appSortMode == "unused90"
-                                ? "No apps unused for 90+ days match your filter."
-                                : "No installed apps match \"\(query)\".")
-                                .font(theme.bodyFont(13))
-                                .foregroundStyle(theme.textSecondary)
-                            if model.appSortMode == "unused90" {
-                                SecondaryActionButton(title: "Show All Apps") {
-                                    model.setAppSortMode("largest")
-                                }
-                            }
-                            Spacer()
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ScrollView {
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), spacing: 12) {
-                            ForEach(apps) { app in
-                                let active = app.id == selectedApp?.id
-                                Button { selectedAppId = app.id } label: {
-                                    SurfacePanel(elevated: active, highlighted: active, padding: 14) {
-                                        VStack(spacing: 10) {
-                                            FileIcon(path: app.path, size: 48)
-                                                .frame(width: 48, height: 48)
-                                            Text(app.name)
-                                                .font(theme.bodyFont(13, weight: .semibold))
-                                                .foregroundStyle(theme.textPrimary)
-                                                .lineLimit(1)
-                                            GeometryReader { geo in
-                                                ZStack(alignment: .leading) {
-                                                    Capsule().fill(theme.meterTrack)
-                                                    Capsule()
-                                                        .fill(active ? theme.accent : theme.borderStrong)
-                                                        .frame(width: max(10, geo.size.width * CGFloat(Double(app.totalBytes) / Double(maxBytes))))
-                                                }
-                                            }
-                                            .frame(height: 5)
-                                            Text(app.totalBytes == 0 && model.isScanningApps ? "Sizing…" : model.formatBytes(app.totalBytes))
-                                                .font(theme.monoFont(11.5))
-                                                .foregroundStyle(theme.textSecondary)
-                                        }
-                                    }
-                                }
-                                .buttonStyle(.wholeArea)
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-
-                SurfacePanel(elevated: true, padding: 18) {
-                    VStack(alignment: .leading, spacing: 14) {
-                        if let app = selectedApp {
-                            HStack(spacing: 12) {
-                                FileIcon(path: app.path, size: 48)
-                                    .frame(width: 40, height: 40)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(app.name).font(theme.displayFont(17, weight: .bold)).foregroundStyle(theme.textPrimary).lineLimit(1)
-                                    Text(app.bundleId).font(theme.monoFont(11)).foregroundStyle(theme.textMuted).lineLimit(1).truncationMode(.middle)
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "clock")
-                                            .font(.system(size: 9.5))
-                                        Text("Last used: \(app.lastUsedLabel)")
-                                            .font(theme.bodyFont(11))
-                                    }
-                                    .foregroundStyle(app.isUnused90Days ? theme.warning : theme.textMuted)
-                                }
-                                Spacer()
-                                Text(app.totalBytes == 0 && model.isScanningApps ? "Sizing…" : model.formatBytes(app.totalBytes))
-                                    .font(theme.numericFont(16, weight: .bold))
-                                    .foregroundStyle(theme.accent)
-                            }
-
-                            Divider().overlay(theme.borderSubtle)
-
-                            // Stacked proportional footprint breakdown bar
-                            if !app.footprints.isEmpty && app.totalBytes > 0 {
-                                VStack(alignment: .leading, spacing: 7) {
-                                    Text("FOOTPRINT BREAKDOWN")
-                                        .font(theme.monoFont(10))
-                                        .foregroundStyle(theme.textMuted)
-
-                                    GeometryReader { geo in
-                                        let totalW = max(1, geo.size.width)
-                                        let totalB = Double(max(1, app.totalBytes))
-                                        HStack(spacing: 2) {
-                                            ForEach(Array(app.footprints.enumerated()), id: \.element.id) { idx, fp in
-                                                let segW = max(6, totalW * CGFloat(Double(fp.bytes) / totalB))
-                                                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                                    .fill(footprintSegmentColor(index: idx))
-                                                    .frame(width: segW)
-                                            }
-                                        }
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .clipShape(Capsule())
-                                    }
-                                    .frame(height: 8)
-
-                                    LazyVGrid(
-                                        columns: [GridItem(.adaptive(minimum: 84), spacing: 8)],
-                                        alignment: .leading,
-                                        spacing: 5
-                                    ) {
-                                        ForEach(Array(app.footprints.prefix(6).enumerated()), id: \.element.id) { idx, fp in
-                                            let pct = Int((Double(fp.bytes) / Double(max(1, app.totalBytes)) * 100.0).rounded())
-                                            HStack(spacing: 4) {
-                                                Circle()
-                                                    .fill(footprintSegmentColor(index: idx))
-                                                    .frame(width: 6, height: 6)
-                                                Text("\(shortFootprintLabel(fp.label)) \(pct)%")
-                                                    .font(theme.monoFont(10))
-                                                    .foregroundStyle(theme.textSecondary)
-                                                    .lineLimit(1)
-                                                    .fixedSize(horizontal: true, vertical: false)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            ScrollView {
-                                VStack(spacing: 10) {
-                                    ForEach(Array(app.footprints.enumerated()), id: \.element.id) { idx, fp in
-                                        HStack(spacing: 10) {
-                                            Circle()
-                                                .fill(footprintSegmentColor(index: idx))
-                                                .frame(width: 8, height: 8)
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text(fp.label).font(theme.bodyFont(12.5, weight: .semibold)).foregroundStyle(theme.textPrimary)
-                                                Text(fp.path).font(theme.monoFont(10.5)).foregroundStyle(theme.textMuted).lineLimit(1).truncationMode(.middle)
-                                            }
-                                            Spacer()
-                                            Text(model.formatBytes(fp.bytes)).font(theme.monoFont(11.5)).foregroundStyle(theme.textSecondary)
-                                        }
-                                    }
-                                }
-                            }
-
-                            AppRemovalActions(model: model, app: app)
-                        } else {
-                            Spacer()
-                            Text("Select an app to inspect its full footprint.")
-                                .font(theme.bodyFont(13))
-                                .foregroundStyle(theme.textMuted)
-                                .frame(maxWidth: .infinity)
-                            Spacer()
-                            HStack {
-                                SecondaryActionButton(title: "Reveal Bundle", icon: "folder", disabled: true) {}
-                                Spacer()
-                                PrimaryActionButton(
-                                    title: model.isDryRunMode ? "Preview Uninstall" : "Trash App",
-                                    icon: model.isDryRunMode ? "eye" : "trash",
-                                    disabled: true
-                                ) {}
-                            }
-                        }
-                    }
-                }
-                .frame(width: 370)
-            }
-        }
-        .padding(18)
-    }
-}
-
-private struct AppRemovalActions: View {
-    @Environment(\.uiTheme) private var theme
-    let model: FerroAppModel
-    let app: InstalledAppRecord
-    @State private var verified: AppRemoval?
-    @State private var pending: AppRemoval?
-    @State private var checked: AppRemovalRequest?
-
-    var body: some View {
-        let request = model.appRemovalRequest(for: app)
-        let plan = request == checked ? verified : nil
-        if plan == nil {
-            Text(model.isRemovingApp ? "Moving app files to Trash…"
-                 : model.isScanningApps ? "Wait for indexing to finish."
-                 : request != checked ? "Checking app files…"
-                 : "Reindex to verify the app and its files.")
-                .font(theme.bodyFont(11.5))
-                .foregroundStyle(theme.textMuted)
-        }
-        HStack {
-            SecondaryActionButton(title: "Reveal Bundle", icon: "folder") {
-                NSWorkspace.shared.selectFile(app.path, inFileViewerRootedAtPath: "/Applications")
-            }
-            Spacer()
-            PrimaryActionButton(
-                title: model.isDryRunMode ? "Preview Uninstall" : "Trash App · \(model.formatBytes(app.totalBytes))",
-                icon: model.isDryRunMode ? "eye" : "trash", disabled: plan == nil
-            ) {
-                pending = plan
-            }
-        }
-        .task(id: request) {
-            verified = nil
-            pending = nil
-            checked = nil
-            guard let request else { return }
-            let result = await request.prepare()
-            guard !Task.isCancelled else { return }
-            checked = request
-            verified = result
-        }
-        .confirmationDialog(
-            pending?.request.preview == true ? "Preview uninstall?" : "Move app files to Trash?",
-            isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
-            presenting: pending
-        ) { approval in
-            Button(approval.request.preview ? "Run Preview" : "Move to Trash",
-                   role: approval.request.preview ? nil : .destructive) {
-                model.uninstallApp(approval, selected: app)
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { approval in
-            Text(approval.request.paths.joined(separator: "\n"))
-        }
-    }
-}
-
-// MARK: - Screen 08: System -> Startup (Real LaunchAgents & LaunchDaemons Swimlanes)
-
-struct BootTimelineScreen: View {
-    @Environment(\.uiTheme) private var theme
-    let model: FerroAppModel
-
-    var body: some View {
-        VStack(spacing: 14) {
-            SurfacePanel(padding: 16) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Boot & Launch Sequence").font(theme.displayFont(16, weight: .bold)).foregroundStyle(theme.textPrimary)
-                        Text("Live inspection of ~/Library/LaunchAgents, /Library/LaunchAgents & /Library/LaunchDaemons")
-                            .font(theme.bodyFont(11.5)).foregroundStyle(theme.textMuted)
-                    }
-                    Spacer()
-                    Text(model.isScanningStartup && model.launchAgents.isEmpty ? "Reading items…" : "\(model.launchAgents.count) items").font(theme.numericFont(22, weight: .bold)).foregroundStyle(theme.accent)
-                    SecondaryActionButton(
-                        title: model.isScanningStartup ? "Scanning…" : "Rescan",
-                        icon: "arrow.clockwise",
-                        disabled: model.isScanningStartup
-                    ) { model.scanStartup() }
-                }
-            }
-
-            HStack(alignment: .top, spacing: 12) {
-                swimlane(title: "User LaunchAgents", items: model.launchAgents.filter { $0.stage == "agent" })
-                swimlane(title: "Global LaunchAgents", items: model.launchAgents.filter { $0.stage == "login" })
-                swimlane(title: "Protected System Daemons", items: model.launchAgents.filter { $0.stage == "protected" })
-            }
-            .frame(maxHeight: .infinity)
-        }
-        .padding(18)
-    }
-
-    private func swimlane(title: String, items: [StartupAgentCard]) -> some View {
-        SurfacePanel(padding: 12) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text(title).font(theme.displayFont(13.5, weight: .bold)).foregroundStyle(theme.textPrimary)
-                    Spacer()
-                    Text("\(items.count)").font(theme.monoFont(11)).foregroundStyle(theme.textMuted)
-                }
-                ScrollView {
-                    LazyVStack(spacing: 8) {
-                        ForEach(items) { item in
-                            HStack(spacing: 8) {
-                                Circle()
-                                    .fill(item.isRunning ? theme.success : (item.enabled ? theme.borderStrong : theme.textMuted.opacity(0.45)))
-                                    .frame(width: 6, height: 6)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(item.name)
-                                        .font(theme.monoFont(11.5, weight: .medium))
-                                        .foregroundStyle(item.enabled ? theme.textPrimary : theme.textMuted)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                    Text(item.detail)
-                                        .font(theme.bodyFont(11))
-                                        .foregroundStyle(theme.textMuted)
-                                        .lineLimit(2)
-                                }
-                                Spacer(minLength: 6)
-                                if item.isProtected {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "lock.fill").font(.system(size: 10))
-                                        Text(item.enabled ? "On · Protected" : "Off · Protected").font(theme.monoFont(10))
-                                    }
-                                    .foregroundStyle(theme.textMuted)
-                                } else {
-                                    Button {
-                                        model.revealStartupItem(item)
-                                    } label: {
-                                        Image(systemName: "folder").font(.system(size: 12)).foregroundStyle(theme.textSecondary)
-                                    }
-                                    .buttonStyle(.wholeArea)
-                                    .help("Reveal in Finder")
-                                }
-                            }
-                            .padding(10)
-                            .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.elevated.opacity(0.65)))
-                            .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: theme.isHighContrast ? 1.5 : 1))
-                        }
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity)
-    }
-}
-
-// MARK: - Screen 09: System -> Health (Real Parallel macOS Diagnostics Matrix)
-
-struct HealthMatrixScreen: View {
-    @Environment(\.uiTheme) private var theme
-    let model: FerroAppModel
-
-    private var isHealthLoading: Bool {
-        model.isCheckingHealth || model.healthTiles.isEmpty
-    }
-
-    var body: some View {
-        VStack(spacing: 14) {
-            SurfacePanel(padding: 16) {
-                HStack(spacing: 16) {
-                    ZStack {
-                        Circle().stroke(theme.meterTrack, lineWidth: theme.isHighContrast ? 6 : 5)
-                        if !isHealthLoading {
-                            Circle()
-                                .trim(from: 0, to: CGFloat(max(0, min(100, model.healthScore))) / 100.0)
-                                .stroke(
-                                    model.healthScore >= 80 ? theme.success : theme.warning,
-                                    style: StrokeStyle(lineWidth: theme.isHighContrast ? 6 : 5, lineCap: .round)
-                                )
-                                .rotationEffect(.degrees(-90))
-                        }
-                        Text(isHealthLoading ? "—" : "\(model.healthScore)")
-                            .font(theme.numericFont(15, weight: .bold))
-                            .foregroundStyle(isHealthLoading ? theme.textMuted : theme.textPrimary)
-                    }
-                    .frame(width: 48, height: 48)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("System Health").font(theme.displayFont(16, weight: .bold)).foregroundStyle(theme.textPrimary)
-                        Text("Live read-only checks for Spotlight, APFS snapshots, FileVault, SSD, and memory").font(theme.bodyFont(12)).foregroundStyle(theme.textMuted)
-                    }
-                    Spacer()
-                    SecondaryActionButton(
-                        title: model.isCheckingHealth ? "Checking…" : "Check Again",
-                        icon: "arrow.clockwise",
-                        disabled: model.isCheckingHealth
-                    ) {
-                        model.runHealthCheck()
-                    }
-                }
-            }
-
-            if model.healthTiles.isEmpty {
-                SurfacePanel(padding: 24) {
-                    HStack(spacing: 10) {
-                        ProgressView().controlSize(.small)
-                        Text("Running live macOS system health checks…").font(theme.bodyFont(13)).foregroundStyle(theme.textSecondary)
-                    }
-                }
-            } else {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), spacing: 12) {
-                    ForEach(model.healthTiles) { t in
-                        SurfacePanel(padding: 16) {
-                            VStack(alignment: .leading, spacing: 10) {
-                                HStack {
-                                    Image(systemName: t.icon).foregroundStyle(theme.textSecondary)
-                                    Text(t.title).font(theme.bodyFont(13, weight: .medium)).foregroundStyle(theme.textSecondary)
-                                    Spacer()
-                                    Circle().fill(t.isOptimal ? theme.success : theme.warning).frame(width: 8, height: 8)
-                                }
-                                Text(t.value).font(theme.numericFont(23, weight: .bold)).foregroundStyle(theme.textPrimary)
-                                HStack {
-                                    Text(t.detail).font(theme.bodyFont(11.5)).foregroundStyle(theme.textMuted)
-                                    Spacer()
-                                    if let act = t.actionLabel {
-                                        SecondaryActionButton(title: act, disabled: model.isCheckingHealth && t.id == "snapshots") {
-                                            model.applyHealthAction(for: t)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(18)
-    }
-}
-
-// MARK: - Screen 10: Activity -> Operation History (Real Persistent Audit Ledger)
-
-struct AuditTimelineScreen: View {
-    @Environment(\.uiTheme) private var theme
-    let model: FerroAppModel
-    @State private var selectedId: String? = nil
-
-    private var selectedRecord: OperationRecord? {
-        if let id = selectedId, let hit = model.history.first(where: { $0.id == id }) { return hit }
-        return model.history.first
-    }
-
-    private var totalReclaimed: Int64 { model.history.reduce(0) { $0 + $1.reclaimedBytes } }
-
-    private var thirtyDayTotals: [Int64] {
-        let raw = model.historyDailyTotals
-        if raw.count == 30 { return raw }
-        if raw.count > 30 { return Array(raw.suffix(30)) }
-        return Array(repeating: Int64(0), count: max(0, 30 - raw.count)) + raw
-    }
-
-    var body: some View {
-        let selection = selectedRecord
-        let daily = thirtyDayTotals
-        let dailyPeak = max(Int64(1), daily.max() ?? 1)
-        let activeDays = daily.filter { $0 > 0 }.count
-
-        VStack(spacing: 14) {
-            SurfacePanel(padding: 16) {
-                HStack(spacing: 18) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(model.formatBytes(totalReclaimed))
-                            .font(theme.numericFont(26, weight: .bold))
-                            .foregroundStyle(theme.textPrimary)
-                        Text("\(model.history.count) verified operations logged")
-                            .font(theme.bodyFont(11.5))
-                            .foregroundStyle(theme.textMuted)
-                    }
-
-                    Spacer(minLength: 12)
-
-                    // Real 30-day reclaimed activity sparkbar
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack {
-                            Text("LAST 30 DAYS")
-                                .font(theme.monoFont(9.5, weight: .medium))
-                                .foregroundStyle(theme.textMuted)
-                            Spacer()
-                            Text(activeDays > 0 ? "\(activeDays)d active" : "No cleanups")
-                                .font(theme.monoFont(9.5))
-                                .foregroundStyle(activeDays > 0 ? theme.accent : theme.textMuted)
-                        }
-                        HStack(alignment: .bottom, spacing: 3) {
-                            ForEach(Array(daily.enumerated()), id: \.offset) { idx, bytes in
-                                let isActive = bytes > 0
-                                let barHeight: CGFloat = isActive
-                                    ? max(6, CGFloat(Double(bytes) / Double(dailyPeak)) * 28.0)
-                                    : 4.0
-                                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                                    .fill(isActive ? theme.accent : theme.borderStrong.opacity(theme.isHighContrast ? 0.8 : 0.45))
-                                    .frame(width: 5, height: barHeight)
-                                    .help(isActive ? "Day \(idx + 1): \(model.formatBytes(bytes)) reclaimed" : "Day \(idx + 1): 0 B")
-                            }
-                        }
-                        .frame(height: 28, alignment: .bottom)
-                    }
-                    .frame(width: 240)
-
-                    Spacer(minLength: 12)
-
-                    SecondaryActionButton(
-                        title: "Copy JSON Ledger",
-                        icon: "doc.on.doc",
-                        disabled: model.history.isEmpty
-                    ) {
-                        if let data = try? JSONEncoder().encode(model.history), let str = String(data: data, encoding: .utf8) {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(str, forType: .string)
-                            model.showToast("Copied audit ledger JSON to clipboard")
-                        }
-                    }
-                    .help(model.history.isEmpty ? "No receipts to export yet" : "Copy verified audit ledger JSON to clipboard")
-
-                    SecondaryActionButton(
-                        title: "Export File…",
-                        icon: "square.and.arrow.up",
-                        disabled: model.history.isEmpty
-                    ) {
-                        model.exportHistoryToFile()
-                    }
-                    .help(model.history.isEmpty ? "No receipts to export yet" : "Save verified audit ledger as JSON")
-                }
-            }
-
-            HStack(spacing: 14) {
-                SurfacePanel(padding: 14) {
-                    if model.history.isEmpty {
-                        VStack(spacing: 10) {
-                            Spacer()
-                            Image(systemName: "clock.arrow.trianglehead.counterclockwise.rotate.90").font(.system(size: 28)).foregroundStyle(theme.textMuted)
-                            Text("No operations recorded yet").font(theme.bodyFont(13.5, weight: .semibold)).foregroundStyle(theme.textPrimary)
-                            Text("Completed cleanups, dry-run previews, duplicate removals, and app uninstalls appear here with before/after verification.")
-                                .font(theme.bodyFont(12))
-                                .foregroundStyle(theme.textMuted)
-                                .multilineTextAlignment(.center)
-                                .frame(maxWidth: 360)
-                            SecondaryActionButton(title: "Go to Deep Cleanup", icon: "sparkles") {
-                                model.navigate("storage_cleanup")
-                            }
-                            .padding(.top, 4)
-                            Spacer()
-                        }
-                        .frame(maxWidth: .infinity)
-                    } else {
-                        ScrollView {
-                            LazyVStack(spacing: 0) {
-                                ForEach(Array(model.history.enumerated()), id: \.element.id) { idx, op in
-                                    let active = op.id == selection?.id
-                                    let isFirst = idx == 0
-                                    let isLast = idx == model.history.count - 1
-
-                                    HStack(spacing: 12) {
-                                        // Crisp vertical timeline rail connecting milestone dots
-                                        VStack(spacing: 0) {
-                                            Rectangle()
-                                                .fill(isFirst ? Color.clear : theme.borderStrong.opacity(theme.isHighContrast ? 0.95 : 0.65))
-                                                .frame(width: 2)
-                                                .frame(maxHeight: .infinity)
-                                            ZStack {
-                                                Circle()
-                                                    .fill(theme.surface)
-                                                    .frame(width: 14, height: 14)
-                                                Circle()
-                                                    .fill(active ? theme.accent : (op.status == "Dry Run" ? theme.warning : theme.success))
-                                                    .frame(width: 9, height: 9)
-                                            }
-                                            Rectangle()
-                                                .fill(isLast ? Color.clear : theme.borderStrong.opacity(theme.isHighContrast ? 0.95 : 0.65))
-                                                .frame(width: 2)
-                                                .frame(maxHeight: .infinity)
-                                        }
-                                        .frame(width: 18)
-
-                                        Button { selectedId = op.id } label: {
-                                            HStack {
-                                                VStack(alignment: .leading, spacing: 2) {
-                                                    Text(op.dateLabel).font(theme.monoFont(11)).foregroundStyle(theme.textMuted)
-                                                    Text(op.title).font(theme.bodyFont(13, weight: .semibold)).foregroundStyle(theme.textPrimary)
-                                                }
-                                                Spacer()
-                                                Text(op.reclaimedBytes > 0 ? model.formatBytes(op.reclaimedBytes) : "—")
-                                                    .font(theme.numericFont(15, weight: .bold))
-                                                    .foregroundStyle(theme.textPrimary)
-                                            }
-                                            .padding(12)
-                                            .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(active ? theme.elevated : theme.canvas.opacity(0.6)))
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: theme.radiusSm)
-                                                    .strokeBorder(
-                                                        active ? theme.accent : theme.panelBorder,
-                                                        lineWidth: active ? (theme.isHighContrast ? 2 : 1.3) : (theme.isHighContrast ? 1.5 : 1)
-                                                    )
-                                            )
-                                        }
-                                        .buttonStyle(.wholeArea)
-                                        .padding(.vertical, 5)
-                                    }
-                                    .fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity)
-
-                SurfacePanel(elevated: true, padding: 18) {
-                    if let cur = selection {
-                        VStack(alignment: .leading, spacing: 14) {
-                            HStack {
-                                Text(cur.title).font(theme.displayFont(15, weight: .bold)).foregroundStyle(theme.textPrimary)
-                                Spacer()
-                                Text(cur.status)
-                                    .font(theme.monoFont(11))
-                                    .foregroundStyle(cur.status == "Dry Run" ? theme.warning : theme.success)
-                            }
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("FREE SPACE DELTA").font(theme.monoFont(10.5)).foregroundStyle(theme.textMuted)
-                                Text("\(model.formatBytes(cur.freeBeforeBytes)) → \(model.formatBytes(cur.freeAfterBytes))")
-                                    .font(theme.numericFont(20, weight: .bold))
-                                    .foregroundStyle(theme.accent)
-                            }
-                            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                            .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.canvas))
-                            .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
-
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Receipt: \(cur.id)").font(theme.monoFont(11.5)).foregroundStyle(theme.textPrimary)
-                                Text("Items: \(cur.itemCount) · Scope: \(cur.scope)").font(theme.monoFont(11)).foregroundStyle(theme.textMuted)
-                            }
-                            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                            .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.canvas))
-                            .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
-                            Spacer()
-                        }
-                    } else {
-                        Text("Select an operation to inspect its audit receipt.").font(theme.bodyFont(13)).foregroundStyle(theme.textMuted)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                }
-                .frame(width: 360)
-            }
-        }
-        .padding(18)
-    }
-}
 
 // MARK: - Screen 11: Settings (5-Tab Native macOS Preferences Sheet — Live Theme Hot-Swap)
 
@@ -1448,8 +726,8 @@ struct PreferencesUtilitySheet: View {
 
 
     private static let intervalOptions: [ThemedMenuOption<Int>] = [
-        ThemedMenuOption(value: 200, label: "200 ms (5 Hz)"),
-        ThemedMenuOption(value: 500, label: "500 ms (2 Hz)"),
+        ThemedMenuOption(value: 200, label: "0.2 sec"),
+        ThemedMenuOption(value: 500, label: "0.5 sec"),
         ThemedMenuOption(value: 1000, label: "1 sec"),
         ThemedMenuOption(value: 2000, label: "2 sec"),
         ThemedMenuOption(value: 5000, label: "5 sec"),
@@ -1461,10 +739,10 @@ struct PreferencesUtilitySheet: View {
     ]
 
     private static let duplicateMinOptions: [ThemedMenuOption<Int>] = [
-        ThemedMenuOption(value: 200, label: "≥ 200 KB"),
-        ThemedMenuOption(value: 1024, label: "≥ 1 MB"),
-        ThemedMenuOption(value: 10240, label: "≥ 10 MB"),
-        ThemedMenuOption(value: 51200, label: "≥ 50 MB"),
+        ThemedMenuOption(value: 200, label: "200 KB or more"),
+        ThemedMenuOption(value: 1024, label: "1 MB or more"),
+        ThemedMenuOption(value: 10240, label: "10 MB or more"),
+        ThemedMenuOption(value: 51200, label: "50 MB or more"),
     ]
 
     private static let concurrencyOptions: [ThemedMenuOption<Int>] = [
@@ -1477,7 +755,7 @@ struct PreferencesUtilitySheet: View {
 
     private static let deletionModeOptions: [ThemedMenuOption<String>] = [
         ThemedMenuOption(value: "trash", label: "Move to Trash"),
-        ThemedMenuOption(value: "dry_run", label: "Dry-Run Only"),
+        ThemedMenuOption(value: "dry_run", label: "Dry run only"),
     ]
 
     private var defaultScopeOptions: [ThemedMenuOption<String>] {
@@ -1534,15 +812,15 @@ struct PreferencesUtilitySheet: View {
                     .keyboardShortcut(.cancelAction)
             }
             .padding(.horizontal, 20)
-            .padding(.top, 16)
-            .padding(.bottom, 12)
+            .padding(.top, theme.spaceLg)
+            .padding(.bottom, theme.spaceMd)
 
             // Native 5-Tab Strip
             HStack(spacing: 6) {
                 ForEach(PreferencesTab.allCases) { tab in
                     let active = activeTab == tab
                     Button { activeTab = tab } label: {
-                        VStack(spacing: 4) {
+                        VStack(spacing: theme.spaceXs) {
                             Image(systemName: tab.icon)
                                 .font(.system(size: 14, weight: active ? .semibold : .regular))
                                 .foregroundStyle(active ? theme.accent : theme.textSecondary)
@@ -1554,24 +832,24 @@ struct PreferencesUtilitySheet: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
                         .background(
-                            RoundedRectangle(cornerRadius: theme.radiusSm + 2, style: .continuous)
+                            RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
                                 .fill(active ? theme.elevated : Color.clear)
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: theme.radiusSm + 2, style: .continuous)
+                            RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
                                 .strokeBorder(active ? theme.accent.opacity(theme.isHighContrast ? 1.0 : 0.75) : Color.clear, lineWidth: theme.isHighContrast ? 1.5 : 1)
                         )
                     }
                     .buttonStyle(.wholeArea)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 12)
+            .padding(.horizontal, theme.spaceLg)
+            .padding(.bottom, theme.spaceMd)
 
             Divider().overlay(theme.panelBorder)
 
             // Active Tab Content (sized cleanly so all 6 tabs fit cleanly)
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: theme.spaceMd) {
                 switch activeTab {
                 case .general:
                     generalTab
@@ -1591,7 +869,7 @@ struct PreferencesUtilitySheet: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 20)
-            .padding(.vertical, 16)
+            .padding(.vertical, theme.spaceLg)
         }
         .frame(width: 760, height: 676)
         .background(theme.canvas)
@@ -1600,14 +878,14 @@ struct PreferencesUtilitySheet: View {
     // MARK: Tab 1 — General
 
     private var generalTab: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: theme.spaceMd) {
             SurfacePanel(padding: 14) {
-                HStack(spacing: 12) {
+                HStack(spacing: theme.spaceMd) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Telemetry Update Interval")
+                        Text("Update live values every")
                             .font(theme.bodyFont(12.5, weight: .semibold))
                             .foregroundStyle(theme.textPrimary)
-                        Text("Controls live CPU, memory, and waveform refresh cadence")
+                        Text("Processor, memory and activity in System.")
                             .font(theme.bodyFont(11))
                             .foregroundStyle(theme.textMuted)
                     }
@@ -1621,12 +899,12 @@ struct PreferencesUtilitySheet: View {
             }
 
             SurfacePanel(padding: 14) {
-                HStack(spacing: 12) {
+                HStack(spacing: theme.spaceMd) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Storage Size Units")
+                        Text("Units for sizes")
                             .font(theme.bodyFont(12.5, weight: .semibold))
                             .foregroundStyle(theme.textPrimary)
-                        Text("Format byte counts in base-10 (GB) or base-2 (GiB)")
+                        Text("Finder uses GB.")
                             .font(theme.bodyFont(11))
                             .foregroundStyle(theme.textMuted)
                     }
@@ -1640,12 +918,12 @@ struct PreferencesUtilitySheet: View {
 
             SurfacePanel(padding: 14) {
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 12) {
+                    HStack(spacing: theme.spaceMd) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Default Scan Scope")
+                            Text("Folder to scan first")
                                 .font(theme.bodyFont(12.5, weight: .semibold))
                                 .foregroundStyle(theme.textPrimary)
-                            Text("Initial directory used for Large Files, Duplicates, and Sunburst")
+                            Text("Large Files, Duplicates and Disk Sunburst start here.")
                                 .font(theme.bodyFont(11))
                                 .foregroundStyle(theme.textMuted)
                         }
@@ -1680,16 +958,16 @@ struct PreferencesUtilitySheet: View {
     private var scanningTab: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                SurfacePanel(padding: 12) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 12) {
+                SurfacePanel(padding: theme.spaceMd) {
+                    VStack(alignment: .leading, spacing: theme.spaceSm) {
+                        HStack(spacing: theme.spaceMd) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Real-Time Disk Index")
                                     .font(theme.bodyFont(12.5, weight: .semibold))
                                     .foregroundStyle(theme.textPrimary)
                                 Text(model.liveIndexStatusLabel)
                                     .font(theme.monoFont(11))
-                                    .foregroundStyle(model.bootIndexStats?.isWatchingLive == true ? theme.accent : theme.textMuted)
+                                    .foregroundStyle(model.bootIndexStats?.isWatchingLive == true ? theme.accentText : theme.textMuted)
                             }
                             Spacer()
                             SecondaryActionButton(
@@ -1701,7 +979,7 @@ struct PreferencesUtilitySheet: View {
                             }
                         }
 
-                        Divider().overlay(theme.borderSubtle)
+                        Divider().overlay(theme.borderRow)
                         BackgroundIndexingRow(
                             registration: model.indexServiceRegistration,
                             state: model.indexServiceStatus?.state,
@@ -1719,7 +997,7 @@ struct PreferencesUtilitySheet: View {
 
                         let externalVols = model.mountedVolumes.filter { $0.id != "/" && $0.id != NSHomeDirectory() && !$0.id.hasPrefix(NSHomeDirectory() + "/") }
                         if !externalVols.isEmpty {
-                            Divider().overlay(theme.borderSubtle)
+                            Divider().overlay(theme.borderRow)
                             ForEach(externalVols) { vol in
                                 let isEnabled = model.indexedExternalVolumes.contains(vol.id)
                                 HStack(spacing: 10) {
@@ -1744,27 +1022,27 @@ struct PreferencesUtilitySheet: View {
                     }
                 }
 
-                SurfacePanel(padding: 12) {
+                SurfacePanel(padding: theme.spaceMd) {
                 VStack(spacing: 10) {
-                    HStack(spacing: 12) {
+                    HStack(spacing: theme.spaceMd) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Include Hidden Files in Scans")
+                            Text("Include hidden files")
                                 .font(theme.bodyFont(12.5, weight: .semibold))
                                 .foregroundStyle(theme.textPrimary)
-                            Text("Inspect dotfiles, .cache, .ollama, and hidden build directories")
+                            Text("Names that start with a dot, such as .cache and .ollama.")
                                 .font(theme.bodyFont(11))
                                 .foregroundStyle(theme.textMuted)
                         }
                         Spacer()
                         ThemedSwitch(
                             isOn: model.includeHiddenInScans,
-                            accessibilityLabel: "Include Hidden Files in Scans"
+                            accessibilityLabel: "Include hidden files"
                         ) { model.setIncludeHidden(!model.includeHiddenInScans) }
                     }
 
-                    Divider().overlay(theme.borderSubtle)
+                    Divider().overlay(theme.borderRow)
 
-                    HStack(spacing: 12) {
+                    HStack(spacing: theme.spaceMd) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Scan priority")
                                 .font(theme.bodyFont(12.5, weight: .semibold))
@@ -1784,14 +1062,14 @@ struct PreferencesUtilitySheet: View {
                 }
             }
 
-            SurfacePanel(padding: 12) {
+            SurfacePanel(padding: theme.spaceMd) {
                 VStack(spacing: 10) {
-                    HStack(spacing: 12) {
+                    HStack(spacing: theme.spaceMd) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Duplicate Minimum File Size")
+                            Text("Smallest duplicate to find")
                                 .font(theme.bodyFont(12.5, weight: .semibold))
                                 .foregroundStyle(theme.textPrimary)
-                            Text("Skip smaller files during two-phase SHA-256 deduplication")
+                            Text("Smaller files are skipped.")
                                 .font(theme.bodyFont(11))
                                 .foregroundStyle(theme.textMuted)
                         }
@@ -1804,9 +1082,9 @@ struct PreferencesUtilitySheet: View {
                         ) { model.setDuplicateMinKB($0) }
                     }
 
-                    Divider().overlay(theme.borderSubtle)
+                    Divider().overlay(theme.borderRow)
 
-                    HStack(spacing: 12) {
+                    HStack(spacing: theme.spaceMd) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Worker limit")
                                 .font(theme.bodyFont(12.5, weight: .semibold))
@@ -1827,19 +1105,19 @@ struct PreferencesUtilitySheet: View {
                 }
             }
 
-            SurfacePanel(padding: 12) {
-                VStack(alignment: .leading, spacing: 8) {
+            SurfacePanel(padding: theme.spaceMd) {
+                VStack(alignment: .leading, spacing: theme.spaceSm) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Excluded Paths")
+                        Text("Folders to skip")
                             .font(theme.bodyFont(12.5, weight: .semibold))
                             .foregroundStyle(theme.textPrimary)
-                        Text("Paths or directory names skipped during user-scoped scans")
+                        Text("Paths or folder names that no scan reads.")
                             .font(theme.bodyFont(11))
                             .foregroundStyle(theme.textMuted)
                     }
 
                     if !excludedPathTokens.isEmpty {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 8)], alignment: .leading, spacing: 6) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: theme.spaceSm)], alignment: .leading, spacing: 6) {
                             ForEach(excludedPathTokens, id: \.self) { token in
                                 HStack(spacing: 6) {
                                     Text(token)
@@ -1863,7 +1141,7 @@ struct PreferencesUtilitySheet: View {
                         }
                     }
 
-                    HStack(spacing: 8) {
+                    HStack(spacing: theme.spaceSm) {
                         TextField("Add path or folder (e.g. .git)", text: $newExclusionDraft)
                             .textFieldStyle(.plain)
                             .font(theme.monoFont(12))
@@ -1871,8 +1149,7 @@ struct PreferencesUtilitySheet: View {
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
                             .clickToType()
-                            .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.elevated.opacity(0.65)))
-                            .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
+                            .inputChrome(fill: theme.isDark ? theme.canvas : theme.elevated.opacity(0.65), border: theme.panelBorder)
                             .onSubmit { addExclusionToken() }
 
                         SecondaryActionButton(
@@ -1892,14 +1169,14 @@ struct PreferencesUtilitySheet: View {
     // MARK: Tab 3 — Safety
 
     private var safetyTab: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: theme.spaceMd) {
             SurfacePanel(padding: 14) {
-                HStack(spacing: 12) {
+                HStack(spacing: theme.spaceMd) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Deletion Mode")
+                        Text("Deletion mode")
                             .font(theme.bodyFont(12.5, weight: .semibold))
                             .foregroundStyle(theme.textPrimary)
-                        Text("Ferro never permanently deletes files without macOS Trash recovery")
+                        Text("Files you clean go to the Trash. Only Sentinel can delete for good, and only in Guarded Reclaim.")
                             .font(theme.bodyFont(11))
                             .foregroundStyle(theme.textMuted)
                     }
@@ -1912,12 +1189,12 @@ struct PreferencesUtilitySheet: View {
             }
 
             SurfacePanel(padding: 14) {
-                HStack(spacing: 12) {
+                HStack(spacing: theme.spaceMd) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Protected System Paths (SIP Guard)")
+                        Text("Protected folders")
                             .font(theme.bodyFont(12.5, weight: .semibold))
                             .foregroundStyle(theme.textPrimary)
-                        Text("/System, /usr, /bin, /sbin, /Applications, and Home root are always locked")
+                        Text("macOS system folders, your home folder and the Applications folder itself can’t be moved.")
                             .font(theme.bodyFont(11))
                             .foregroundStyle(theme.textMuted)
                     }
@@ -1932,18 +1209,18 @@ struct PreferencesUtilitySheet: View {
                     }
                     .padding(.horizontal, 9)
                     .padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.elevated))
-                    .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
+                    .background(RoundedRectangle(cornerRadius: theme.badgeRadius).fill(theme.isDark ? theme.canvas : theme.elevated))
+                    .overlay(RoundedRectangle(cornerRadius: theme.badgeRadius).strokeBorder(theme.panelBorder, lineWidth: 1))
                 }
             }
 
             SurfacePanel(padding: 14) {
-                HStack(spacing: 12) {
+                HStack(spacing: theme.spaceMd) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("AI Core Action Mode")
+                        Text("What the AI may do")
                             .font(theme.bodyFont(12.5, weight: .semibold))
                             .foregroundStyle(theme.textPrimary)
-                        Text("Keep AI Core read-only or allow approval-gated cleanup proposals")
+                        Text("Read only, or suggest a cleanup that waits for your approval.")
                             .font(theme.bodyFont(11))
                             .foregroundStyle(theme.textMuted)
                     }
@@ -1951,8 +1228,8 @@ struct PreferencesUtilitySheet: View {
                     ThemedSegmentedControl(
                         selection: model.aiMutationsOn,
                         options: [
-                            ThemedMenuOption(value: false, label: "Read-only"),
-                            ThemedMenuOption(value: true, label: "Propose"),
+                            ThemedMenuOption(value: false, label: "Read only"),
+                            ThemedMenuOption(value: true, label: "Suggest"),
                         ]
                     ) { wantsPropose in
                         if wantsPropose != model.aiMutationsOn {
@@ -1963,19 +1240,19 @@ struct PreferencesUtilitySheet: View {
             }
 
             SurfacePanel(padding: 14) {
-                HStack(spacing: 12) {
+                HStack(spacing: theme.spaceMd) {
                     VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 8) {
+                        HStack(spacing: theme.spaceSm) {
                             Text("Full Disk Access")
                                 .font(theme.bodyFont(12.5, weight: .semibold))
                                 .foregroundStyle(theme.textPrimary)
                             Text(model.isCheckingDiskAccess ? "Checking…" : (model.fullDiskAccessGranted ? "Granted" : "Limited"))
                                 .font(theme.monoFont(11, weight: .medium))
-                                .foregroundStyle(model.fullDiskAccessGranted ? theme.textSecondary : theme.accent)
+                                .foregroundStyle(model.fullDiskAccessGranted ? theme.textSecondary : theme.accentText)
                         }
                         Text(model.fullDiskAccessGranted
-                            ? "Full visibility across protected macOS folders and caches"
-                            : "Required for complete Mail, Safari, Messages, and ~/Library indexing")
+                            ? "FerroDisk can read every folder."
+                            : "Without it, FerroDisk can’t measure Mail, Safari, Messages and parts of Library.")
                             .font(theme.bodyFont(11))
                             .foregroundStyle(theme.textMuted)
                     }
@@ -2001,7 +1278,7 @@ struct PreferencesUtilitySheet: View {
                 Text("Theme for FerroDisk")
                     .font(theme.bodyFont(13, weight: .semibold))
                     .foregroundStyle(theme.textPrimary)
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 156), spacing: 12)], spacing: 12) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 156), spacing: theme.spaceMd)], spacing: 12) {
                     themeChoice(nil, selected: appearance.overrideID == nil)
                     ForEach(DiskAppearance.presets, id: \.id) { preset in
                         themeChoice(preset, selected: appearance.overrideID == preset.id)
@@ -2018,7 +1295,7 @@ struct PreferencesUtilitySheet: View {
                     .foregroundStyle(theme.textSecondary)
             }
             SurfacePanel(padding: 14) {
-                VStack(spacing: 8) {
+                VStack(spacing: theme.spaceSm) {
                     aboutRow("Active Theme", theme.name)
                     aboutRow("Color Appearance", theme.isDark ? "Dark" : "Light")
                     aboutRow("Contrast", theme.isHighContrast ? "High contrast" : "Standard")
@@ -2037,11 +1314,11 @@ struct PreferencesUtilitySheet: View {
                     .frame(height: 64)
                     .overlay {
                         if let preset {
-                            HStack(spacing: 8) {
+                            HStack(spacing: theme.spaceSm) {
                                 RoundedRectangle(cornerRadius: preset.buttonRadius)
                                     .fill(preset.accent)
                                     .frame(width: 32, height: 16)
-                                VStack(alignment: .leading, spacing: 4) {
+                                VStack(alignment: .leading, spacing: theme.spaceXs) {
                                     Rectangle().fill(preset.textPrimary).frame(width: 44, height: 5)
                                     Rectangle().fill(preset.textMuted).frame(width: 32, height: 4)
                                 }
@@ -2120,14 +1397,14 @@ struct PreferencesUtilitySheet: View {
         }()
 
         return ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: theme.spaceMd) {
                 SurfacePanel(padding: 14) {
-                    HStack(spacing: 12) {
+                    HStack(spacing: theme.spaceMd) {
                         Image(systemName: "waveform")
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(theme.accent)
                             .frame(width: 28, height: 28)
-                            .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.accent.opacity(theme.isHighContrast ? 0.22 : 0.12)))
+                            .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.soft(.accent)))
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Shared Voice Catalog")
                                 .font(theme.displayFont(13.5, weight: .bold))
@@ -2160,7 +1437,7 @@ struct PreferencesUtilitySheet: View {
 
                 SurfacePanel(padding: 14) {
                     VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 8) {
+                        HStack(spacing: theme.spaceSm) {
                             Text("AI Voice Surfaces")
                                 .font(theme.bodyFont(12.5, weight: .semibold))
                                 .foregroundStyle(theme.textPrimary)
@@ -2176,9 +1453,9 @@ struct PreferencesUtilitySheet: View {
                             let isSelected = selectedSurface == surface
                             let binding = model.voicePreferences.binding(for: surface)
                             if idx > 0 {
-                                Divider().overlay(theme.borderSubtle)
+                                Divider().overlay(theme.borderRow)
                             }
-                            HStack(spacing: 12) {
+                            HStack(spacing: theme.spaceMd) {
                                 Button {
                                     model.inspectedVoiceSurface = surface
                                     model.loadVoicePreview(for: surface)
@@ -2233,7 +1510,7 @@ struct PreferencesUtilitySheet: View {
                 // Live Directive & Transform Preview Inspector
                 SurfacePanel(padding: 14) {
                     VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 8) {
+                        HStack(spacing: theme.spaceSm) {
                             Image(systemName: selectedSurface.symbol)
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(theme.accent)
@@ -2264,7 +1541,7 @@ struct PreferencesUtilitySheet: View {
                             .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.elevated.opacity(0.65)))
                             .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
 
-                            VStack(alignment: .leading, spacing: 4) {
+                            VStack(alignment: .leading, spacing: theme.spaceXs) {
                                 Text("Injected System Directive")
                                     .font(theme.monoFont(10.5, weight: .medium))
                                     .foregroundStyle(theme.textSecondary)
@@ -2280,7 +1557,7 @@ struct PreferencesUtilitySheet: View {
                             }
 
                             if let sample = loaded.sample {
-                                VStack(alignment: .leading, spacing: 4) {
+                                VStack(alignment: .leading, spacing: theme.spaceXs) {
                                     HStack {
                                         Text("Live Output Example")
                                             .font(theme.monoFont(10.5, weight: .medium))
@@ -2303,7 +1580,7 @@ struct PreferencesUtilitySheet: View {
                             }
 
                             if !loaded.directives.doRules.isEmpty {
-                                VStack(alignment: .leading, spacing: 4) {
+                                VStack(alignment: .leading, spacing: theme.spaceXs) {
                                     Text("Active Guardrails")
                                         .font(theme.monoFont(10.5, weight: .medium))
                                         .foregroundStyle(theme.textSecondary)
@@ -2320,7 +1597,7 @@ struct PreferencesUtilitySheet: View {
                                 }
                             }
                         } else if model.isLoadingVoicePreview || model.isLoadingVoiceProfiles {
-                            HStack(spacing: 8) {
+                            HStack(spacing: theme.spaceSm) {
                                 ProgressView().controlSize(.small)
                                 Text("Loading live voice directive preview…")
                                     .font(theme.bodyFont(12))
@@ -2344,25 +1621,25 @@ struct PreferencesUtilitySheet: View {
     // MARK: Tab 6 — Memory (Self-Learning On-Device Profile)
 
     private var memoryTab: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: theme.spaceMd) {
             SurfacePanel(padding: 14) {
-                HStack(spacing: 12) {
+                HStack(spacing: theme.spaceMd) {
                     FerroBundledAssetIcon(
                         resourceName: "ferro-memory-256",
                         fallbackSymbol: "brain",
                         size: 36
                     )
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("On-Device Machine Memory")
+                        Text("What FerroDisk has learned")
                             .font(theme.displayFont(14, weight: .bold))
                             .foregroundStyle(theme.textPrimary)
-                        Text("Tracks 90-day folder growth, learned Keep preferences, and approved rules locally.")
+                        Text("Folder growth over 90 days, folders you keep, and rules you approved. It stays on this Mac.")
                             .font(theme.bodyFont(11.5))
                             .foregroundStyle(theme.textMuted)
                     }
                     Spacer()
                     SecondaryActionButton(
-                        title: "Reset Learned Profile",
+                        title: "Forget everything",
                         icon: "arrow.counterclockwise",
                         disabled: model.machineMemory.observedScanCount == 0
                             && model.machineMemory.preferences.isEmpty
@@ -2376,24 +1653,24 @@ struct PreferencesUtilitySheet: View {
             HStack(spacing: 10) {
                 memoryStatTile("Observed Scans", "\(model.machineMemory.observedScanCount)")
                 memoryStatTile("Discovered Roots", "\(model.machineMemory.discoveredDevRoots.count)")
-                memoryStatTile("Growth Hotspots", "\(model.growthHotspots.count)")
-                memoryStatTile("Learned Preferences", "\(model.machineMemory.preferences.count)")
+                memoryStatTile("Fastest-growing folders", "\(model.growthHotspots.count)")
+                memoryStatTile("Your choices", "\(model.machineMemory.preferences.count)")
             }
 
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 10) {
-                    SurfacePanel(padding: 12) {
+                    SurfacePanel(padding: theme.spaceMd) {
                         VStack(alignment: .leading, spacing: 7) {
-                            Text("Growth Hotspots")
+                            Text("Fastest-growing folders")
                                 .font(theme.bodyFont(12, weight: .semibold))
                                 .foregroundStyle(theme.textSecondary)
                             if model.growthHotspots.isEmpty {
-                                Text("No multi-scan growth spikes recorded yet. Run scans over time to track velocity.")
+                                Text("Nothing yet. FerroDisk compares your scans over time.")
                                     .font(theme.bodyFont(11.5))
                                     .foregroundStyle(theme.textMuted)
                             } else {
                                 ForEach(model.growthHotspots.prefix(5)) { spot in
-                                    HStack(spacing: 8) {
+                                    HStack(spacing: theme.spaceSm) {
                                         Text(spot.label)
                                             .font(theme.bodyFont(12, weight: .medium))
                                             .foregroundStyle(theme.textPrimary)
@@ -2413,21 +1690,21 @@ struct PreferencesUtilitySheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
 
-                    SurfacePanel(padding: 12) {
+                    SurfacePanel(padding: theme.spaceMd) {
                         VStack(alignment: .leading, spacing: 7) {
-                            Text("Learned Preferences")
+                            Text("Your choices")
                                 .font(theme.bodyFont(12, weight: .semibold))
                                 .foregroundStyle(theme.textSecondary)
                             if model.machineMemory.preferences.isEmpty {
-                                Text("Decline a cleanup proposal, toggle off a target, or add an exclusion to teach FERRO what to keep.")
+                                Text("Decline a cleanup proposal, toggle off a target, or add an exclusion to teach FerroDisk what to keep.")
                                     .font(theme.bodyFont(11.5))
                                     .foregroundStyle(theme.textMuted)
                             } else {
                                 ForEach(model.machineMemory.preferences.prefix(8)) { entry in
-                                    HStack(spacing: 8) {
+                                    HStack(spacing: theme.spaceSm) {
                                         Text(entry.sentiment.displayLabel)
                                             .font(theme.monoFont(10.5, weight: .medium))
-                                            .foregroundStyle(entry.sentiment == .keep ? theme.success : theme.accent)
+                                            .foregroundStyle(entry.sentiment == .keep ? theme.success : theme.accentText)
                                         Text(entry.label)
                                             .font(theme.bodyFont(12, weight: .medium))
                                             .foregroundStyle(theme.textPrimary)
@@ -2454,13 +1731,13 @@ struct PreferencesUtilitySheet: View {
                     }
 
                     if !model.machineMemory.learnedRules.isEmpty {
-                        SurfacePanel(padding: 12) {
+                        SurfacePanel(padding: theme.spaceMd) {
                             VStack(alignment: .leading, spacing: 7) {
-                                Text("Graduated Cleanup Rules")
+                                Text("Rules you approved")
                                     .font(theme.bodyFont(12, weight: .semibold))
                                     .foregroundStyle(theme.textSecondary)
                                 ForEach(model.machineMemory.learnedRules.prefix(6)) { rule in
-                                    HStack(spacing: 8) {
+                                    HStack(spacing: theme.spaceSm) {
                                         Text(rule.label)
                                             .font(theme.bodyFont(12, weight: .medium))
                                             .foregroundStyle(theme.textPrimary)
@@ -2508,8 +1785,8 @@ struct PreferencesUtilitySheet: View {
     // MARK: Tab 6 — About
 
     private var aboutTab: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SurfacePanel(elevated: true, padding: 16) {
+        VStack(alignment: .leading, spacing: theme.spaceMd) {
+            SurfacePanel(elevated: true, padding: theme.spaceLg) {
                 HStack(spacing: 14) {
                     if let img = ferroIconImage() {
                         Image(nsImage: img)
@@ -2518,12 +1795,11 @@ struct PreferencesUtilitySheet: View {
                             .clipShape(RoundedRectangle(cornerRadius: theme.radiusMd, style: .continuous))
                     }
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("FerroDisk")
+                        Text(BuildIdentity.name)
                             .font(theme.displayFont(18, weight: .bold))
                             .tracking(1.2)
                             .foregroundStyle(theme.textPrimary)
-                        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-                        Text(version.map { "Native macOS · v\($0)" } ?? "Native macOS")
+                        Text("Native macOS · v\(BuildIdentity.version)")
                             .font(theme.monoFont(11))
                             .foregroundStyle(theme.textMuted)
                     }
@@ -2532,14 +1808,14 @@ struct PreferencesUtilitySheet: View {
                         .font(theme.monoFont(11, weight: .medium))
                         .foregroundStyle(model.auditPassed ? theme.success : theme.warning)
                         .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
+                        .padding(.vertical, theme.spaceXs)
                         .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.canvas))
                         .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
                 }
             }
 
             SurfacePanel(padding: 14) {
-                VStack(spacing: 8) {
+                VStack(spacing: theme.spaceSm) {
                     aboutRow("Ferro Core Engine", model.bridgeConnected ? "Connected" : "Standby")
                     aboutRow("Primary Volume", "\(model.volume.name) · \(model.formatBytes(model.volume.freeBytes)) free")
                     aboutRow("Mounted Volumes", "\(model.mountedVolumes.count) detected")
@@ -2556,10 +1832,10 @@ struct PreferencesUtilitySheet: View {
                             size: 32
                         )
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Universal MCP Server")
+                            Text("Tools for coding agents")
                                 .font(theme.displayFont(13.5, weight: .bold))
                                 .foregroundStyle(theme.textPrimary)
-                            Text("\(model.mcpDetectiveToolCount) tools · \(model.mcpPlaybookCount) playbooks across detected harnesses")
+                            Text("\(model.mcpDetectiveToolCount) tools · \(model.mcpPlaybookCount) playbooks for the coding agents on this Mac")
                                 .font(theme.bodyFont(11.5))
                                 .foregroundStyle(theme.textMuted)
                         }
@@ -2567,14 +1843,14 @@ struct PreferencesUtilitySheet: View {
                         SecondaryActionButton(
                             title: model.isSyncingMcpHarnesses ? "Syncing…" : "Sync All Harnesses",
                             icon: "arrow.triangle.2.circlepath",
-                            disabled: model.isSyncingMcpHarnesses
+                            disabled: model.isSyncingMcpHarnesses || BuildIdentity.isPreview
                         ) {
                             model.syncUniversalMcpHarnesses(forceInstall: true)
                         }
                     }
 
                     VStack(spacing: 6) {
-                        aboutRow("Installed Binary", "~/.local/bin/ferrodisk-mcp")
+                        aboutRow("Installed Binary", BuildIdentity.isPreview ? "Previews leave the normal app’s command alone" : "~/.local/bin/ferrodisk-mcp")
                         if let report = model.mcpSyncReport {
                             aboutRow("Connected Harnesses", "\(report.registeredCount) / \(report.detectedCount) detected")
                         } else {

@@ -1,0 +1,9 @@
+schema_version = 1
+id = "vscode"
+name = "Visual Studio Code"
+area = "tools"
+treatment = "clean"
+above_size_mb = 5120
+rules = ["dev.vscode-cache"]
+busy = ["Code", "Electron"]
+note = "VS Code builds its cache again. Settings and extensions stay."

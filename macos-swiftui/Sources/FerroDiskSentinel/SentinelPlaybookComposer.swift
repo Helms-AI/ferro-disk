@@ -52,13 +52,24 @@ public struct SentinelPlaybookComposer: Sendable {
     }
 
     public func compose(
-        goal rawGoal: String, id: String, roots: [String], items: [SentinelPlaybookItem]
+        goal rawGoal: String, id: String, roots: [String], items: [SentinelPlaybookItem],
+        decisions: [SentinelPlaybookTrial.Suggestion] = []
     ) async throws -> SentinelPlaybookDraft {
         let goal = rawGoal.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !goal.isEmpty, goal.count <= 1_000 else { throw SentinelPlaybookComposerError.emptyGoal }
         guard !items.isEmpty else { throw SentinelPlaybookComposerError.nothingToSort }
 
-        let request = "The folders, grouped by facts:\n\(PlaybookFactTable.text(for: items))\n\nThe user's goal: \(goal)"
+        let wrong = decisions.filter { $0.outcome?.isGood == false }.map(\.item)
+        let right = decisions.filter { $0.outcome?.isGood == true }.map(\.item)
+        var request = "The folders, grouped by facts:\n\(PlaybookFactTable.text(for: items))"
+        if !wrong.isEmpty {
+            request += "\n\nRemoval was suggested, but the user kept or went back to these:\n"
+                + PlaybookFactTable.text(for: wrong)
+        }
+        if !right.isEmpty {
+            request += "\n\nRemoval was suggested, and the user agreed:\n" + PlaybookFactTable.text(for: right)
+        }
+        request += "\n\nThe user's goal: \(goal)"
         let started = Date()
         var message = request
         var problems: [String] = []
@@ -69,18 +80,18 @@ public struct SentinelPlaybookComposer: Sendable {
             let text = try await model.reply(system: Self.writerRules, user: message, schema: Self.playbookSchema)
             do {
                 var (playbook, removed) = try decode(text, id: id, roots: roots)
-                var trial = SentinelPlaybookTrial(of: playbook, on: items)
-                if !trial.pointlessQuestions.isEmpty {
-                    removed += playbook.questions.filter { trial.pointlessQuestions.contains($0.id) }.map(\.prompt)
-                    playbook = playbook.removingQuestions(trial.pointlessQuestions)
+                var replay = SentinelPlaybookReplay(of: playbook, on: items)
+                if !replay.pointlessQuestions.isEmpty {
+                    removed += playbook.questions.filter { replay.pointlessQuestions.contains($0.id) }.map(\.prompt)
+                    playbook = playbook.removingQuestions(replay.pointlessQuestions)
                     try playbook.validate(homeDirectory: homeDirectory)
-                    trial = SentinelPlaybookTrial(of: playbook, on: items)
+                    replay = SentinelPlaybookReplay(of: playbook, on: items)
                 }
-                problems = trial.problems
+                problems = replay.problems
                 if problems.isEmpty {
                     let concerns = removed.map { "Sentinel removed a question because no answer could matter: \($0)" }
-                        + trial.notes
-                        + (try await review(playbook, goal: goal, trial: trial, items: items))
+                        + replay.notes + Self.repeatedMistakes(of: playbook, on: wrong)
+                        + (try await review(playbook, goal: goal, replay: replay, items: items))
                     let draft = SentinelPlaybookDraft(
                         playbook: playbook, goal: goal, model: model.name, rounds: round, concerns: concerns)
                     if concerns.isEmpty { return draft }
@@ -108,6 +119,15 @@ public struct SentinelPlaybookComposer: Sendable {
         throw SentinelPlaybookComposerError.noGoodDraft(problems)
     }
 
+    private static func repeatedMistakes(
+        of playbook: SentinelPlaybook, on wrong: [SentinelPlaybookItem]
+    ) -> [String] {
+        let settled = playbook.settled([:])
+        let count = wrong.filter { playbook.suggestion(for: $0, settled: settled) != nil }.count
+        guard count > 0 else { return [] }
+        return ["It would again suggest \(count) folder\(count == 1 ? "" : "s") that you kept or went back to."]
+    }
+
     /// The ID, version and folders come from Sentinel, never from the model.
     /// Questions that nothing uses are dropped, and returned by their prompt.
     private func decode(_ text: String, id: String, roots: [String]) throws -> (SentinelPlaybook, [String]) {
@@ -126,7 +146,7 @@ public struct SentinelPlaybookComposer: Sendable {
     }
 
     private func review(
-        _ playbook: SentinelPlaybook, goal: String, trial: SentinelPlaybookTrial, items: [SentinelPlaybookItem]
+        _ playbook: SentinelPlaybook, goal: String, replay: SentinelPlaybookReplay, items: [SentinelPlaybookItem]
     ) async throws -> [String] {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -139,7 +159,7 @@ public struct SentinelPlaybookComposer: Sendable {
                 \(String(decoding: try encoder.encode(playbook), as: UTF8.self))
 
                 What it does with the standard answers:
-                \(PlaybookFactTable.text(for: items, report: trial.report))
+                \(PlaybookFactTable.text(for: items, report: replay.report))
                 """,
             schema: Self.reviewSchema)
         guard let review = try? JSONDecoder().decode(Review.self, from: Data(text.utf8)) else {

@@ -16,26 +16,29 @@ let package = Package(
         .library(name: "FerroDiskSentinel", targets: ["FerroDiskSentinel"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/Helms-AI/ferro-ui.git", revision: "d4effeb127ad0d6b619fdebb2a2c95e30be5d7fe"),
+        .package(url: "https://github.com/Helms-AI/ferro-ui.git", exact: "0.9.0"),
     ],
     targets: [
+        .target(name: "FerroDiskIdentity"),
         .target(
-            name: "FerroDiskScanner"
+            name: "FerroDiskScanner",
+            dependencies: ["FerroDiskIdentity"]
         ),
         .target(
-            name: "FerroDiskAcp"
+            name: "FerroDiskAcp",
+            dependencies: ["FerroDiskIdentity"]
         ),
         .target(
             name: "FerroDiskSentinel",
-            dependencies: ["FerroDiskScanner", "FerroDiskAcp"]
+            dependencies: ["FerroDiskIdentity", "FerroDiskScanner", "FerroDiskAcp"]
         ),
         .executableTarget(
             name: "FerroDiskSentinelDaemon",
-            dependencies: ["FerroDiskSentinel", "FerroDiskScanner", "FerroDiskAcp"]
+            dependencies: ["FerroDiskIdentity", "FerroDiskSentinel", "FerroDiskScanner", "FerroDiskAcp"]
         ),
         .target(
             name: "FerroDiskIndexing",
-            dependencies: ["FerroDiskScanner", "FerroDiskSentinel"]
+            dependencies: ["FerroDiskIdentity", "FerroDiskScanner", "FerroDiskSentinel"]
         ),
         .executableTarget(
             name: "FerroDiskIndexer",
@@ -43,18 +46,19 @@ let package = Package(
         ),
         .executableTarget(
             name: "FerroDiskMcp",
-            dependencies: ["FerroDiskScanner", "FerroDiskAcp", "FerroDiskSentinel", "FerroDiskIndexing"]
+            dependencies: ["FerroDiskIdentity", "FerroDiskScanner", "FerroDiskAcp", "FerroDiskSentinel", "FerroDiskIndexing"]
         ),
         .executableTarget(
             name: "FerroDisk",
             dependencies: [
-                "FerroDiskScanner", "FerroDiskAcp", "FerroDiskSentinel", "FerroDiskIndexing",
+                "FerroDiskIdentity", "FerroDiskScanner", "FerroDiskAcp", "FerroDiskSentinel", "FerroDiskIndexing",
                 .product(name: "FerroUIThemeKit", package: "ferro-ui"),
             ],
             resources: [
                 .process("Resources"),
             ]
         ),
+        .testTarget(name: "FerroDiskIdentityTests", dependencies: ["FerroDiskIdentity"]),
         .testTarget(
             name: "FerroDiskTests",
             dependencies: ["FerroDisk"]
@@ -73,7 +77,7 @@ let package = Package(
         ),
         .testTarget(
             name: "FerroDiskSentinelTests",
-            dependencies: ["FerroDiskSentinel", "FerroDiskScanner", "FerroDiskAcp"]
+            dependencies: ["FerroDiskSentinel", "FerroDiskScanner", "FerroDiskAcp", "FerroDiskIdentity"]
         ),
     ]
 )

@@ -1,0 +1,9 @@
+schema_version = 1
+id = "node"
+name = "Node.js packages"
+area = "languages"
+treatment = "clean"
+above_size_mb = 15360
+rules = ["dev.npm-cache", "dev.pnpm-cache", "dev.yarn-cache", "dev.bun-cache", "dev.node-gyp-cache", "dev.node-tooling-cache"]
+busy = ["npm", "pnpm", "yarn", "bun"]
+note = "Package managers download packages again. The next install needs a connection."

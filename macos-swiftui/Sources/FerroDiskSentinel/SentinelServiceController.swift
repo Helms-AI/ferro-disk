@@ -1,4 +1,5 @@
 import Darwin
+import FerroDiskIdentity
 import Foundation
 import ServiceManagement
 
@@ -64,7 +65,7 @@ public struct LiveSMAppServiceBackend: SentinelServiceBackend {
 }
 
 public struct SentinelServiceController: Sendable {
-    public static let plistName = "ai.helms.ferrodisk.sentinel.plist"
+    public static let plistName = AppFolders.current.service("sentinel")
     public static let loginItemsSettingsURL = URL(string: "x-apple.systemsettings:com.apple.LoginItems-Settings.extension")!
 
     private let profileStore: SentinelProfileStore

@@ -1,0 +1,9 @@
+schema_version = 1
+id = "orbstack"
+name = "OrbStack"
+area = "tools"
+treatment = "ask"
+above_size_mb = 40960
+paths = ["~/Library/Group Containers/HUAQ24HBR6.dev.orbstack"]
+busy = ["OrbStack"]
+note = "Images, containers, volumes and Linux machines can all be in here."

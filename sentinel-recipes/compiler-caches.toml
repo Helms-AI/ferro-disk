@@ -1,0 +1,9 @@
+schema_version = 1
+id = "compiler-caches"
+name = "C and C++ compiler caches"
+area = "languages"
+treatment = "clean"
+above_size_mb = 20480
+rules = ["dev.ccache-cache", "dev.sccache-cache"]
+busy = ["ccache", "sccache"]
+note = "Compilers rebuild the results. The next builds are slower."

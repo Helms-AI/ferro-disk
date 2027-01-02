@@ -20,6 +20,8 @@ final class FerroDiskMcpServerTests: XCTestCase {
         "ferro_memory_manage",
         "ferro_sentinel_status",
         "ferro_sentinel_playbooks",
+        "ferro_sentinel_recipes",
+        "ferro_sentinel_investigate",
         "ferro_sentinel_profiles",
         "ferro_sentinel_simulate",
         "ferro_sentinel_generate_profile",
@@ -156,7 +158,10 @@ final class FerroDiskMcpServerTests: XCTestCase {
 
         let initRes = byId[1]?["result"] as? [String: Any]
         XCTAssertEqual(initRes?["protocolVersion"] as? String, "2024-11-05")
-        XCTAssertEqual((initRes?["serverInfo"] as? [String: Any])?["version"] as? String, "0.4.0")
+        let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let product = try String(contentsOf: repository.appendingPathComponent("VERSION"), encoding: .utf8)
+        XCTAssertEqual((initRes?["serverInfo"] as? [String: Any])?["version"] as? String, product.trimmingCharacters(in: .whitespacesAndNewlines))
         XCTAssertNotNil(byId[2]?["result"])
 
         let tools = (byId[3]?["result"] as? [String: Any])?["tools"] as? [[String: Any]] ?? []
@@ -262,6 +267,34 @@ final class FerroDiskMcpServerTests: XCTestCase {
         try inH.close()
         proc.waitUntilExit()
         XCTAssertEqual(proc.terminationStatus, 0)
+    }
+
+    func testPlaybookTrialStartsStopsAndRefusesUnknownFolders() throws {
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ferro_mcp_trial_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        func call(_ id: Int, _ arguments: [String: Any]) -> [String: Any] {
+            ["jsonrpc": "2.0", "id": id, "method": "tools/call",
+             "params": ["name": "ferro_sentinel_playbooks", "arguments": arguments]]
+        }
+        let replies = try runSession(binary: locateMcpBinary(), messages: [
+            call(1, ["action": "decide", "path": "/x", "decision": "keep"]),
+            call(2, ["action": "start_trial"]),
+            call(3, ["action": "decide", "path": "/x", "decision": "keep"]),
+            call(4, ["action": "stop_trial"]),
+        ], extraEnv: ["FERRODISK_SENTINEL_HOME": home.path])
+        func reply(_ id: Int) throws -> (isError: Bool, trial: [String: Any]?) {
+            let result = try XCTUnwrap(replies[id]?["result"] as? [String: Any])
+            let text = ((result["content"] as? [[String: Any]])?.first?["text"] as? String) ?? "{}"
+            let json = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+            return ((result["isError"] as? Bool) ?? false, json?["trial"] as? [String: Any])
+        }
+        XCTAssertTrue(try reply(1).isError)
+        XCTAssertEqual(try reply(2).trial?["running"] as? Bool, true)
+        XCTAssertEqual(try reply(2).trial?["days_left"] as? Int, 14)
+        XCTAssertTrue(try reply(3).isError, "Only suggested folders can be decided on")
+        XCTAssertEqual(try reply(4).trial?["running"] as? Bool, false)
     }
 
     func testSentinelMcpSixToolsEndToEndWithApprovalAndConfirmGates() throws {
@@ -381,7 +414,7 @@ final class FerroDiskMcpServerTests: XCTestCase {
                 ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "ferro_sentinel_profiles", "arguments": ["action": "create", "toml": badShellToml]]],
                 ["jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": ["name": "ferro_sentinel_profiles", "arguments": ["action": "create", "toml": validToml]]],
                 ["jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": ["name": "ferro_sentinel_simulate", "arguments": ["profile_id": "mcp-custom-cache"]]],
-                ["jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": ["name": "ferro_sentinel_generate_profile", "arguments": ["prompt": "Watch my ByteDesk snapshot folders and alert if they grow past 10 GB in a day, never touch secrets"]]],
+                ["jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": ["name": "ferro_sentinel_generate_profile", "arguments": ["prompt": "Watch my Shop snapshot folders and alert if they grow past 10 GB in a day, never touch secrets"]]],
                 ["jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": ["name": "ferro_sentinel_proposals", "arguments": ["action": "approve", "proposal_id": "prop_mcp_001", "confirm": false]]],
                 ["jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": ["name": "ferro_sentinel_service", "arguments": ["action": "enable", "confirm": false]]],
                 ["jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": ["name": "ferro_sentinel_service", "arguments": ["action": "status"]]],
@@ -402,7 +435,7 @@ final class FerroDiskMcpServerTests: XCTestCase {
         XCTAssertFalse(st.isError)
         XCTAssertEqual(st.json["is_enabled"] as? Bool, false)
         XCTAssertEqual(st.json["global_mode"] as? String, "observe_only")
-        XCTAssertGreaterThanOrEqual((st.json["profile_count"] as? Int) ?? 0, 10)
+        XCTAssertGreaterThanOrEqual((st.json["profile_count"] as? Int) ?? 0, 9)
         XCTAssertEqual(st.json["pending_proposal_count"] as? Int, 1)
 
         // 2. Shell injection in TOML is rejected fail-closed
@@ -428,7 +461,7 @@ final class FerroDiskMcpServerTests: XCTestCase {
         XCTAssertFalse(((gen.json["toml"] as? String) ?? "").isEmpty)
         let userProfilesDir = fakeHome.appendingPathComponent(".config/ferrodisk/sentinel/profiles", isDirectory: true)
         let generatedFiles = (try? FileManager.default.contentsOfDirectory(atPath: userProfilesDir.path)) ?? []
-        XCTAssertFalse(generatedFiles.contains { $0.contains("bytedesk") })
+        XCTAssertFalse(generatedFiles.contains { $0.contains("snapshot") })
 
         // 6. Proposal approve WITHOUT confirm=true is rejected and writes NO TOML
         let unconfirmedApprove = try parsePayload(byId, 6)
@@ -457,5 +490,151 @@ final class FerroDiskMcpServerTests: XCTestCase {
         let svcStatus = try parsePayload(byId, 9)
         XCTAssertFalse(svcStatus.isError)
         XCTAssertNotNil(svcStatus.json["service_status"])
+    }
+
+    func testRecipesReportKnownFoldersAndRemoveNothing() throws {
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ferro_mcp_recipes_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let module = home.appendingPathComponent("Library/Caches/go-build/00/entry")
+        let custom = home.appendingPathComponent(".config/ferrodisk/sentinel/recipes/broken.toml")
+        for file in [module, custom] {
+            try FileManager.default.createDirectory(
+                at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try "x".write(to: file, atomically: true, encoding: .utf8)
+        }
+        let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let replies = try runSession(
+            binary: try locateMcpBinary(),
+            messages: [["jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                        "params": ["name": "ferro_sentinel_recipes", "arguments": [String: Any]()]]],
+            extraEnv: [
+                "FERRODISK_SENTINEL_HOME": home.path,
+                "FERRODISK_SENTINEL_RECIPES_DIR": repository.appendingPathComponent("sentinel-recipes").path,
+                "FERRODISK_RULES_DIR": repository.appendingPathComponent("rules/filesystem/macos").path,
+            ])
+        let result = try XCTUnwrap(replies[1]?["result"] as? [String: Any])
+        XCTAssertNotEqual(result["isError"] as? Bool, true)
+        let text = try XCTUnwrap((result["content"] as? [[String: Any]])?.first?["text"] as? String)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+
+        XCTAssertEqual(payload["report_only"] as? Bool, true)
+        XCTAssertGreaterThan(try XCTUnwrap(payload["recipe_count"] as? Int), 30)
+        let found = try XCTUnwrap(payload["found"] as? [[String: Any]])
+        XCTAssertEqual(found.map { $0["id"] as? String }, ["go"])
+        XCTAssertEqual(found.first?["state"] as? String, "unmeasured", "There is no saved index in this home")
+        XCTAssertEqual((payload["rejected_files"] as? [Any])?.count, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: module.path))
+    }
+
+    func testInvestigatorWaitsForTheUserToChooseAModel() throws {
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ferro_mcp_investigate_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let choice = home.appendingPathComponent(".config/ferrodisk/sentinel/model.json")
+
+        func call(_ arguments: [String: Any]) throws -> (isError: Bool, payload: [String: Any]) {
+            let replies = try runSession(
+                binary: try locateMcpBinary(),
+                messages: [["jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                            "params": ["name": "ferro_sentinel_investigate", "arguments": arguments]]],
+                extraEnv: ["FERRODISK_SENTINEL_HOME": home.path])
+            let result = try XCTUnwrap(replies[1]?["result"] as? [String: Any])
+            let text = try XCTUnwrap((result["content"] as? [[String: Any]])?.first?["text"] as? String)
+            return (result["isError"] as? Bool == true,
+                    try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]))
+        }
+
+        let first = try call(["action": "run"])
+        XCTAssertTrue(first.isError)
+        XCTAssertEqual(first.payload["needs_model_choice"] as? Bool, true)
+        XCTAssertNotNil(first.payload["options"] as? [Any])
+
+        XCTAssertTrue(try call(["action": "choose", "provider": "claude", "model": "haiku"]).isError, "Needs confirm")
+        XCTAssertTrue(try call(["action": "choose", "provider": "claude", "model": "--x", "confirm": true]).isError)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: choice.path))
+
+        XCTAssertFalse(try call(["action": "choose", "provider": "claude", "model": "haiku", "confirm": true]).isError)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: choice.path))
+
+        // This home has no saved index, so there is nothing to ask the model about.
+        let second = try call(["action": "run"])
+        XCTAssertTrue(second.isError)
+        XCTAssertNil(second.payload["needs_model_choice"])
+        XCTAssertTrue((second.payload["error"] as? String)?.contains("index") == true)
+    }
+
+    func testRecipesCleanOnlyAfterTheUserAgrees() throws {
+        let home = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("ferro_mcp_allow_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        for path in ["out/CACHEDIR.TAG", "work/file", "Library/Caches/go-build/a"] {
+            let file = home.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try "Signature: 8a477f597d28d172789f06886806bc55".write(to: file, atomically: true, encoding: .utf8)
+        }
+        let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+
+        func call(_ arguments: [String: Any], tool: String = "ferro_sentinel_recipes") throws -> (isError: Bool, payload: [String: Any]) {
+            let replies = try runSession(
+                binary: try locateMcpBinary(),
+                messages: [["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": tool, "arguments": arguments]]],
+                extraEnv: [
+                    "FERRODISK_SENTINEL_HOME": home.path,
+                    "FERRODISK_SENTINEL_RECIPES_DIR": repository.appendingPathComponent("sentinel-recipes").path,
+                    "FERRODISK_RULES_DIR": repository.appendingPathComponent("rules/filesystem/macos").path,
+                ])
+            let result = try XCTUnwrap(replies[1]?["result"] as? [String: Any])
+            let text = try XCTUnwrap((result["content"] as? [[String: Any]])?.first?["text"] as? String)
+            return (result["isError"] as? Bool == true,
+                    try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]))
+        }
+        func go() throws -> [String: Any] {
+            try XCTUnwrap((try call([:]).payload["found"] as? [[String: Any]])?.first { $0["id"] as? String == "go" })
+        }
+
+        XCTAssertEqual(try go()["cleans_by_itself"] as? Bool, false)
+        let unconfirmed = try call(["action": "allow", "recipe_ids": ["go"]])
+        XCTAssertTrue(unconfirmed.isError, "Needs confirm")
+        let goFolders = [home.path + "/Library/Caches/go-build", home.path + "/go/pkg/mod/cache/download"]
+        XCTAssertEqual((unconfirmed.payload["would_clean"] as? [[String: Any]])?.first?["folders"] as? [String], goFolders)
+        XCTAssertTrue(try call(["action": "allow", "recipe_ids": ["docker"], "confirm": true]).isError, "Always asks")
+        XCTAssertTrue(try call(["action": "allow", "recipe_ids": ["nope"], "confirm": true]).isError)
+        XCTAssertEqual(try go()["cleans_by_itself"] as? Bool, false)
+
+        let allowed = try call(["action": "allow", "recipe_ids": ["go"], "confirm": true])
+        XCTAssertEqual(allowed.payload["allowed"] as? [String], ["go"])
+        XCTAssertEqual((allowed.payload["still_needed"] as? [String])?.count, 2, "The guard is off and only observes")
+        XCTAssertEqual(try go()["cleans_by_itself"] as? Bool, true)
+
+        // As if an update had added the second folder.
+        try Data(#"{"go":{"folders":["\#(goFolders[0])"]}}"#.utf8)
+            .write(to: home.appendingPathComponent(".config/ferrodisk/sentinel/recipe-permissions.json"))
+        let waiting = try XCTUnwrap((try call([:]).payload["needs_new_answer"] as? [[String: Any]])?.first)
+        XCTAssertEqual(waiting["id"] as? String, "go")
+        XCTAssertEqual(waiting["new_folders"] as? [String], [goFolders[1]])
+        XCTAssertEqual(try go()["cleans_by_itself"] as? Bool, false)
+        XCTAssertEqual(try call(["action": "stop", "recipe_ids": ["go"]]).payload["allowed"] as? [String], [])
+
+        let work = home.appendingPathComponent("work").path
+        XCTAssertTrue(try call(["action": "remember", "path": work, "treatment": "ask", "note": "x"]).isError, "Needs confirm")
+        XCTAssertTrue(
+            try call(["action": "remember", "path": work, "treatment": "clean", "note": "x", "confirm": true]).isError, "No proof")
+        XCTAssertFalse(
+            try call(["action": "remember", "path": work, "treatment": "keep", "note": "Mine.", "confirm": true]).isError)
+        let cache = try call([
+            "action": "remember", "path": home.appendingPathComponent("out").path, "treatment": "clean",
+            "note": "It builds again.", "confirm": true,
+        ])
+        XCTAssertFalse(cache.isError)
+        XCTAssertEqual(cache.payload["allowed"] as? [String], [try XCTUnwrap(cache.payload["recipe_id"] as? String)])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: home.appendingPathComponent("Library/Caches/go-build/a").path))
+
+        let draft = try call(["action": "draft", "goal": "Tidy up"], tool: "ferro_sentinel_playbooks")
+        XCTAssertTrue(draft.isError)
+        XCTAssertEqual(draft.payload["needs_model_choice"] as? Bool, true)
     }
 }

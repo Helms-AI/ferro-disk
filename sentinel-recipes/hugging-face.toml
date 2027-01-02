@@ -1,0 +1,8 @@
+schema_version = 1
+id = "hugging-face"
+name = "Hugging Face models"
+area = "ai"
+treatment = "ask"
+above_size_mb = 51200
+paths = ["~/.cache/huggingface/hub"]
+note = "You can download models and datasets again, unless they were removed online."

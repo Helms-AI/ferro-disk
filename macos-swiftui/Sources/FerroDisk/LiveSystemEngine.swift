@@ -2,6 +2,7 @@ import AppKit
 import CoreServices
 import CryptoKit
 import Darwin
+import FerroDiskIdentity
 import FerroDiskScanner
 import Foundation
 import os
@@ -168,15 +169,9 @@ struct InstalledAppRecord: Identifiable, Codable, Sendable, Equatable {
         return ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
     }
 
-    var lastUsedLabel: String {
-        guard let lastUsed else { return "Never opened" }
-        let fmt = RelativeDateTimeFormatter()
-        fmt.unitsStyle = .abbreviated
-        return fmt.localizedString(for: lastUsed, relativeTo: Date())
-    }
-
+    /// An app without a record of use is unknown, not unused.
     var isUnused90Days: Bool {
-        guard let lastUsed else { return true }
+        guard let lastUsed else { return false }
         return Date().timeIntervalSince(lastUsed) >= 90 * 86_400
     }
 }
@@ -1094,7 +1089,7 @@ actor LiveSystemEngine {
         }
 
         let rootDev = rootSt.st_dev
-        let maxReturnedItems = 2_000
+        let maxReturnedItems = LargeFilesHeadline.limit
         let workerCount = max(1, min(maxConcurrency, hardMaxConcurrency))
         queue.push(root)
 
@@ -2531,7 +2526,8 @@ actor LiveSystemEngine {
                 memMB: c.memMB,
                 ioMBs: c.ioMBs,
                 isProtected: isProtected,
-                path: resolvedPath
+                path: resolvedPath,
+                started: c.startAbstime
             ))
         }
 
@@ -2568,11 +2564,6 @@ actor LiveSystemEngine {
             diskIoMBs: fast.diskIoMBs,
             processes: procs
         )
-    }
-
-    nonisolated func terminateProcess(pid: Int) async -> Bool {
-        guard pid > 1 else { return false }
-        return kill(pid_t(pid), SIGTERM) == 0
     }
 
     // MARK: 7. Real App Vault Scanner (Work-Stealing Zero-Alloc getattrlistbulk, Instant Skeleton, CancelSignal, Sparse-Safe + LastUsed)
@@ -2700,7 +2691,7 @@ actor LiveSystemEngine {
                             let lastUsed = Self.readLastUsedDate(atPath: entry.path)
 
                             var fps: [AppFootprintSpec] = [
-                                AppFootprintSpec(label: "Application Bundle", path: entry.path, maxFiles: 250_000),
+                                AppFootprintSpec(label: "The app", path: entry.path, maxFiles: 250_000),
                             ]
                             var extraChecks: [(String, String)] = [
                                 ("Containers", "\(home)/Library/Containers/\(bundleId)"),
@@ -3076,42 +3067,58 @@ actor LiveSystemEngine {
     // MARK: 8. Real Startup Items & LaunchAgents (Nonisolated)
 
     nonisolated func scanStartupItems() async -> [StartupAgentCard] {
-        let fm = FileManager.default
-        var cards: [StartupAgentCard] = []
         let home = NSHomeDirectory()
         let dirs: [(String, String, Bool)] = [
             ("\(home)/Library/LaunchAgents", "agent", false),
             ("/Library/LaunchAgents", "login", false),
             ("/Library/LaunchDaemons", "protected", true),
         ]
-        for (dir, stage, isProt) in dirs {
-            guard let files = try? fm.contentsOfDirectory(atPath: dir) else { continue }
-            for f in files.filter({ $0.hasSuffix(".plist") }).sorted().prefix(24) {
-                let full = "\(dir)/\(f)"
-                cards.append(Self.startupItem(path: full, stage: stage, isProtected: isProt))
-            }
-        }
-        return cards
+        return dirs.flatMap { Self.startupItems(in: $0.0, stage: $0.1, isProtected: $0.2) }
+    }
+
+    static func startupItems(in folder: String, stage: String, isProtected: Bool) -> [StartupAgentCard] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? [])
+            .filter { $0.hasSuffix(".plist") }.sorted()
+            .map { startupItem(path: "\(folder)/\($0)", stage: stage, isProtected: isProtected) }
     }
 
     static func startupItem(path: String, stage: String, isProtected: Bool) -> StartupAgentCard {
-        let url = URL(fileURLWithPath: path)
         // Launchd accepts a Boolean or a conditions dictionary for KeepAlive.
         // Validate each field at the plist boundary so malformed optional keys don't drop the label.
         let plist = NSDictionary(contentsOfFile: path)
-        let label = plist?["Label"] as? String
-        let explicitProgram = plist?["Program"] as? String
-        let arguments = plist?["ProgramArguments"] as? [String]
-        let program = explicitProgram.flatMap { $0.isEmpty ? nil : $0 } ?? arguments?.first ?? ""
-        let atLogin = plist?["RunAtLoad"] as? Bool == true
-        let keepAlive = plist?["KeepAlive"] as? Bool ?? ((plist?["KeepAlive"] as? NSDictionary)?.count ?? 0 > 0)
-        let mode = atLogin ? "At Login" : (keepAlive ? "Keep Alive" : "On Demand")
-        let detail = program.isEmpty ? mode : URL(fileURLWithPath: program).lastPathComponent + " · " + mode
+        let label = (plist?["Label"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            ?? URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+        let arguments = plist?["ProgramArguments"] as? [String] ?? []
+        let program = (plist?["Program"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? arguments.first ?? ""
+        let isInterpreter = ["sh", "bash", "zsh", "env", "node", "python3", "perl", "ruby", "osascript"]
+            .contains((program as NSString).lastPathComponent)
+        let script = isInterpreter ? arguments.dropFirst().first.flatMap { $0.hasPrefix("/") ? $0 : nil } : nil
+        let moment: StartupMoment = if plist?["KeepAlive"] as? Bool ?? ((plist?["KeepAlive"] as? NSDictionary)?.count ?? 0 > 0) {
+            .always
+        } else if plist?["StartInterval"] != nil || plist?["StartCalendarInterval"] != nil {
+            .schedule
+        } else {
+            plist?["RunAtLoad"] as? Bool == true ? .login : .needed
+        }
         return StartupAgentCard(
-            id: path, name: label.flatMap { $0.isEmpty ? nil : $0 } ?? url.deletingPathExtension().lastPathComponent,
-            detail: detail, stage: stage, enabled: plist?["Disabled"] as? Bool != true, isProtected: isProtected,
-            program: program, runAtLoad: atLogin
-        )
+            id: path, name: label, title: title(of: script ?? (isInterpreter ? "" : program)) ?? label, stage: stage,
+            enabled: plist?["Disabled"] as? Bool != true, isProtected: isProtected, program: script ?? program,
+            moment: moment, programIsGone: isSurelyGone(program) || script.map(isSurelyGone) == true)
+    }
+
+    private static func title(of program: String) -> String? {
+        let parts = (program as NSString).pathComponents
+        if let app = parts.first(where: { $0.hasSuffix(".app") }) { return String(app.dropLast(4)) }
+        // These names are the same for many programs, so the label says more.
+        return parts.last.flatMap { ["launchctl", "open"].contains($0) || $0.hasSuffix(".js") ? nil : $0 }
+    }
+
+    /// An unplugged drive or a folder we may not read says nothing about the program.
+    private static func isSurelyGone(_ path: String) -> Bool {
+        guard path.hasPrefix("/"), !path.hasPrefix("/Volumes/"), !FileManager.default.fileExists(atPath: path) else { return false }
+        var folder = (path as NSString).deletingLastPathComponent
+        while !FileManager.default.fileExists(atPath: folder), folder != "/" { folder = (folder as NSString).deletingLastPathComponent }
+        return access(folder, R_OK | X_OK) == 0
     }
 
     // MARK: 9. Real System Health Diagnostics, Read-Only Snapshots, SSD SMART & AI CLI Bridge (Nonisolated)
@@ -3218,18 +3225,20 @@ actor LiveSystemEngine {
         return ""
     }
 
+    private static let healthOrder = ["ssd", "filevault", "fda", "spotlight", "snapshots", "swap"]
+
     nonisolated func runHealthDiagnostics(
         fullDiskAccess: Bool,
+        swapMB: Double = LiveSystemEngine.readSwapUsedMB(),
         probe: @escaping SystemProbe = { await LiveSystemEngine.systemProbe($0, $1) },
         onProgress: @Sendable ([HealthDiagnosticTile]) async -> Void
     ) async -> HealthReport {
         enum Sample: Sendable {
             case spotlight(SystemProbeResult)
             case snapshots(SystemProbeResult)
-            case disk(SystemProbeResult, SystemProbeResult)
+            case vault(SystemProbeResult)
+            case drive(SystemProbeResult)
         }
-        let swapMB = Self.readSwapUsedMB()
-        let fdaGranted = fullDiskAccess
         let swapLabel: String
         if swapMB >= 1024.0 {
             swapLabel = MangoByteFormat.format(Int64((swapMB * 1_048_576.0).rounded()))
@@ -3238,51 +3247,64 @@ actor LiveSystemEngine {
         }
 
         var tiles: [HealthDiagnosticTile] = [
-            HealthDiagnosticTile(id: "dns", icon: "network", title: "DNS Resolver", value: "Ready", detail: "mDNSResponder local cache", isOptimal: true, actionLabel: "Flush Cache"),
-            HealthDiagnosticTile(id: "fda", icon: "checkmark.shield", title: "Full Disk Access", value: fdaGranted ? "Granted" : "Limited", detail: fdaGranted ? "Full system cache visibility" : "Grant in System Settings", isOptimal: fdaGranted, actionLabel: fdaGranted ? nil : "System Settings"),
-            HealthDiagnosticTile(id: "swap", icon: "memorychip", title: "Memory Swap", value: swapLabel, detail: swapMB < 2048 ? "Memory pressure nominal" : "Elevated swap usage", isOptimal: swapMB < 2048, actionLabel: nil),
+            HealthDiagnosticTile(
+                id: "fda", icon: "checkmark.shield", title: "Full Disk Access", value: fullDiskAccess ? "On" : "Off",
+                detail: fullDiskAccess ? "FerroDisk can see every folder." : "FerroDisk misses some folders, so sizes can be too low.",
+                isOptimal: fullDiskAccess, actionLabel: fullDiskAccess ? nil : "Open System Settings"),
+            HealthDiagnosticTile(
+                id: "swap", icon: "memorychip", title: "Memory on disk", value: swapLabel,
+                detail: swapMB < 2048 ? "macOS moves little memory to the disk." : "Apps need more memory than this Mac has free. Quit some that you don’t use.",
+                isOptimal: swapMB < 2048, actionLabel: nil),
         ]
         await onProgress(tiles)
+        let noAnswer = "macOS gave no answer. Check again later."
         var snapshots: [String] = []
         var ssdSummary = ""
         return await withTaskGroup(of: Sample.self) { group in
             group.addTask { .spotlight(await probe("/usr/bin/mdutil", ["-s", "/"])) }
             group.addTask { .snapshots(await probe("/usr/bin/tmutil", ["listlocalsnapshots", "/"])) }
-            group.addTask {
-                async let vault = probe("/usr/bin/fdesetup", ["status"])
-                async let smart = Self.readSsdSmartSummary(probe: probe)
-                return await .disk(vault, smart)
-            }
+            group.addTask { .vault(await probe("/usr/bin/fdesetup", ["status"])) }
+            group.addTask { .drive(await Self.readSsdSmartSummary(probe: probe)) }
             for await sample in group {
                 switch sample {
                 case .spotlight(let result):
-                    let ok = result.text.contains("Indexing enabled")
+                    let on = result.text.contains("Indexing enabled")
                     tiles.append(HealthDiagnosticTile(
-                        id: "spotlight", icon: "magnifyingglass", title: "Spotlight Index",
-                        value: result.issue ?? (ok ? "Healthy" : "Disabled"),
-                        detail: result.issue == nil ? (ok ? "Indexing enabled on /" : "Spotlight indexing off") : "Could not verify indexing",
-                        isOptimal: ok, actionLabel: nil
-                    ))
+                        id: "spotlight", icon: "magnifyingglass", title: "Spotlight", value: result.issue ?? (on ? "On" : "Off"),
+                        detail: result.issue != nil ? noAnswer : on ? "macOS can search the files on this disk." : "Searching for files on this disk finds little.",
+                        isOptimal: on, actionLabel: nil))
                 case .snapshots(let result):
                     snapshots = Self.snapshotNames(result.text)
+                    let normal = snapshots.count <= 25
                     tiles.append(HealthDiagnosticTile(
-                        id: "snapshots", icon: "clock.arrow.circlepath", title: "APFS Snapshots",
-                        value: result.issue ?? "\(snapshots.count) Local", detail: "Time Machine local snapshots",
-                        isOptimal: result.issue == nil && snapshots.count <= 2, actionLabel: snapshots.isEmpty ? nil : "Inspect"
-                    ))
-                case .disk(let vault, let smart):
-                    let active = vault.text.contains("FileVault is On")
-                    ssdSummary = smart.issue.map { "SSD · " + $0 } ?? smart.text
+                        id: "snapshots", icon: "clock.arrow.circlepath", title: "Snapshots on this disk",
+                        value: result.issue ?? (snapshots.isEmpty ? "None" : "\(snapshots.count)"),
+                        detail: result.issue != nil ? noAnswer
+                            : normal ? "Time Machine keeps one for each hour of a day. macOS deletes them when space is short."
+                            : "More than Time Machine keeps for a day. Deleted files can still take space.",
+                        isOptimal: result.issue == nil && normal, actionLabel: nil))
+                case .vault(let result):
+                    let on = result.text.contains("FileVault is On")
                     tiles.append(HealthDiagnosticTile(
-                        id: "filevault", icon: "lock.shield", title: "FileVault & SSD",
-                        value: vault.issue ?? (active ? "Active" : "Off"), detail: ssdSummary,
-                        isOptimal: active && smart.issue == nil, actionLabel: nil
-                    ))
+                        id: "filevault", icon: "lock.shield", title: "FileVault", value: result.issue ?? (on ? "On" : "Off"),
+                        detail: result.issue != nil ? noAnswer : on ? "The disk is encrypted." : "Someone with this Mac could read the disk.",
+                        isOptimal: on, actionLabel: nil))
+                case .drive(let result):
+                    ssdSummary = result.issue.map { "SSD · " + $0 } ?? result.text
+                    let parts = result.text.components(separatedBy: " · ")
+                    let state = parts.first { $0.hasPrefix("SMART ") }.map { String($0.dropFirst(6)) }
+                    let isGood = state == "Verified"
+                    let isSilent = state == nil || state == "Not Supported"
+                    tiles.append(HealthDiagnosticTile(
+                        id: "ssd", icon: "internaldrive", title: "Drive", value: result.issue ?? (isSilent ? "Not reported" : isGood ? "Good" : state ?? ""),
+                        detail: result.issue != nil ? noAnswer
+                            : isSilent ? "This drive doesn’t report its state." : isGood ? "The drive reports no fault." : "The drive reports a fault. Back up now.",
+                        isOptimal: isGood, actionLabel: nil))
                 }
+                tiles.sort { Self.healthOrder.firstIndex(of: $0.id) ?? 9 < Self.healthOrder.firstIndex(of: $1.id) ?? 9 }
                 await onProgress(tiles)
             }
-            let score = tiles.filter(\.isOptimal).count * 100 / tiles.count
-            return HealthReport(score: score, tiles: tiles, snapshots: snapshots, ssdSummary: ssdSummary)
+            return HealthReport(score: HealthSummary(tiles).score, tiles: tiles, snapshots: snapshots, ssdSummary: ssdSummary)
         }
     }
 
@@ -3342,17 +3364,8 @@ actor LiveSystemEngine {
         }
         let after = Self.readVolumeStatsSync().freeBytes
         let opId = "op_\(Int(Date().timeIntervalSince1970))"
-        let rec = OperationRecord(
-            id: opId,
-            timestamp: Date(),
-            title: title,
-            scope: scope,
-            reclaimedBytes: reclaimed,
-            itemCount: trashedCount,
-            freeBeforeBytes: before,
-            freeAfterBytes: max(after, before + reclaimed),
-            status: trashedCount > 0 ? "Verified" : "No Changes"
-        )
+        let rec = OperationRecord.trashed(
+            id: opId, title: title, scope: scope, items: trashedCount, bytes: reclaimed, freeBefore: before, freeAfter: after)
         Self.appendHistorySync(rec)
         return rec
     }
@@ -3390,10 +3403,7 @@ actor LiveSystemEngine {
     }
 
     private static func historyFileURL() -> URL {
-        let fm = FileManager.default
-        let appSup = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-        return appSup.appendingPathComponent("FerroDisk/history.json")
+        AppFolders.current.support().appendingPathComponent("history.json")
     }
 
     // MARK: - Low-Level Sparse-Safe & Zero-Fork Helpers
@@ -3986,7 +3996,7 @@ actor LiveSystemEngine {
         return String(decoding: out, as: UTF8.self)
     }
 
-    private static func readSwapUsedMB() -> Double {
+    static func readSwapUsedMB() -> Double {
         var xsw = xsw_usage()
         var xswSize = MemoryLayout<xsw_usage>.size
         if sysctlbyname("vm.swapusage", &xsw, &xswSize, nil, 0) == 0 {

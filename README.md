@@ -2,6 +2,12 @@
 
 Native macOS SwiftUI 6 + pure-Ferro MVU rewrite of MangoDisk — zero WebView, zero `Canvas`, zero `.drawingGroup()`, zero `TimelineView`, and 100% token-driven unthemed controls hydrated from `@ferro/theme@1`.
 
+## Install
+
+You need macOS 14 or later and a Mac with Apple silicon. Download the disk image from the [latest release](https://github.com/Helms-AI/ferro-disk/releases/latest), open it, and drag FerroDisk to Applications.
+
+To build it yourself, run `./install.sh` from this folder.
+
 ## Background indexing
 
 Choose **Settings → Scanning → Scan priority**. Low is the default for new configurations. It uses one worker and targets 10% of one core during automatic repairs. Balanced permits up to six workers for regular scans and targets a third of one core during repairs. High uses the configured worker limit for regular scans. Automatic repairs always use one worker. Changing priority adjusts an active repair. The targets apply to directory traversal and allow short bursts.
@@ -36,10 +42,11 @@ Other commands are `pause`, `resume`, `priority low|balanced|high`, `rebuild` an
   - Atomically persists 90-day folder growth observations (capped at 1,200 samples with 5-minute same-path dedup), discovered dev roots, `.keep` / `.preferClean` user decision preferences, and graduated declarative TOML rules (`~/.config/ferrodisk/learned-rules.toml` after 2+ non-protected approvals).
   - Suppresses `.keep` paths from AI proposals and exposes a 6-tab Settings sheet (`General`, `Scanning`, `Safety`, `Memory`, `Appearance`, `About`) with per-row delete and `Reset Learned Profile`.
 
-- **Universal `ferrodisk-mcp` v0.4.0 Local Tool Server (15 Tools + 5 Playbooks):**
+- **Universal `ferrodisk-mcp` Local Tool Server (25 Tools + 5 Playbooks):**
   - Bundled standalone Swift executable (`Contents/Resources/ferrodisk-mcp`, also installed to `~/.local/bin/ferrodisk-mcp` automatically on first launch or via `./install.sh`) speaking MCP JSON-RPC 2.0 (`2024-11-05`) over stdio NDJSON.
   - **11 read-only tools:** `ferro_get_dossier`, `ferro_drill_directory`, `ferro_scan_dev_footprints`, `ferro_search_large_files`, `ferro_find_duplicates`, `ferro_scan_cleanup_strata`, `ferro_scan_apps_and_startup`, `ferro_system_health`, `ferro_check_apfs_snapshots`, `ferro_operation_history`, `ferro_help`.
   - **4 guarded cleanup, maintenance & memory tools:** two-phase `ferro_plan_cleanup` → `ferro_execute_cleanup` (single-use plan token, `dry_run: true` default, `confirm: true` required for macOS Trash move, verified `history.json` receipts), `ferro_maintenance_action`, and `ferro_memory_manage`.
+  - **10 tools for the background index and Sentinel**, listed in [Every agent tool](site/content/docs/agent-tools.md).
   - **5 MCP playbooks (`prompts/list`):** `ferro_low_disk_rescue`, `ferro_dev_environment_cleanup`, `ferro_duplicate_cleanup`, `ferro_system_health_audit`, `ferro_unaccounted_space_detective`.
   - **Universal harness registration (`ferrodisk-mcp install|status|uninstall`):** Auto-registers across all detected harnesses (Claude Code, OpenAI Codex, Google Antigravity, Gemini CLI, Cursor, Kiro, GitHub Copilot, OpenCode, Windsurf, Zed) losslessly without overwriting existing servers or comments.
 
@@ -84,3 +91,18 @@ FERRO_CORE_BIN=../.build/ferro-mangodisk-core .build/release/FerroDisk
 ```
 
 Or launch the standalone `FerroDisk.app` release bundle (which embeds `ferro-mangodisk-core`, fonts, and icon inside `Contents/Resources/`).
+
+## Try a change beside your normal app
+
+[`ferro-kit`](https://github.com/Helms-AI/ferro-kit) builds a preview with its own name, icon, data, settings and background services:
+
+```sh
+ferro-kit build --name "FerroDisk Scan"
+open "dist/ferrodisk-scan-preview/FerroDisk Scan Preview.app"
+```
+
+A preview leaves `~/.local/bin/ferrodisk-mcp` and your coding agents' settings alone. It can still clean up real files, so rehearse first.
+
+## Release
+
+GitHub Actions builds, signs, notarizes and publishes each release from `main`. `ferro.product.json` describes what it builds, and `VERSION` holds the only version to edit. Start a release with `ferro-ctl release`.

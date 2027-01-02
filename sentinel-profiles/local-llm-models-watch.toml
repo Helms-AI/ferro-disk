@@ -1,7 +1,7 @@
 schema_version = 1
 id = "local-llm-models-watch"
 name = "Local LLM Models Watch"
-description = "Opt-in heavyweight template tracking Magnitude, Strata, Ollama, and LM Studio local model hubs by age and headroom."
+description = "Watches AI models on this Mac that you have not used for a while."
 category = "models"
 enabled = false
 priority = 50

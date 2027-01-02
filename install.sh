@@ -56,6 +56,9 @@ echo "Packaging $APP_BUNDLE..."
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources" "$APP_BUNDLE/Contents/Library/LaunchAgents"
 if [[ -f "$ROOT_DIR/Info.plist" ]]; then
   cp "$ROOT_DIR/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
+  VERSION="$(tr -d '[:space:]' < "$ROOT_DIR/VERSION")"
+  plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP_BUNDLE/Contents/Info.plist"
+  plutil -replace CFBundleVersion -string "$(git -C "$ROOT_DIR" rev-list --count HEAD 2>/dev/null || echo 1)" "$APP_BUNDLE/Contents/Info.plist"
 fi
 cp "$REL_DIR/FerroDisk" "$APP_BUNDLE/Contents/MacOS/FerroDisk"
 cp "$REL_DIR/ferrodisk-mcp" "$APP_BUNDLE/Contents/Resources/ferrodisk-mcp"
@@ -75,20 +78,11 @@ if [[ -d "$ROOT_DIR/sentinel-profiles" ]]; then
   rm -rf "$APP_BUNDLE/Contents/Resources/sentinel-profiles"
   cp -R "$ROOT_DIR/sentinel-profiles" "$APP_BUNDLE/Contents/Resources/sentinel-profiles"
 fi
-ICON_PNG="$PKG_DIR/Sources/FerroDisk/Resources/ferro-icon-512.png"
-if [[ -f "$ICON_PNG" && ! -f "$APP_BUNDLE/Contents/Resources/AppIcon.icns" ]] && command -v sips >/dev/null && command -v iconutil >/dev/null; then
-  ICONSET_DIR="$(mktemp -d)/AppIcon.iconset"
-  mkdir -p "$ICONSET_DIR"
-  for sz in 16 32 128 256 512; do
-    sips -z "$sz" "$sz" "$ICON_PNG" --out "$ICONSET_DIR/icon_${sz}x${sz}.png" >/dev/null
-    sz2=$((sz * 2))
-    if [[ "$sz2" -le 512 ]]; then
-      sips -z "$sz2" "$sz2" "$ICON_PNG" --out "$ICONSET_DIR/icon_${sz}x${sz}@2x.png" >/dev/null
-    fi
-  done
-  iconutil -c icns "$ICONSET_DIR" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
-  rm -rf "$(dirname "$ICONSET_DIR")"
+if [[ -d "$ROOT_DIR/sentinel-recipes" ]]; then
+  rm -rf "$APP_BUNDLE/Contents/Resources/sentinel-recipes"
+  cp -R "$ROOT_DIR/sentinel-recipes" "$APP_BUNDLE/Contents/Resources/sentinel-recipes"
 fi
+cp "$ROOT_DIR/branding/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 chmod +x "$APP_BUNDLE/Contents/MacOS/FerroDisk" "$APP_BUNDLE/Contents/Resources/ferrodisk-indexer" "$APP_BUNDLE/Contents/Resources/ferrodisk-mcp" "$APP_BUNDLE/Contents/Resources/ferrodisk-sentinel"
 
 if [[ "$PACKAGE_ONLY" -eq 1 ]]; then

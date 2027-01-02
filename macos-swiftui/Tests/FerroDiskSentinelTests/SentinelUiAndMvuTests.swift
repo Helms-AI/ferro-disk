@@ -228,7 +228,7 @@ final class SentinelUiAndMvuTests: XCTestCase {
         XCTAssertTrue(screensSentinel.contains("ThemedSwitch"))
         XCTAssertTrue(screensSentinel.contains("ThemedSegmentedControl"))
         XCTAssertTrue(screensSentinel.contains("ThemedMenuPicker"))
-        XCTAssertTrue(screensSentinel.contains("Simulate (Dry-Run)"))
+        XCTAssertTrue(screensSentinel.contains("Try without changes"))
 
         let mainFerro = try String(
             contentsOf: repoRoot.appendingPathComponent("src/main.ferro"),
@@ -246,6 +246,7 @@ final class SentinelUiAndMvuTests: XCTestCase {
 private struct StubNoOpenHandlesProbe: SentinelProcessProbe {
     func openHandleHolder(forPath path: String) -> String? { nil }
     func activeBuildProcesses() -> [String] { [] }
+    func runningPrograms(named names: Set<String>) -> [String] { [] }
     func hasMountedDiskImage(underPath path: String) -> Bool { false }
 }
 

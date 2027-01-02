@@ -1,3 +1,4 @@
+import FerroDiskIdentity
 import Foundation
 
 // MARK: - On-Device Machine Memory Contracts
@@ -149,34 +150,28 @@ public actor MachineMemoryStore {
     private let persistenceURL: URL
     private let learnedRulesTomlURL: URL
     private var state: MachineMemorySnapshot = .empty
-    private var loaded: Bool = false
+    private var loaded: FileVersion?
 
     public init(
         persistenceURL: URL? = nil,
         learnedRulesTomlURL: URL? = nil
     ) {
-        let fm = FileManager.default
         if let persistenceURL {
             self.persistenceURL = persistenceURL
         } else {
-            let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-                ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
-            self.persistenceURL = appSupport
-                .appendingPathComponent("FerroDisk", isDirectory: true)
-                .appendingPathComponent("machine_memory.json")
+            self.persistenceURL = AppFolders.current.support().appendingPathComponent("machine_memory.json")
         }
 
         if let learnedRulesTomlURL {
             self.learnedRulesTomlURL = learnedRulesTomlURL
         } else {
-            self.learnedRulesTomlURL = URL(fileURLWithPath: NSHomeDirectory())
-                .appendingPathComponent(".config/ferrodisk/learned-rules.toml")
+            self.learnedRulesTomlURL = AppFolders.current.settings().appendingPathComponent("learned-rules.toml")
         }
     }
 
     @discardableResult
     public func load() -> MachineMemorySnapshot {
-        loaded = true
+        loaded = fileVersion()
         guard let data = try? Data(contentsOf: persistenceURL) else {
             state = .empty
             return state
@@ -192,7 +187,7 @@ public actor MachineMemoryStore {
     }
 
     public func snapshot() -> MachineMemorySnapshot {
-        if !loaded { _ = load() }
+        refresh()
         return state
     }
 
@@ -202,7 +197,7 @@ public actor MachineMemoryStore {
         discoveredRoots: [String] = [],
         now: Date = Date()
     ) -> MachineMemorySnapshot {
-        if !loaded { _ = load() }
+        refresh()
 
         var roots = Set(state.discoveredDevRoots)
         for root in discoveredRoots {
@@ -266,7 +261,7 @@ public actor MachineMemoryStore {
         isProtected: Bool = false,
         now: Date = Date()
     ) -> MachineMemorySnapshot {
-        if !loaded { _ = load() }
+        refresh()
         let std = Self.standardizePath(path)
         guard std.hasPrefix("/"), std != "/" else { return state }
         let prefId = Self.stableId(prefix: "pref", key: std)
@@ -333,7 +328,7 @@ public actor MachineMemoryStore {
     }
 
     public func isSuppressedPath(_ path: String) -> Bool {
-        if !loaded { _ = load() }
+        refresh()
         let std = Self.standardizePath(path)
         for entry in state.preferences where entry.sentiment == .keep {
             if std == entry.path || std.hasPrefix(entry.path + "/") {
@@ -344,7 +339,7 @@ public actor MachineMemoryStore {
     }
 
     public func computeGrowthHotspots(minDeltaBytes: Int64 = 100_000_000) -> [MemoryGrowthHotspot] {
-        if !loaded { _ = load() }
+        refresh()
         let grouped = Dictionary(grouping: state.growthSamples, by: \.path)
         var hotspots: [MemoryGrowthHotspot] = []
         for (path, samples) in grouped {
@@ -374,7 +369,7 @@ public actor MachineMemoryStore {
 
     @discardableResult
     public func deletePreference(id: String) -> MachineMemorySnapshot {
-        if !loaded { _ = load() }
+        refresh()
         state.preferences.removeAll { $0.id == id }
         state.updatedAt = Date()
         persistState()
@@ -383,7 +378,7 @@ public actor MachineMemoryStore {
 
     @discardableResult
     public func deleteLearnedRule(id: String) -> MachineMemorySnapshot {
-        if !loaded { _ = load() }
+        refresh()
         state.learnedRules.removeAll { $0.id == id }
         state.updatedAt = Date()
         persistState()
@@ -393,7 +388,7 @@ public actor MachineMemoryStore {
 
     @discardableResult
     public func resetAll() -> MachineMemorySnapshot {
-        loaded = true
+        loaded = fileVersion()
         state = .empty
         try? FileManager.default.removeItem(at: persistenceURL)
         try? FileManager.default.removeItem(at: learnedRulesTomlURL)
@@ -401,7 +396,7 @@ public actor MachineMemoryStore {
     }
 
     public func renderDossierSummary() -> String {
-        if !loaded { _ = load() }
+        refresh()
         var parts: [String] = []
         if state.observedScanCount > 0 {
             parts.append("\(state.observedScanCount) observed scans")
@@ -437,6 +432,38 @@ public actor MachineMemoryStore {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? encoder.encode(state) else { return }
         try? data.write(to: persistenceURL, options: .atomic)
+        loaded = fileVersion()
+    }
+
+    // MARK: Other processes
+
+    /// The app, the guard and the coding tools share this file, so each reads
+    /// it again after another one saved.
+    private struct FileVersion: Equatable {
+        var file: UInt64?
+        var modified: Date?
+    }
+
+    private func fileVersion() -> FileVersion {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: persistenceURL.path)
+        return FileVersion(
+            file: (attributes?[.systemFileNumber] as? NSNumber)?.uint64Value,
+            modified: attributes?[.modificationDate] as? Date)
+    }
+
+    private func refresh() {
+        if loaded != fileVersion() { _ = load() }
+    }
+
+    /// What the user wants to keep, read from the file now. Throws if the file
+    /// is damaged, so that nobody mistakes that for "keep nothing".
+    public static func keptPaths(homeDirectory: String = NSHomeDirectory()) throws -> [String] {
+        let file = AppFolders.current.support(home: homeDirectory).appendingPathComponent("machine_memory.json")
+        guard FileManager.default.fileExists(atPath: file.path) else { return [] }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(MachineMemorySnapshot.self, from: Data(contentsOf: file))
+            .preferences.filter { $0.sentiment == .keep }.map(\.path)
     }
 
     private func writeLearnedRulesToml() {
