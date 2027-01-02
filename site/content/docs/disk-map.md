@@ -23,7 +23,7 @@ Go to **Storage**, then **Disk Sunburst**.
 
 ## Clean from the map
 
-Select the plus sign beside a folder to set it aside. You can collect several. Then select **Trash Staged**, or **Preview Staged** if you are in [Dry-Run Only](first-cleanup#1-rehearse).
+Tick the box beside each folder you want to remove. Then select **Move to Trash**, or **Preview** if you are in [Dry run only](first-cleanup#1-rehearse).
 
 ## Sizes count what the disk really uses
 

@@ -14,6 +14,8 @@ All notable changes to FerroDisk are documented in this file.
 - **Sentinel > Jobs** shows what each job watches, what it may do to your files, and what must be true first.
 
 ### Changed
+- **System > Apps** is a list that shows when you last used each app. The headline says how many apps you have and how much they take.
+- **Duplicates**, **Disk Sunburst**, the AI panel and **Settings** use plain words. The path in Disk Sunburst starts at your home folder and always shows the current folder.
 - The Sentinel screen says in plain words what each mode does to your files. **Try without changes** replaces **Simulate** and is now in **Jobs**.
 - In Sentinel, **Profiles** is now **Jobs**, **Proposals** is **Suggestions**, and **Activity** is **Log**.
 - FerroDisk comes with nine jobs that suit any Mac. **Tart Virtual Machines** replaces **Tart VM & Scratch Watch**, and **ByteDesk Snapshot Guard** is gone. If you changed one of the old jobs, your copy stays.
@@ -32,6 +34,11 @@ All notable changes to FerroDisk are documented in this file.
 - Disk Sunburst, app footprints and activity charts use the theme's chart colors. Each folder in the sunburst matches the color of its bar in the list.
 
 ### Fixed
+- **Apps**, **Large Files** and **Duplicates** no longer choose the first item for you. **Move to Trash** works only on something you chose.
+- **Apps** asks you to quit an open app before you move it to the Trash.
+- An app without a record of its last use no longer counts as unused, or says “Never opened”.
+- **Settings > Safety** no longer says that apps can’t be moved, or that nothing is ever deleted for good. Sentinel can do that in Guarded Reclaim.
+- The app shows the right number of agent tools.
 - Small red words and links are readable in the dark Ferro theme. They are now coral. Icons, fills, borders and large numbers keep the red accent.
 - **Deep Cleanup** no longer ticks Xcode Archives, or anything else marked **Caution**, for you. Archives are the builds of apps you shipped, and no tool can make them again. If they were ticked before, the update unticks them.
 - In Auto-Trash Safe, a job no longer runs a tool’s own cleaner, such as `docker builder prune`. Those cleaners delete for good, so they now need Guarded Reclaim.

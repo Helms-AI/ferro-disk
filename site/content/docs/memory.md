@@ -26,4 +26,4 @@ Everything stays on your Mac:
 | `~/Library/Application Support/FerroDisk` | Sizes, choices and receipts |
 | `~/.config/ferrodisk/learned-rules.toml` | The rules it wrote from your approvals |
 
-Delete one line with the button beside it, or select **Reset Learned Profile** to forget everything.
+Delete one line with the button beside it, or select **Forget everything** to start again.
