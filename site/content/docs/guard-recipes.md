@@ -2,7 +2,9 @@
 
 See which caches, AI models, backups and other known items fill this Mac, and what you lose if you remove them.
 
-Ask your coding agent: “Use FerroDisk recipes to show what is over its limit.” The report removes nothing. A recipe cleans up by itself only after you [allow it by name](#let-a-recipe-clean-by-itself).
+In the app, go to **Sentinel**, then **Overview**. The list starts with what is over its limit. Select a row to see its folders and what you lose.
+
+Or ask your coding agent: “Use FerroDisk recipes to show what is over its limit.” The report removes nothing. A recipe cleans up by itself only after you [allow it by name](#let-a-recipe-clean-by-itself).
 
 ## What comes with the app
 
@@ -35,11 +37,11 @@ Sizes come from the saved disk index, so a recent change may be missing.
 Every recipe starts switched off, including those that an update adds. To allow one:
 
 1. Turn on the [background guard](guard) and set it to **Guarded Reclaim**.
-2. Name the recipe to your coding agent: “Let the FerroDisk recipe `node` clean by itself.”
+2. In **Sentinel > Overview**, select the recipe, then **Let Sentinel clean this…**, and confirm. Or name it to your coding agent: “Let the FerroDisk recipe `node` clean by itself.”
 
 Your answer covers only the folders the recipe names at that time. If an update adds a folder or changes how the recipe cleans, it stops cleaning by itself. You get a reminder, at most once a week, until you allow it again or stop it.
 
-Only recipes marked “Can be cleaned” can be allowed. To end it, ask your agent to stop the recipe.
+Only recipes marked “Can be cleaned” can be allowed. To end it, stop it in the same place or ask your agent.
 
 The guard checks allowed recipes about every 10 minutes. It cleans one only if all of these are true:
 

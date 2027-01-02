@@ -1,3 +1,4 @@
+import FerroDiskAcp
 import FerroDiskScanner
 import FerroDiskIndexing
 import FerroDiskSentinel
@@ -9,7 +10,7 @@ struct SentinelServiceSnapshot: Sendable {
 }
 
 enum SentinelSection: CaseIterable, Sendable {
-    case service, daemon, headroom, profiles, events, proposals, anomalies
+    case service, daemon, headroom, profiles, events, proposals, anomalies, recipes
 }
 
 struct SentinelPageState {
@@ -18,6 +19,8 @@ struct SentinelPageState {
     var pending: Set<SentinelSection> = []
     var completedAt: Date?
     var revision: UInt64?
+    /// False if folders were measured before the index was complete.
+    var usedCompleteIndex = false
 
     func hasValue(_ section: SentinelSection) -> Bool { updated[section] != nil }
 
@@ -52,6 +55,7 @@ struct SentinelPageReader: Sendable {
     let events: @Sendable () async -> [SentinelEventRecord]?
     let proposals: @Sendable () async -> [SentinelLearnedProposal]?
     let anomalies: @Sendable () async -> [SentinelVelocityAnomaly]?
+    let recipes: @Sendable () async -> SentinelRecipeSnapshot?
 
     static func live(
         store: SentinelProfileStore, observer: Task<SentinelObserver, Never>, ipc: SentinelIpcClient, learning: SentinelLearningEngine
@@ -66,7 +70,18 @@ struct SentinelPageReader: Sendable {
             profiles: { store.loadAll() },
             events: { try? SentinelEventLogStore.loadRecentEvents() },
             proposals: { await learning.listProposals() },
-            anomalies: { await observer.value.appAnomalies(using: DiskIndexAccess.shared) }
+            anomalies: { await observer.value.appAnomalies(using: DiskIndexAccess.shared) },
+            recipes: {
+                // Sentinel cleans nothing while the Keep list can't be read, so don't show a guess either.
+                guard let kept = try? MachineMemoryStore.keptPaths() else { return nil }
+                let loaded = SentinelRecipeStore().load()
+                var sizes: [String: Int64] = [:]
+                for path in loaded.recipes.flatMap(\.paths) { sizes[path] = await DiskIndexAccess.shared.subtreeBytes(atPath: path) }
+                let findings = SentinelRecipeSurvey { [sizes] in sizes[$0] }.run(loaded.recipes)
+                return SentinelRecipeSnapshot(
+                    findings: findings, allowed: SentinelRecipePermissions().allowed(), kept: kept,
+                    rejectedFiles: loaded.rejected.count)
+            }
         )
     }
 }
@@ -87,6 +102,15 @@ extension FerroAppModel {
         return !daemon.isEnabled || daemon.pausedReason != nil ? "Paused" : "Protected"
     }
 
+    var isIndexComplete: Bool { bootIndexStats.map { !$0.isBuilding && !$0.isCatchingUp } ?? false }
+
+    /// Measures again when the index becomes complete while Sentinel is open.
+    func refreshSentinelAfterIndexing() {
+        guard activeScreen.hasPrefix("sentinel_"), isIndexComplete, sentinelPage.completedAt != nil,
+              !sentinelPage.usedCompleteIndex else { return }
+        refreshSentinelState()
+    }
+
     func refreshSentinelIfNeeded() {
         guard !isSentinelRefreshing else { return }
         if let date = sentinelPage.completedAt, Date().timeIntervalSince(date) < 10,
@@ -100,6 +124,7 @@ extension FerroAppModel {
         sentinelPage.pending = Set(SentinelSection.allCases)
         sentinelPage.failed.removeAll()
         sentinelPage.revision = bootIndexStats?.revision
+        sentinelPage.usedCompleteIndex = isIndexComplete
         _ = refreshFullDiskAccessStatus()
         let reader = sentinelReader ?? .live(
             store: sentinelProfileStore, observer: sentinelObserver, ipc: sentinelIpcClient, learning: sentinelLearningEngine)
@@ -113,6 +138,7 @@ extension FerroAppModel {
                 group.addTask { .proposals(await reader.proposals()) }
                 group.addTask { .daemon(await reader.daemon()) }
                 group.addTask { .anomalies(await reader.anomalies()) }
+                group.addTask { .recipes(await reader.recipes()) }
                 for await update in group {
                     guard !Task.isCancelled else { return }
                     self.receive(update)
@@ -138,6 +164,7 @@ extension FerroAppModel {
         case proposals([SentinelLearnedProposal]?)
         case daemon(SentinelDaemonStatus?)
         case anomalies([SentinelVelocityAnomaly]?)
+        case recipes(SentinelRecipeSnapshot?)
     }
 
     private func receive(_ update: SentinelUpdate) {
@@ -171,6 +198,9 @@ extension FerroAppModel {
                 sentinelPage.received(.anomalies, success: true)
                 sentinelAnomalies = status.recentAnomalies
             }
+        case .recipes(let recipes):
+            sentinelPage.received(.recipes, success: recipes != nil)
+            if let recipes { sentinelRecipes = recipes }
         case .anomalies(let anomalies):
             if sentinelPage.ready(.daemon), let status = sentinelDaemonStatus, status.indexRevision > 0,
                !status.recentAnomalies.isEmpty || anomalies == nil {

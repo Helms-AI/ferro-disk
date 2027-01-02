@@ -14,6 +14,11 @@ public struct SentinelRecipeFinding: Codable, Sendable, Equatable {
     public struct Folder: Codable, Sendable, Equatable {
         public let path: String
         public let bytes: Int64
+
+        public init(path: String, bytes: Int64) {
+            self.path = path
+            self.bytes = bytes
+        }
     }
 
     public let recipe: SentinelRecipe
@@ -21,6 +26,16 @@ public struct SentinelRecipeFinding: Codable, Sendable, Equatable {
     public let bytes: Int64
     public let folders: [Folder]
     public let busyWith: [String]
+
+    public init(
+        recipe: SentinelRecipe, state: SentinelRecipeState, bytes: Int64, folders: [Folder], busyWith: [String]
+    ) {
+        self.recipe = recipe
+        self.state = state
+        self.bytes = bytes
+        self.folders = folders
+        self.busyWith = busyWith
+    }
 }
 
 /// Measures every recipe whose folders exist. Changes nothing.

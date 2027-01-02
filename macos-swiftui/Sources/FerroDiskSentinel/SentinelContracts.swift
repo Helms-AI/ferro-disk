@@ -15,6 +15,15 @@ public enum SentinelGlobalMode: String, Codable, Sendable, CaseIterable, Hashabl
         }
     }
 
+    /// What it does to files, for the user.
+    public var effect: String {
+        switch self {
+        case .observeOnly: return "This mode only tells you, and changes nothing."
+        case .autoTrash: return "This mode may move files to the Trash."
+        case .guardedReclaim: return "This mode may delete what you allowed, for good."
+        }
+    }
+
     public var rank: Int {
         switch self {
         case .observeOnly: return 0
