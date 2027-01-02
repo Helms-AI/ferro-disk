@@ -36,7 +36,7 @@ Other commands are `pause`, `resume`, `priority low|balanced|high`, `rebuild` an
   - Atomically persists 90-day folder growth observations (capped at 1,200 samples with 5-minute same-path dedup), discovered dev roots, `.keep` / `.preferClean` user decision preferences, and graduated declarative TOML rules (`~/.config/ferrodisk/learned-rules.toml` after 2+ non-protected approvals).
   - Suppresses `.keep` paths from AI proposals and exposes a 6-tab Settings sheet (`General`, `Scanning`, `Safety`, `Memory`, `Appearance`, `About`) with per-row delete and `Reset Learned Profile`.
 
-- **Universal `ferrodisk-mcp` v0.4.0 Local Tool Server (15 Tools + 5 Playbooks):**
+- **Universal `ferrodisk-mcp` Local Tool Server (15 Tools + 5 Playbooks):**
   - Bundled standalone Swift executable (`Contents/Resources/ferrodisk-mcp`, also installed to `~/.local/bin/ferrodisk-mcp` automatically on first launch or via `./install.sh`) speaking MCP JSON-RPC 2.0 (`2024-11-05`) over stdio NDJSON.
   - **11 read-only tools:** `ferro_get_dossier`, `ferro_drill_directory`, `ferro_scan_dev_footprints`, `ferro_search_large_files`, `ferro_find_duplicates`, `ferro_scan_cleanup_strata`, `ferro_scan_apps_and_startup`, `ferro_system_health`, `ferro_check_apfs_snapshots`, `ferro_operation_history`, `ferro_help`.
   - **4 guarded cleanup, maintenance & memory tools:** two-phase `ferro_plan_cleanup` → `ferro_execute_cleanup` (single-use plan token, `dry_run: true` default, `confirm: true` required for macOS Trash move, verified `history.json` receipts), `ferro_maintenance_action`, and `ferro_memory_manage`.
@@ -85,12 +85,17 @@ FERRO_CORE_BIN=../.build/ferro-mangodisk-core .build/release/FerroDisk
 
 Or launch the standalone `FerroDisk.app` release bundle (which embeds `ferro-mangodisk-core`, fonts, and icon inside `Contents/Resources/`).
 
-## Package a macOS installer
+## Try a change beside your normal app
 
-Build the app with `./install.sh --package-only`, sign it with a Developer ID Application identity, then run:
+[`ferro-kit`](https://github.com/Helms-AI/ferro-kit) builds a preview with its own name, icon, data, settings and background services:
 
 ```sh
-scripts/package-dmg.sh --out dist/installer
+ferro-kit build --name "FerroDisk Scan"
+open "dist/ferrodisk-scan-preview/FerroDisk Scan Preview.app"
 ```
 
-The script sends the app to Apple for notarization through Xcode, then writes `FerroDisk-<version>-macos-arm64.dmg` and `SHA256SUMS.txt`. It refuses to overwrite an existing image. Use `--unsigned` for a local test image that needs no key and contacts no service.
+A preview leaves `~/.local/bin/ferrodisk-mcp` and your coding agents' settings alone. It can still clean up real files, so rehearse first.
+
+## Release
+
+GitHub Actions builds, signs, notarizes and publishes each release from `main`. `ferro.product.json` describes what it builds, and `VERSION` holds the only version to edit. Start a release with `ferro-ctl release`.

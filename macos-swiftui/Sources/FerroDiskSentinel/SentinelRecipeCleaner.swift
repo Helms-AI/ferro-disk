@@ -1,3 +1,4 @@
+import FerroDiskIdentity
 import FerroDiskScanner
 import Foundation
 
@@ -7,8 +8,8 @@ public struct SentinelRecipePermissions: Sendable {
     private let file: URL
 
     public init(homeDirectory: String = NSHomeDirectory()) {
-        file = URL(fileURLWithPath: homeDirectory)
-            .appendingPathComponent(".config/ferrodisk/sentinel/recipe-permissions.json")
+        file = AppFolders.current.settings(home: homeDirectory)
+            .appendingPathComponent("sentinel/recipe-permissions.json")
     }
 
     /// A missing or damaged file allows nothing.

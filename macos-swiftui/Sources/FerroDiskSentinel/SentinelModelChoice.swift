@@ -1,4 +1,5 @@
 import FerroDiskAcp
+import FerroDiskIdentity
 import Foundation
 
 public enum SentinelModelProvider: String, Codable, Sendable, CaseIterable {
@@ -53,7 +54,7 @@ public struct SentinelModelChoiceStore: Sendable {
     private let file: URL
 
     public init(homeDirectory: String = NSHomeDirectory()) {
-        file = URL(fileURLWithPath: homeDirectory).appendingPathComponent(".config/ferrodisk/sentinel/model.json")
+        file = AppFolders.current.settings(home: homeDirectory).appendingPathComponent("sentinel/model.json")
     }
 
     public func load() throws -> SentinelModelChoice {

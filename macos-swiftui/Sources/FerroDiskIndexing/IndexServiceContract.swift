@@ -1,3 +1,4 @@
+import FerroDiskIdentity
 import FerroDiskScanner
 import Foundation
 
@@ -79,7 +80,7 @@ public struct IndexServicePaths: Sendable {
     }
 
     public var indexes: URL { directory.appendingPathComponent("indexes", isDirectory: true) }
-    public var socket: URL { directory.appendingPathComponent("indexer.sock") }
+    public var socket: URL { AppFolders.socket("indexer.sock", in: directory) }
     public var settings: URL { directory.appendingPathComponent("index-service.json") }
     public var writerLock: URL { indexes.appendingPathComponent("writer.lock") }
 }

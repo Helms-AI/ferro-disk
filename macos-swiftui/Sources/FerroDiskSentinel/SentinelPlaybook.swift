@@ -1,3 +1,4 @@
+import FerroDiskIdentity
 import Foundation
 
 // MARK: - Facts
@@ -731,8 +732,8 @@ public struct SentinelPlaybookStore: Sendable {
 
     public init(homeDirectory: String = NSHomeDirectory()) {
         self.homeDirectory = homeDirectory
-        directory = URL(fileURLWithPath: homeDirectory)
-            .appendingPathComponent(".config/ferrodisk/sentinel/playbooks", isDirectory: true)
+        directory = AppFolders.current.settings(home: homeDirectory)
+            .appendingPathComponent("sentinel/playbooks", isDirectory: true)
     }
 
     /// The shipped playbooks plus valid files. A file can replace a shipped one.
