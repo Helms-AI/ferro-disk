@@ -69,6 +69,25 @@ final class SentinelPlaybookSessionTests: XCTestCase {
         session.acceptDraft()
         XCTAssertNil(session.draft)
         XCTAssertEqual(session.selected.name, "Mine")
+        XCTAssertEqual(session.trial?.isRunning, true, "An accepted draft starts on trial")
+    }
+
+    func testDecisionsInATrialChangeTheReportAndSurviveARestart() async throws {
+        let session = session()
+        session.measureIfNeeded()
+        try await wait { session.report != nil }
+        session.decide(path: "/w/a", agreed: false)
+        XCTAssertNil(session.trial, "Decisions need a trial")
+        session.startTrial()
+        XCTAssertEqual(session.trial?.suggestions.map(\.item.path), ["/w/a"], "The current folders count at once")
+        session.decide(path: "/w/a", agreed: false)
+        XCTAssertEqual(session.report?.groups.map(\.id), [SentinelPlaybookReport.keptByYouGroupId])
+        XCTAssertEqual(session.trialResult?.bad, 1)
+        XCTAssertEqual(self.session().trial?.keptPaths, ["/w/a"])
+        session.undoDecision(path: "/w/a")
+        XCTAssertEqual(session.report?.groups.map(\.id), ["merged-idle"])
+        session.stopTrial()
+        XCTAssertEqual(session.trial?.isRunning, false)
     }
 
     func testFailedOrCancelledWritingLeavesNoDraft() async throws {

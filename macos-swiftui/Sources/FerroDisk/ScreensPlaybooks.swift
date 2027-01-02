@@ -23,6 +23,7 @@ struct SentinelPlaybooksTabView: View {
                             PlaybookDraftPanel(draft: draft, onAccept: session.acceptDraft, onDiscard: session.discardDraft)
                         }
                         PlaybookQuestionsPanel(session: session)
+                        if session.draft == nil { PlaybookTrialPanel(session: session) }
                     }
                 }
                 .frame(width: 300)
@@ -200,6 +201,95 @@ private struct PlaybookAnswerControl: View {
     }
 }
 
+// MARK: - Trial
+
+private struct PlaybookTrialPanel: View {
+    @Environment(\.uiTheme) private var theme
+    let session: SentinelPlaybookSession
+
+    private var status: String {
+        guard let trial = session.trial, let result = session.trialResult else {
+            return "For two weeks, Sentinel notes what you do with each folder it suggests, and learns from it."
+        }
+        guard trial.isRunning else { return "Stopped. Your decisions still count." }
+        switch result.state {
+        case .running(let days): return "Running, with \(days) day\(days == 1 ? "" : "s") to go."
+        case .needsMore:
+            return "Still running. It needs \(SentinelPlaybookTrial.neededGood) right suggestions to pass."
+        case .needsChange: return "Too many suggestions were wrong. Change an answer to try again."
+        case .passed: return "Passed. It still only reports."
+        }
+    }
+
+    var body: some View {
+        SurfacePanel(padding: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Trial")
+                    .font(theme.displayFont(13.5, weight: .bold))
+                    .foregroundStyle(theme.textPrimary)
+                line(status)
+                if session.trial != nil, let result = session.trialResult {
+                    VStack(spacing: 5) {
+                        count("Right", result.good, help: "You agreed, removed the folder yourself or left it alone for two weeks.")
+                        count("Wrong", result.bad, help: "You kept the folder, went back to it or brought it back.")
+                        count("Not decided", result.undecided, help: "Open a group to agree or keep a folder.")
+                    }
+                }
+                if let lesson = session.lesson { lessonView(lesson) }
+                if session.trial?.isRunning == true {
+                    SecondaryActionButton(title: "Stop Trial", action: session.stopTrial)
+                } else {
+                    SecondaryActionButton(title: session.trial == nil ? "Start Trial" : "Continue Trial",
+                                          action: session.startTrial)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func line(_ text: String) -> some View {
+        Text(text)
+            .font(theme.bodyFont(12))
+            .foregroundStyle(theme.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func count(_ label: String, _ number: Int, help: String) -> some View {
+        HStack {
+            Text(label).foregroundStyle(theme.textMuted)
+            Spacer()
+            Text("\(number)").foregroundStyle(theme.textPrimary)
+        }
+        .font(theme.bodyFont(12))
+        .contentShape(Rectangle())
+        .help(help)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func lessonView(_ lesson: SentinelPlaybookTrial.Lesson) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text("Suggested change")
+                .font(theme.bodyFont(12, weight: .semibold))
+                .foregroundStyle(theme.textPrimary)
+            line("\(lesson.prompt) \(Self.text(lesson.answer))")
+            line("This would have avoided \(lesson.spares) wrong suggestions"
+                + (lesson.loses == 0 ? "." : " and missed \(lesson.loses) right one\(lesson.loses == 1 ? "" : "s")."))
+            if lesson.undecided > 0 {
+                line("It would also drop \(lesson.undecided) suggestion\(lesson.undecided == 1 ? "" : "s") you have not decided on.")
+            }
+            SecondaryActionButton(title: "Use This Answer", action: session.useLesson)
+        }
+    }
+
+    private static func text(_ answer: SentinelPlaybookAnswer) -> String {
+        switch answer {
+        case .number(let number): return number.formatted(.number.precision(.fractionLength(0...2)))
+        case .toggle(let on): return on ? "Yes" : "No"
+        case .list(let names): return names.formatted(.list(type: .and))
+        }
+    }
+}
+
 // MARK: - Groups
 
 private struct PlaybookGroupList: View {
@@ -217,7 +307,7 @@ private struct PlaybookGroupList: View {
             ScrollView {
                 LazyVStack(spacing: 8) {
                     ForEach(report.groups) { group in
-                        PlaybookGroupRow(group: group, isOpen: openId == group.id) {
+                        PlaybookGroupRow(session: session, group: group, isOpen: openId == group.id) {
                             openId = openId == group.id ? nil : group.id
                         }
                     }
@@ -237,6 +327,7 @@ private struct PlaybookGroupList: View {
 
 private struct PlaybookGroupRow: View {
     @Environment(\.uiTheme) private var theme
+    let session: SentinelPlaybookSession
     let group: SentinelPlaybookReportGroup
     let isOpen: Bool
     let onToggle: () -> Void
@@ -301,7 +392,11 @@ private struct PlaybookGroupRow: View {
     }
 
     private var items: some View {
-        let sorted = group.items.sorted { ($0.bytes ?? -1) > ($1.bytes ?? -1) }
+        // Folders you have agreed on make room for those that still need a decision.
+        let sorted = group.items.sorted { first, second in
+            let agreed = (session.outcome(path: first.path) == .agreed, session.outcome(path: second.path) == .agreed)
+            return agreed.0 == agreed.1 ? (first.bytes ?? -1) > (second.bytes ?? -1) : !agreed.0
+        }
         return VStack(alignment: .leading, spacing: 6) {
             ForEach(sorted.prefix(Self.shownItems), id: \.path) { item in
                 HStack(spacing: 10) {
@@ -320,6 +415,7 @@ private struct PlaybookGroupRow: View {
                     Text(item.bytes.map(size) ?? "Size unknown")
                         .font(theme.bodyFont(11.5))
                         .foregroundStyle(theme.textMuted)
+                    decision(for: item.path)
                     Button {
                         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)])
                     } label: {
@@ -337,6 +433,35 @@ private struct PlaybookGroupRow: View {
             }
         }
         .padding(.leading, 24)
+    }
+
+    @ViewBuilder
+    private func decision(for path: String) -> some View {
+        if session.trial != nil {
+            if group.id == SentinelPlaybookReport.keptByYouGroupId {
+                choice("Undo", path: path) { session.undoDecision(path: path) }
+            } else if group.treatment.isSuggestion, session.outcome(path: path) == .agreed {
+                Text("Agreed").font(theme.bodyFont(11.5)).foregroundStyle(theme.textMuted)
+                choice("Undo", path: path) { session.undoDecision(path: path) }
+            } else if group.treatment.isSuggestion {
+                choice("Agree", path: path) { session.decide(path: path, agreed: true) }
+                choice("Keep", path: path) { session.decide(path: path, agreed: false) }
+            }
+        }
+    }
+
+    private func choice(_ title: String, path: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(theme.bodyFont(11.5, weight: .medium))
+                .foregroundStyle(theme.textPrimary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.controlBorder, lineWidth: 1))
+        }
+        .buttonStyle(.wholeArea)
+        .fixedSize()
+        .accessibilityLabel(Text("\(title) \((path as NSString).lastPathComponent)"))
     }
 }
 

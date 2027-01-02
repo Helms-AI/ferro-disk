@@ -583,6 +583,7 @@ public struct SentinelPlaybookReportGroup: Identifiable, Codable, Sendable, Equa
 public struct SentinelPlaybookReport: Codable, Sendable, Equatable {
     public static let heldGroupId = "held-for-safety"
     public static let unsortedGroupId = "needs-a-look"
+    public static let keptByYouGroupId = "kept-by-you"
 
     public let playbookId: String
     public let groups: [SentinelPlaybookReportGroup]
@@ -594,18 +595,39 @@ public struct SentinelPlaybookReport: Codable, Sendable, Equatable {
 }
 
 extension SentinelPlaybook {
+    /// Every question with your answer, or the standard one if yours does not fit.
+    func settled(_ answers: [String: SentinelPlaybookAnswer]) -> [String: SentinelPlaybookAnswer] {
+        Dictionary(uniqueKeysWithValues: questions.map { question in
+            (question.id, answers[question.id].flatMap { question.accepts($0) ? $0 : nil } ?? question.standard)
+        })
+    }
+
+    /// What this playbook suggests doing with an item, if that is safe.
+    func suggestion(
+        for item: SentinelPlaybookItem, settled: [String: SentinelPlaybookAnswer]
+    ) -> SentinelPlaybookTreatment? {
+        let (group, held) = place(item, settled: settled)
+        guard held == nil, let treatment = group?.treatment, treatment.isSuggestion else { return nil }
+        return treatment
+    }
+
+    private func place(
+        _ item: SentinelPlaybookItem, settled: [String: SentinelPlaybookAnswer]
+    ) -> (group: SentinelPlaybookGroup?, heldBecause: String?) {
+        let group = groups.first { $0.when.evaluate(item, answers: settled) == true }
+        return (group, group?.treatment.blockReason(for: item))
+    }
+
     public func report(
-        on items: [SentinelPlaybookItem], answers: [String: SentinelPlaybookAnswer] = [:]
+        on items: [SentinelPlaybookItem], answers: [String: SentinelPlaybookAnswer] = [:],
+        keeping keptPaths: Set<String> = []
     ) -> SentinelPlaybookReport {
-        var settled: [String: SentinelPlaybookAnswer] = [:]
-        for question in questions {
-            settled[question.id] = answers[question.id].flatMap { question.accepts($0) ? $0 : nil } ?? question.standard
-        }
+        let settled = settled(answers)
         var sorted: [String: [SentinelPlaybookReportItem]] = [:]
         for item in items {
-            let group = groups.first { $0.when.evaluate(item, answers: settled) == true }
-            let held = group?.treatment.blockReason(for: item)
-            let destination = held != nil
+            let (group, held) = place(item, settled: settled)
+            let isKept = held == nil && group?.treatment.isSuggestion == true && keptPaths.contains(item.path)
+            let destination = isKept ? SentinelPlaybookReport.keptByYouGroupId : held != nil
                 ? SentinelPlaybookReport.heldGroupId : group?.id ?? SentinelPlaybookReport.unsortedGroupId
             sorted[destination, default: []].append(SentinelPlaybookReportItem(
                 path: item.path, bytes: item.measures[.bytes].map { Int64($0) }, heldBecause: held))
@@ -615,6 +637,11 @@ extension SentinelPlaybook {
                 SentinelPlaybookReportGroup(id: group.id, title: group.title, reason: group.reason,
                                             treatment: group.treatment, items: $0)
             }
+        }
+        if let kept = sorted[SentinelPlaybookReport.keptByYouGroupId] {
+            result.append(SentinelPlaybookReportGroup(
+                id: SentinelPlaybookReport.keptByYouGroupId, title: "Folders you chose to keep",
+                reason: "Sentinel will not suggest these again.", treatment: .keep, items: kept))
         }
         if let held = sorted[SentinelPlaybookReport.heldGroupId] {
             result.append(SentinelPlaybookReportGroup(
@@ -699,7 +726,7 @@ extension SentinelPlaybook {
 /// Playbooks you add, and your answers. Answers live apart from playbooks, so
 /// a rewritten playbook keeps them.
 public struct SentinelPlaybookStore: Sendable {
-    private let directory: URL
+    let directory: URL
     private let homeDirectory: String
 
     public init(homeDirectory: String = NSHomeDirectory()) {
@@ -770,7 +797,7 @@ public struct SentinelPlaybookStore: Sendable {
         }
     }
 
-    /// Turns a draft into a playbook. It still only reports.
+    /// Turns a draft into a playbook and starts its trial. It still only reports.
     public func acceptDraft(id: String) throws {
         guard let draft = drafts().first(where: { $0.playbook.id == id }) else {
             throw SentinelPlaybookError.invalid("there is no draft \(id).")
@@ -782,6 +809,7 @@ public struct SentinelPlaybookStore: Sendable {
         }
         try write(draft.playbook, to: target)
         try discardDraft(id: id)
+        try startTrial(id: id)
     }
 
     public func discardDraft(id: String) throws {
@@ -791,7 +819,7 @@ public struct SentinelPlaybookStore: Sendable {
         try FileManager.default.removeItem(at: draftsDirectory.appendingPathComponent("\(id).json"))
     }
 
-    private func write(_ value: some Encodable, to url: URL) throws {
+    func write(_ value: some Encodable, to url: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)

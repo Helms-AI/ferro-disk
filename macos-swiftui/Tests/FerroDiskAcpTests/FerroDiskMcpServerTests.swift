@@ -264,6 +264,34 @@ final class FerroDiskMcpServerTests: XCTestCase {
         XCTAssertEqual(proc.terminationStatus, 0)
     }
 
+    func testPlaybookTrialStartsStopsAndRefusesUnknownFolders() throws {
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ferro_mcp_trial_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        func call(_ id: Int, _ arguments: [String: Any]) -> [String: Any] {
+            ["jsonrpc": "2.0", "id": id, "method": "tools/call",
+             "params": ["name": "ferro_sentinel_playbooks", "arguments": arguments]]
+        }
+        let replies = try runSession(binary: locateMcpBinary(), messages: [
+            call(1, ["action": "decide", "path": "/x", "decision": "keep"]),
+            call(2, ["action": "start_trial"]),
+            call(3, ["action": "decide", "path": "/x", "decision": "keep"]),
+            call(4, ["action": "stop_trial"]),
+        ], extraEnv: ["FERRODISK_SENTINEL_HOME": home.path])
+        func reply(_ id: Int) throws -> (isError: Bool, trial: [String: Any]?) {
+            let result = try XCTUnwrap(replies[id]?["result"] as? [String: Any])
+            let text = ((result["content"] as? [[String: Any]])?.first?["text"] as? String) ?? "{}"
+            let json = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+            return ((result["isError"] as? Bool) ?? false, json?["trial"] as? [String: Any])
+        }
+        XCTAssertTrue(try reply(1).isError)
+        XCTAssertEqual(try reply(2).trial?["running"] as? Bool, true)
+        XCTAssertEqual(try reply(2).trial?["days_left"] as? Int, 14)
+        XCTAssertTrue(try reply(3).isError, "Only suggested folders can be decided on")
+        XCTAssertEqual(try reply(4).trial?["running"] as? Bool, false)
+    }
+
     func testSentinelMcpSixToolsEndToEndWithApprovalAndConfirmGates() throws {
         let binary = try locateMcpBinary()
         let fakeHome = FileManager.default.temporaryDirectory

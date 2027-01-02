@@ -32,6 +32,16 @@ The mode at the top is the most that any job may do. A job can be set lower, nev
 
 Select **Dry-Run** beside a job, or **Simulate** for all of them. You see what each job would do today, and nothing moves.
 
+## Put a playbook on trial
+
+A playbook sorts your Git worktrees into groups and says what it would do with each. Playbooks only report. Nothing is removed.
+
+1. Go to **Sentinel**, then **Playbooks**, and select **Start Trial**.
+2. Open a group and select **Agree** or **Keep** beside a folder. You can also do nothing: FerroDisk notices when you go back to a suggested folder or remove it yourself.
+3. If two or more suggestions were wrong in the same way, select **Use This Answer** to change the playbook.
+
+A trial passes after 14 days with at least five right suggestions and no more than one wrong for every ten right. Changing an answer starts the 14 days again. The guard must be on for checks to run while FerroDisk is closed.
+
 ## What happens before it touches a file
 
 Nine steps run in order. If one fails, the file stays.

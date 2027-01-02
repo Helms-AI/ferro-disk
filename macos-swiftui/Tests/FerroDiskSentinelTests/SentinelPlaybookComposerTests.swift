@@ -119,16 +119,16 @@ final class SentinelPlaybookComposerTests: XCTestCase {
         let playbook = try SentinelPlaybook.decode(Data(reply(measure: "gigabytes", extra: """
             "id":"p","schema_version":1,"roots":["~/.worktrees"],
             """).utf8), homeDirectory: "/Users/someone").withRequiredConditions()
-        let trial = SentinelPlaybookTrial(of: playbook, on: [items[0], items[2]])
-        XCTAssertEqual(trial.problems, [])
-        XCTAssertTrue(trial.notes.joined().contains("No folder is affected"))
+        let replay = SentinelPlaybookReplay(of: playbook, on: [items[0], items[2]])
+        XCTAssertEqual(replay.problems, [])
+        XCTAssertTrue(replay.notes.joined().contains("No folder is affected"))
     }
 
     func testStayingSilentAboutTheOnlyCopyIsNoted() throws {
         let quiet = SentinelPlaybook(
             id: "p", name: "P", summary: "S", roots: roots, questions: [],
             groups: [SentinelPlaybookGroup(id: "all", title: "All", reason: "R", when: .flag(.linkedWorktree), treatment: .keep)])
-        XCTAssertTrue(SentinelPlaybookTrial(of: quiet, on: items).notes.joined().contains("1 idle folders"))
+        XCTAssertTrue(SentinelPlaybookReplay(of: quiet, on: items).notes.joined().contains("1 idle folders"))
     }
 
     func testUnsafeRemovalBehindASwitchIsCaught() throws {
@@ -140,7 +140,7 @@ final class SentinelPlaybookComposerTests: XCTestCase {
                 SentinelPlaybookGroup(id: "y", title: "Y", reason: "R", when: .flag(.linkedWorktree), treatment: .keep),
             ])
         XCTAssertNil(playbook.report(on: items).groups.first { $0.id == SentinelPlaybookReport.heldGroupId })
-        XCTAssertTrue(SentinelPlaybookTrial(of: playbook, on: items).problems.joined().contains("not safe"))
+        XCTAssertTrue(SentinelPlaybookReplay(of: playbook, on: items).problems.joined().contains("not safe"))
     }
 
     func testReviewConcernsLeadToOneRevisionAndStayVisible() async throws {
@@ -154,11 +154,11 @@ final class SentinelPlaybookComposerTests: XCTestCase {
         XCTAssertTrue(prompts[2].contains(": Two"))
     }
 
-    func testShippedPlaybookPassesItsOwnTrial() {
+    func testShippedPlaybookPassesItsOwnReplay() {
         var all = items
         all.append(SentinelPlaybookItem(path: "/d", flags: items[2].flags.merging([.pushed: true]) { $1 },
                                         measures: [.idleDays: 9], texts: [.repository: "r"]))
-        XCTAssertEqual(SentinelPlaybookTrial(of: .worktrees, on: all).problems, [])
+        XCTAssertEqual(SentinelPlaybookReplay(of: .worktrees, on: all).problems, [])
     }
 
     func testOnlyModelsOnThisMacAreChosen() throws {

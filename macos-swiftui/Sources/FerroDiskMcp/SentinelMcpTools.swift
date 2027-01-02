@@ -22,6 +22,8 @@ struct SentinelMcpArgs: Sendable {
     let goal: String?
     let questionId: String?
     let answer: SentinelPlaybookAnswer?
+    let path: String?
+    let decision: String?
 
     init(from dict: [String: Any]) {
         self.action = (dict["action"] as? String) ?? ""
@@ -39,6 +41,8 @@ struct SentinelMcpArgs: Sendable {
         self.playbookId = (dict["playbook_id"] as? String) ?? SentinelPlaybook.worktrees.id
         self.goal = dict["goal"] as? String
         self.questionId = dict["question_id"] as? String
+        self.path = dict["path"] as? String
+        self.decision = dict["decision"] as? String
         self.answer = dict["answer"]
             .flatMap { try? JSONSerialization.data(withJSONObject: [$0]) }
             .flatMap { try? JSONDecoder().decode([SentinelPlaybookAnswer].self, from: $0).first }
@@ -171,16 +175,19 @@ enum SentinelMcpTools {
             ],
             [
                 "name": "ferro_sentinel_playbooks",
-                "description": "Sentinel playbooks sort items such as Git worktrees into groups, each with its own treatment. Report-only: nothing is removed. Actions: list, report, answer (saves one setting), draft (a local AI model writes a playbook for your goal, tests it on real data and saves it for review, in up to three minutes), accept or discard (a draft).",
+                "description": "Sentinel playbooks sort items such as Git worktrees into groups, each with its own treatment. Report-only: nothing is removed. Actions: list, report, answer (saves one setting), draft (a local AI model writes a playbook for your goal, tests it on real data and saves it for review, in up to three minutes), accept or discard (a draft), start_trial or stop_trial (follow what happens to suggested folders for two weeks), decide (record the user's own decision about one suggested folder; never decide for them).",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
-                        "action": ["type": "string", "enum": ["list", "report", "answer", "draft", "accept", "discard"],
+                        "action": ["type": "string", "enum": ["list", "report", "answer", "draft", "accept", "discard", "start_trial", "stop_trial", "decide"],
                                    "description": "Operation (default: list)."],
                         "playbook_id": ["type": "string", "description": "Playbook or draft to use (default: worktrees)."],
                         "goal": ["type": "string", "description": "What the playbook should do. Needed for action=draft."],
                         "question_id": ["type": "string", "description": "Question to answer. Needed for action=answer."],
                         "answer": ["description": "A number, true or false, or a list of text, to suit the question."],
+                        "path": ["type": "string", "description": "Suggested folder. Needed for action=decide."],
+                        "decision": ["type": "string", "enum": ["agree", "keep", "undo"],
+                                     "description": "What the user decided. Needed for action=decide."],
                     ],
                     "additionalProperties": false,
                 ],
@@ -668,6 +675,7 @@ enum SentinelMcpTools {
                     [
                         "id": playbook.id, "name": playbook.name, "summary": playbook.summary, "roots": playbook.roots,
                         "questions": json(playbook.questions), "answers": json(store.answers(for: playbook)),
+                        "trial": trialSummary(playbook, store: store),
                     ] as [String: Any]
                 },
                 "drafts": json(store.drafts()),
@@ -684,11 +692,17 @@ enum SentinelMcpTools {
         switch args.action {
         case "report":
             let items = await observer.playbookItems(for: playbook)
-            let report = playbook.report(on: items, answers: store.answers(for: playbook))
+            let answers = store.answers(for: playbook)
+            if store.trial(id: playbook.id)?.isRunning == true {
+                _ = try? store.updateTrial(id: playbook.id) { $0.note(items, by: playbook, answers: answers) }
+            }
+            let report = playbook.report(
+                on: items, answers: answers, keeping: store.trial(id: playbook.id)?.keptPaths ?? [])
             return ([
                 "playbook_id": playbook.id,
                 "report_only": true,
                 "item_count": items.count,
+                "trial": trialSummary(playbook, store: store),
                 "groups": serializeGroups(report),
             ], false)
         case "answer":
@@ -701,9 +715,55 @@ enum SentinelMcpTools {
             } catch {
                 return (["error": error.localizedDescription], true)
             }
+        case "start_trial", "stop_trial", "decide":
+            do {
+                switch args.action {
+                case "start_trial": try store.startTrial(id: playbook.id)
+                case "stop_trial": try store.stopTrial(id: playbook.id)
+                default: try recordDecision(args: args, playbook: playbook, store: store)
+                }
+                return (["playbook_id": playbook.id, "report_only": true,
+                         "trial": trialSummary(playbook, store: store)], false)
+            } catch {
+                return (["error": error.localizedDescription], true)
+            }
         default:
-            return (["error": "Unknown action '\(args.action)'. Use list, report, answer, draft, accept or discard."], true)
+            return (["error": "Unknown action '\(args.action)'. Use list, report, answer, draft, accept, discard, start_trial, stop_trial or decide."], true)
         }
+    }
+
+    private static func recordDecision(
+        args: SentinelMcpArgs, playbook: SentinelPlaybook, store: SentinelPlaybookStore
+    ) throws {
+        guard let path = args.path, let decision = args.decision, ["agree", "keep", "undo"].contains(decision) else {
+            throw SentinelPlaybookError.invalid("a decision needs a path, and agree, keep or undo.")
+        }
+        guard let known = store.trial(id: playbook.id)?.suggestions.last(where: { $0.item.path == path }) else {
+            throw SentinelPlaybookError.invalid("that folder was not suggested in a trial.")
+        }
+        try store.updateTrial(id: playbook.id) {
+            if decision == "undo" { $0.undoDecision(path: path) }
+            else { $0.decide(known.item, treatment: known.treatment, agreed: decision == "agree") }
+        }
+    }
+
+    private static func trialSummary(_ playbook: SentinelPlaybook, store: SentinelPlaybookStore) -> Any {
+        guard let trial = store.trial(id: playbook.id) else { return NSNull() }
+        let answers = store.answers(for: playbook)
+        let result = trial.result(for: playbook, answers: answers)
+        var daysLeft = 0
+        let state: String
+        switch result.state {
+        case .running(let days): (state, daysLeft) = ("running", days)
+        case .needsMore: state = "needs_more_suggestions"
+        case .needsChange: state = "needs_a_changed_answer"
+        case .passed: state = "passed"
+        }
+        return [
+            "running": trial.isRunning, "state": state, "days_left": daysLeft,
+            "right": result.good, "wrong": result.bad, "undecided": result.undecided,
+            "suggested_answer": trial.lesson(for: playbook, answers: answers).map { json($0) } ?? NSNull(),
+        ] as [String: Any]
     }
 
     @MainActor
@@ -724,7 +784,8 @@ enum SentinelMcpTools {
                 let model = try await LocalPlaybookModel.find()
                 let items = await observer.playbookItems(for: base)
                 let draft = try await SentinelPlaybookComposer(model: model)
-                    .compose(goal: goal, id: store.newDraftId(), roots: base.roots, items: items)
+                    .compose(goal: goal, id: store.newDraftId(), roots: base.roots, items: items,
+                             decisions: store.decisions(roots: base.roots))
                 try store.save(draft)
                 return ([
                     "draft_id": draft.playbook.id, "name": draft.playbook.name, "summary": draft.playbook.summary,
