@@ -1,4 +1,5 @@
 import FerroDiskAcp
+import FerroDiskIdentity
 import FerroDiskScanner
 import FerroDiskSentinel
 import Foundation
@@ -265,8 +266,7 @@ enum SentinelMcpTools {
         let appSupport = SentinelProfileStore.defaultAppSupportDirectory(homeDirectory: home)
         let memoryStore = MachineMemoryStore(
             persistenceURL: appSupport.appendingPathComponent("machine_memory.json"),
-            learnedRulesTomlURL: URL(fileURLWithPath: home)
-                .appendingPathComponent(".config/ferrodisk/learned-rules.toml")
+            learnedRulesTomlURL: AppFolders.current.settings(home: home).appendingPathComponent("learned-rules.toml")
         )
         let learning = SentinelLearningEngine(
             profileStore: store,

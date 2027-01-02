@@ -1,3 +1,4 @@
+import FerroDiskIdentity
 import Foundation
 
 // MARK: - 3-Layer Profile Discovery & Configuration Persistence
@@ -40,8 +41,8 @@ public struct SentinelProfileStore: Sendable {
     ) {
         self.homeDirectory = homeDirectory
         self.bundledDirectory = bundledDirectory
-        let sentinelConfigRoot = URL(fileURLWithPath: homeDirectory)
-            .appendingPathComponent(".config/ferrodisk/sentinel", isDirectory: true)
+        let sentinelConfigRoot = AppFolders.current.settings(home: homeDirectory)
+            .appendingPathComponent("sentinel", isDirectory: true)
         self.userDirectory = userDirectory ?? sentinelConfigRoot.appendingPathComponent("profiles", isDirectory: true)
         self.pluginDirectory = pluginDirectory ?? sentinelConfigRoot.appendingPathComponent("plugins.d", isDirectory: true)
 
@@ -54,8 +55,7 @@ public struct SentinelProfileStore: Sendable {
     }
 
     public static func defaultAppSupportDirectory(homeDirectory: String = NSHomeDirectory()) -> URL {
-        URL(fileURLWithPath: homeDirectory)
-            .appendingPathComponent("Library/Application Support/FerroDisk", isDirectory: true)
+        AppFolders.current.support(home: homeDirectory)
     }
 
     public static func resolveBundledProfilesDirectory() -> URL? {

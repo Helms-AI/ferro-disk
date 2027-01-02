@@ -1,4 +1,5 @@
 import AppKit
+import FerroDiskIdentity
 import FerroDiskSentinel
 import SwiftUI
 
@@ -22,7 +23,7 @@ struct FerroDiskApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("FerroDisk") {
+        WindowGroup(BuildIdentity.name) {
             FerroRootShell(model: model)
                 .environment(\.uiTheme, model.theme)
                 .preferredColorScheme(model.theme.colorScheme)
@@ -213,7 +214,7 @@ struct FerroDiskHeader: View {
             .font(theme.displayFont(13.5, weight: .regular))
             .tracking(1.1)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("FerroDisk")
+            .accessibilityLabel(BuildIdentity.name)
         }
         .fixedSize()
     }

@@ -1,4 +1,5 @@
 import Darwin
+import FerroDiskIdentity
 import Foundation
 
 // MARK: - Local Unix Domain Socket JSON-RPC 2.0 IPC (0600 Owner-Only)
@@ -145,8 +146,7 @@ public enum SentinelIpcError: Error, LocalizedError, Sendable {
 
 public enum SentinelIpcPaths {
     public static func defaultSocketURL(homeDirectory: String = NSHomeDirectory()) -> URL {
-        SentinelProfileStore.defaultAppSupportDirectory(homeDirectory: homeDirectory)
-            .appendingPathComponent("sentinel.sock")
+        AppFolders.socket("sentinel.sock", in: SentinelProfileStore.defaultAppSupportDirectory(homeDirectory: homeDirectory))
     }
 }
 

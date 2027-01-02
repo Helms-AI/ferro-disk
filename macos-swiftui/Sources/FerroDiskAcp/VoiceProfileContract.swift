@@ -1,3 +1,4 @@
+import FerroDiskIdentity
 import Foundation
 import os
 
@@ -1163,11 +1164,7 @@ public struct VoiceProfilePreview: Codable, Equatable, Sendable {
 
 public struct FerroVoicePreferencesPersistence: Sendable {
     public static var defaultURL: URL {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
-        return appSupport
-            .appendingPathComponent("FerroDisk", isDirectory: true)
-            .appendingPathComponent("voice-profile-settings.json")
+        AppFolders.current.support().appendingPathComponent("voice-profile-settings.json")
     }
 
     public let fileURL: URL

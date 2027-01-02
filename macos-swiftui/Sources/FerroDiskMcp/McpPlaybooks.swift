@@ -1,3 +1,4 @@
+import FerroDiskIdentity
 import Foundation
 
 // MARK: - Structured Help Topics & Automated Cleanup Playbooks (MCP Prompts)
@@ -229,7 +230,7 @@ enum McpPlaybooks {
             return [
                 "topic": "overview",
                 "title": "FerroDisk MCP Server — Tools, Presets & Playbooks",
-                "version": "0.4.0",
+                "version": BuildIdentity.version,
                 "tool_groups": [
                     "inspection": ["ferro_get_dossier", "ferro_drill_directory", "ferro_scan_dev_footprints", "ferro_search_large_files", "ferro_find_duplicates", "ferro_scan_cleanup_strata", "ferro_scan_apps_and_startup", "ferro_system_health", "ferro_check_apfs_snapshots", "ferro_operation_history", "ferro_help"],
                     "automated_cleanup": ["ferro_plan_cleanup", "ferro_execute_cleanup"],
