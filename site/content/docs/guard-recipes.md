@@ -45,7 +45,9 @@ The guard checks allowed recipes about every 10 minutes. It cleans one only if a
 - None of its programs is running, and no file in it is open.
 - You have not asked FerroDisk to keep the folder, or anything in it.
 - The folder is not in a [protected place](safety) or a synced folder, and no link leads to it.
-- It was not cleaned in the last 24 hours.
+- It was not cleaned in the last 24 hours, and its size was measured after that.
+
+It checks your settings, the folders you keep and the running programs again before each folder, so a change you make during a cleanup counts at once. If FerroDisk can't read your settings or your kept folders, it cleans nothing.
 
 It empties the folder and keeps the folder itself. If the recipe names the tool’s own cleaner, that cleaner runs instead. You get a notification, and the cleanup appears in your history. The space it reports is the change in free space, so other programs can make it a little off.
 
@@ -59,7 +61,7 @@ When the [investigator](guard-investigate) finds a folder, tell your agent what 
 | `ask` | The report shows it when it is over the limit, which is 10 GB unless you choose another |
 | `clean` | The guard may clean it by itself, under the rules above |
 
-`clean` works only if FerroDisk can prove that the folder is a cache. It checks the proof again before each cleanup.
+`clean` works only if FerroDisk can prove that the folder is a cache. Being ignored by Git is not enough: the folder also needs a usual build name, such as `node_modules` or `dist`, because Git ignores private data too. It checks the proof again before each cleanup.
 
 ## Make your own
 

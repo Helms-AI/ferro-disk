@@ -62,8 +62,20 @@ extension SentinelUnknownFolder {
             try? tag.close()
         }
         if ["\(home)/Library/Caches", "\(home)/.cache", "/Library/Caches"].contains(parent) { evidence.insert(.cacheFolder) }
-        if hasProjectFile(parent), git(["check-ignore", "-q", path], in: parent) { evidence.insert(.buildOutput) }
+        if isNamedLikeBuildOutput(path), hasProjectFile(parent), git(["check-ignore", "-q", path], in: parent) {
+            evidence.insert(.buildOutput)
+        }
         return evidence
+    }
+
+    /// Git also ignores private data, databases and other worktrees.
+    private static func isNamedLikeBuildOutput(_ path: String) -> Bool {
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        return name.hasPrefix("cmake-build-") || [
+            ".build", "build", "_build", "target", "dist", "out", "DerivedData", ".gradle", "node_modules", "Pods", "deps",
+            ".next", ".nuxt", ".svelte-kit", ".angular", ".turbo", ".parcel-cache", ".cache", "__pycache__", ".tox", ".venv",
+            "venv", "coverage",
+        ].contains(name)
     }
 
     private static func hasProjectFile(_ folder: String) -> Bool {

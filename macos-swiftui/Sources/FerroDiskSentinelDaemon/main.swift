@@ -30,7 +30,6 @@ private actor SentinelDaemonRuntime {
     private var isCleaning = false
     private var cleanup: Task<Void, Never>?
     private var lastRecipeCheck: Date?
-    private let memoryStore: MachineMemoryStore
     private static let recipeCheckInterval: TimeInterval = 600
     private let playbookStore: SentinelPlaybookStore
     private static let worktreeSweepInterval: TimeInterval = 6 * 3_600
@@ -41,7 +40,6 @@ private actor SentinelDaemonRuntime {
         self.observer = SentinelObserver(homeDirectory: homeDirectory)
         self.playbookStore = SentinelPlaybookStore(homeDirectory: homeDirectory)
         let memStore = MachineMemoryStore()
-        self.memoryStore = memStore
         self.pipeline = SentinelGuardedPipeline(homeDirectory: homeDirectory, memoryStore: memStore)
         self.simulator = SentinelDryRunSimulator(homeDirectory: homeDirectory, memoryStore: memStore)
         self.powerProbe = DarwinPowerProbe()
@@ -133,7 +131,7 @@ private actor SentinelDaemonRuntime {
         }
         if config.isEnabled {
             checkPlaybookTrials()
-            await cleanRecipes()
+            cleanRecipes()
         }
         return report
     }
@@ -149,14 +147,13 @@ private actor SentinelDaemonRuntime {
     }
 
     /// Deleting a large cache takes minutes, so it runs apart from the other checks.
-    private func cleanRecipes() async {
+    private func cleanRecipes() {
         guard config.globalMode == .guardedReclaim, !isCleaning,
               lastRecipeCheck.map({ Date().timeIntervalSince($0) >= Self.recipeCheckInterval }) ?? true else { return }
         isCleaning = true
         lastRecipeCheck = Date()
-        let kept = await memoryStore.snapshot().preferences.filter { $0.sentiment == .keep }.map(\.path)
         cleanup = Task.detached(priority: .background) { [observer, pipeline, alertDesk, weak self] in
-            let done = observer.cleanRecipes(mode: .guardedReclaim, keeping: kept)
+            let done = observer.cleanRecipes()
             await pipeline.record(done)
             await alertDesk.report(done)
             await self?.finishedCleaning()

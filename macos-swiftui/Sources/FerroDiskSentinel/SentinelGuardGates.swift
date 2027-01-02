@@ -290,6 +290,12 @@ public struct DarwinProcessProbe: SentinelProcessProbe {
                 if !current.isEmpty { holders[current] = holder }
             }
 
+            // A running program doesn't hold its own file open.
+            var program = [UInt8](repeating: 0, count: 4 * Int(MAXPATHLEN))
+            if proc_pidpath(pid, &program, UInt32(program.count)) > 0 {
+                holders[String(decoding: program.prefix { $0 != 0 }, as: UTF8.self)] = holder
+            }
+
             let needed = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
             guard needed > 0 else { continue }
             var descriptors = [proc_fdinfo](
@@ -560,6 +566,9 @@ public struct LiveSentinelExecutor: SentinelFileExecutor {
         return "\(adapter.rawValue): \(try Self.run(binary, args))"
     }
 
+    /// Without this, `brew cleanup` also uninstalls formulae that nothing depends on.
+    static let toolEnvironment = ["HOMEBREW_NO_AUTOREMOVE": "1"]
+
     static func run(_ binary: String, _ arguments: [String]) throws -> String {
         let name = URL(fileURLWithPath: binary).lastPathComponent
         guard FileManager.default.isExecutableFile(atPath: binary) else {
@@ -569,6 +578,7 @@ public struct LiveSentinelExecutor: SentinelFileExecutor {
         let out = Pipe()
         proc.executableURL = URL(fileURLWithPath: binary)
         proc.arguments = arguments
+        proc.environment = ProcessInfo.processInfo.environment.merging(toolEnvironment) { $1 }
         proc.standardOutput = out
         proc.standardError = out
         proc.standardInput = FileHandle.nullDevice

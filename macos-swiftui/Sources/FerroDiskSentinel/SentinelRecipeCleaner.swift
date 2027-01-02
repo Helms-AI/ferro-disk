@@ -1,3 +1,5 @@
+import FerroDiskAcp
+import FerroDiskIdentity
 import FerroDiskScanner
 import Foundation
 
@@ -7,8 +9,8 @@ public struct SentinelRecipePermissions: Sendable {
     private let file: URL
 
     public init(homeDirectory: String = NSHomeDirectory()) {
-        file = URL(fileURLWithPath: homeDirectory)
-            .appendingPathComponent(".config/ferrodisk/sentinel/recipe-permissions.json")
+        file = AppFolders.current.settings(home: homeDirectory)
+            .appendingPathComponent("sentinel/recipe-permissions.json")
     }
 
     /// A missing or damaged file allows nothing.
@@ -23,6 +25,33 @@ public struct SentinelRecipePermissions: Sendable {
         try FileManager.default.createDirectory(
             at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(ids.sorted()).write(to: file, options: .atomic)
+    }
+}
+
+/// What the user allows at this moment.
+public struct SentinelCleaningRules: Sendable {
+    let allowed: Set<String>
+    let kept: [String]
+
+    init?(isEnabled: Bool, mode: SentinelGlobalMode, allowed: Set<String>, kept: [String]) {
+        guard isEnabled, mode == .guardedReclaim else { return nil }
+        self.allowed = allowed
+        self.kept = kept.map { URL(fileURLWithPath: $0).standardizedFileURL.path }
+    }
+
+    /// Nil if cleaning is off, or if a settings file can't be read.
+    public static func current(homeDirectory: String) -> SentinelCleaningRules? {
+        guard let config = try? SentinelProfileStore(homeDirectory: homeDirectory).readConfig(),
+              let kept = try? MachineMemoryStore.keptPaths(homeDirectory: homeDirectory) else { return nil }
+        return SentinelCleaningRules(
+            isEnabled: config.isEnabled, mode: config.globalMode,
+            allowed: SentinelRecipePermissions(homeDirectory: homeDirectory).allowed(), kept: kept)
+    }
+
+    func allow(_ recipe: SentinelRecipe) -> Bool {
+        allowed.contains(recipe.id) && !recipe.paths.contains { path in
+            kept.contains { path == $0 || path.hasPrefix($0 + "/") || $0.hasPrefix(path + "/") }
+        }
     }
 }
 
@@ -61,23 +90,26 @@ public struct SentinelRecipeCleaner: Sendable {
         survey = SentinelRecipeSurvey(processProbe: processProbe, size: size)
     }
 
+    /// Reads `rules` again before each folder, because a cleanup can take
+    /// minutes and the user may change their mind meanwhile. `measuredAt` is the
+    /// age of the sizes.
     public func clean(
-        _ recipes: [SentinelRecipe], allowed: Set<String>, mode: SentinelGlobalMode, keeping kept: [String] = [],
-        now: Date = Date()
+        _ recipes: [SentinelRecipe], measuredAt: Date = Date(), now: Date = Date(),
+        rules: @Sendable () -> SentinelCleaningRules?
     ) -> [SentinelRecipeCleanup] {
-        guard mode == .guardedReclaim else { return [] }
         var runs = lastRuns()
         var done: [SentinelRecipeCleanup] = []
-        for recipe in recipes where recipe.treatment == .clean && allowed.contains(recipe.id) {
-            if let last = runs[recipe.id], now.timeIntervalSince(last) < Self.quietTime { continue }
-            if recipe.paths.contains(where: { isKept($0, by: kept) }) { continue }
+        for recipe in recipes where recipe.treatment == .clean {
+            // Sizes from before the last cleanup would empty the folder again every day.
+            if let last = runs[recipe.id], now.timeIntervalSince(last) < Self.quietTime || measuredAt <= last { continue }
+            guard rules()?.allow(recipe) == true else { continue }
             // Look at what is running now. Cleaning the recipe before this one may have taken minutes.
             guard survey.run([recipe]).first?.state == .overLimit else { continue }
             runs[recipe.id] = now
             // Without this record it could clean again every few minutes.
             guard (try? save(runs)) != nil else { return done }
             let before = freeSpace()
-            let problems = clean(recipe)
+            let problems = clean(recipe, rules: rules)
             done.append(SentinelRecipeCleanup(
                 recipeId: recipe.id, recipeName: recipe.name, freedBytes: max(0, freeSpace() - before),
                 problems: problems))
@@ -85,25 +117,25 @@ public struct SentinelRecipeCleaner: Sendable {
         return done
     }
 
-    private func clean(_ recipe: SentinelRecipe) -> [String] {
+    private func clean(_ recipe: SentinelRecipe, rules: @Sendable () -> SentinelCleaningRules?) -> [String] {
         if let cleaner = recipe.cleaner {
             do { _ = try executor.runToolAdapter(cleaner, dryRun: false) } catch { return [error.localizedDescription] }
             return []
         }
-        return recipe.paths.filter { FileManager.default.fileExists(atPath: $0) }.flatMap { path -> [String] in
-            if let reason = blockReason(path, proof: recipe.proof) { return ["\(path): \(reason)"] }
-            return empty(path)
+        var problems: [String] = []
+        for path in recipe.paths where FileManager.default.fileExists(atPath: path) {
+            guard rules()?.allow(recipe) == true else { return problems + ["Stopped, because you changed what may be cleaned."] }
+            if let user = survey.busyWith(recipe).first { return problems + ["Stopped, because \(user) started using it."] }
+            if let reason = blockReason(path, proof: recipe.proof) {
+                problems.append("\(path): \(reason)")
+            } else {
+                problems += empty(path)
+            }
         }
+        return problems
     }
 
     // MARK: Checks
-
-    private func isKept(_ path: String, by kept: [String]) -> Bool {
-        kept.contains { raw in
-            let keep = URL(fileURLWithPath: raw).standardizedFileURL.path
-            return path == keep || path.hasPrefix(keep + "/") || keep.hasPrefix(path + "/")
-        }
-    }
 
     private func blockReason(_ path: String, proof: Set<SentinelUnknownFolder.Evidence>) -> String? {
         if let reason = FerroSafetyPolicy.blockReason(for: path, homeDirectory: home) { return reason }
@@ -138,13 +170,28 @@ public struct SentinelRecipeCleaner: Sendable {
             let names = try fm.contentsOfDirectory(atPath: folder).filter { $0 != "CACHEDIR.TAG" }
             try fm.createDirectory(atPath: staging, withIntermediateDirectories: false)
             for name in names {
-                do { try fm.moveItem(atPath: "\(folder)/\(name)", toPath: "\(staging)/\(name)") } catch {
+                let item = "\(folder)/\(name)"
+                do { try unlocking(item) { try fm.moveItem(atPath: item, toPath: "\(staging)/\(name)") } } catch {
                     problems.append(error.localizedDescription)
                 }
             }
-            try fm.removeItem(atPath: staging)
+            try unlocking(staging) { try fm.removeItem(atPath: staging) }
         } catch { problems.append(error.localizedDescription) }
         return problems
+    }
+
+    /// Some tools make their folders read-only, which stops them from being
+    /// moved or deleted. Never follows a link.
+    private func unlocking(_ path: String, _ action: () throws -> Void) throws {
+        do { try action() } catch {
+            let inside = (FileManager.default.enumerator(atPath: path)?.compactMap { $0 as? String } ?? []).map { "\(path)/\($0)" }
+            for folder in [path] + inside {
+                var info = stat()
+                guard lstat(folder, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, info.st_mode & S_IWUSR == 0 else { continue }
+                chmod(folder, info.st_mode & 0o7777 | S_IWUSR)
+            }
+            try action()
+        }
     }
 
     // MARK: Runs

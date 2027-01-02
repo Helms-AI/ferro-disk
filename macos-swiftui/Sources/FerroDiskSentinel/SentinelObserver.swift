@@ -330,12 +330,15 @@ public actor SentinelObserver {
 
     /// Cleans the recipes the user allowed. Blocks until it is done, so call it
     /// from a background task.
-    public nonisolated func cleanRecipes(mode: SentinelGlobalMode, keeping kept: [String]) -> [SentinelRecipeCleanup] {
-        let allowed = SentinelRecipePermissions(homeDirectory: homeDirectory).allowed()
-        guard mode == .guardedReclaim, !allowed.isEmpty,
+    public nonisolated func cleanRecipes() -> [SentinelRecipeCleanup] {
+        let home = homeDirectory
+        guard let rules = SentinelCleaningRules.current(homeDirectory: home), !rules.allowed.isEmpty,
+              let saved = try? FileManager.default.attributesOfItem(atPath: indexSnapshotURL.path)[.modificationDate] as? Date,
               let index = VolumeDiskIndex.load(from: indexSnapshotURL) else { return [] }
-        return SentinelRecipeCleaner(homeDirectory: homeDirectory) { index.subtreeTotals(atPath: $0)?.bytes }
-            .clean(SentinelRecipeStore(homeDirectory: homeDirectory).load().recipes, allowed: allowed, mode: mode, keeping: kept)
+        return SentinelRecipeCleaner(homeDirectory: home) { index.subtreeTotals(atPath: $0)?.bytes }
+            .clean(SentinelRecipeStore(homeDirectory: home).load().recipes, measuredAt: saved) {
+                SentinelCleaningRules.current(homeDirectory: home)
+            }
     }
 
     /// Large folders that no recipe covers, or nil without a saved index.

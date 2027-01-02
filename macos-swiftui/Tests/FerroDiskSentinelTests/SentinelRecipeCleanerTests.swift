@@ -1,3 +1,6 @@
+import FerroDiskAcp
+import FerroDiskIdentity
+import FerroDiskScanner
 @testable import FerroDiskSentinel
 import Foundation
 import XCTest
@@ -66,6 +69,94 @@ final class SentinelRecipeCleanerTests: XCTestCase {
         XCTAssertEqual(clean([recipe()], now: start + 25 * 3_600).count, 1)
     }
 
+    func testOldSizesNeverCauseASecondCleanup() throws {
+        try write("cache/file", "x")
+        let start = Date()
+        XCTAssertEqual(clean([recipe()], now: start).count, 1)
+        try write("cache/file", "x")
+        XCTAssertEqual(clean([recipe()], measuredAt: start - 60, now: start + 90_000), [])
+        XCTAssertEqual(clean([recipe()], measuredAt: start + 60, now: start + 90_000).count, 1)
+    }
+
+    func testStopsAsSoonAsTheUserChangesTheirMind() throws {
+        try write("first/file", "x")
+        try write("second/file", "x")
+        let first = home.path + "/first", second = home.path + "/second"
+        let both = SentinelRecipe(
+            id: "demo", name: "Demo", area: .tools, treatment: .clean, aboveSizeMB: 1, note: "Gone.",
+            paths: [first, second], busy: ["demo"], cleaner: nil)
+        let done = SentinelRecipeCleaner(
+            homeDirectory: home.path, processProbe: Probe(), runsFile: home.appendingPathComponent("runs.json"),
+            freeSpace: { 0 }, size: { _ in 9_000_000 }
+        ).clean([both]) {
+            let firstIsGone = (try? FileManager.default.contentsOfDirectory(atPath: first))?.isEmpty == true
+            return SentinelCleaningRules(
+                isEnabled: true, mode: .guardedReclaim, allowed: ["demo"], kept: firstIsGone ? [second] : [])
+        }
+        XCTAssertEqual(done.first?.problems.count, 1)
+        XCTAssertFalse(exists("first/file"))
+        XCTAssertTrue(exists("second/file"))
+    }
+
+    func testCurrentRulesComeFromTheSavedSettings() throws {
+        func rules() -> SentinelCleaningRules? { SentinelCleaningRules.current(homeDirectory: home.path) }
+        XCTAssertNil(rules(), "Cleaning starts switched off")
+        var config = SentinelConfig.default
+        config.isEnabled = true
+        config.globalMode = .guardedReclaim
+        try SentinelProfileStore(homeDirectory: home.path).saveConfig(config)
+        try SentinelRecipePermissions(homeDirectory: home.path).allow(["demo"])
+        XCTAssertEqual(rules()?.allow(recipe()), true)
+        let memory = AppFolders.current.support(home: home.path).appendingPathComponent("machine_memory.json")
+        try FileManager.default.createDirectory(at: memory.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("broken".utf8).write(to: memory)
+        XCTAssertNil(rules(), "Without the list of kept folders, nothing may be cleaned")
+    }
+
+    /// Everything real except the home folder: settings, index, running programs and deleting.
+    func testTheGuardCleansFromSavedSettingsAndHonorsAFolderKeptLater() async throws {
+        func fill() throws {
+            try write("out/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n")
+            try write("out/big", String(repeating: "x", count: 3_000_000))
+        }
+        try fill()
+        try write(".config/ferrodisk/sentinel/recipes/out.toml", """
+            schema_version = 1
+            id = "out"
+            name = "Out"
+            area = "tools"
+            treatment = "clean"
+            above_size_mb = 1
+            paths = ["~/out"]
+            proof = ["cache_tag"]
+            busy = ["no-such-program"]
+            note = "It builds again."
+            """)
+        let index = home.appendingPathComponent("root.ferroidx")
+        let observer = SentinelObserver(indexSnapshotURL: index, homeDirectory: home.path)
+        func save() throws { try XCTUnwrap(VolumeDiskIndex.buildFull(rootPath: home.path)).save(to: index) }
+        try save()
+        XCTAssertEqual(observer.cleanRecipes(), [], "The guard is off")
+
+        var config = SentinelConfig.default
+        config.isEnabled = true
+        config.globalMode = .guardedReclaim
+        try SentinelProfileStore(homeDirectory: home.path).saveConfig(config)
+        XCTAssertEqual(observer.cleanRecipes(), [], "Not allowed yet")
+        try SentinelRecipePermissions(homeDirectory: home.path).allow(["out"])
+
+        let memory = AppFolders.current.support(home: home.path).appendingPathComponent("machine_memory.json")
+        let app = MachineMemoryStore(
+            persistenceURL: memory, learnedRulesTomlURL: home.appendingPathComponent("learned.toml"))
+        await app.recordDecision(path: home.path + "/out/big", label: "Big", approved: false)
+        XCTAssertEqual(observer.cleanRecipes(), [], "The user keeps something in it")
+        XCTAssertTrue(exists("out/big"))
+
+        await app.recordDecision(path: home.path + "/out/big", label: "Big", approved: true)
+        XCTAssertEqual(observer.cleanRecipes().map(\.problems), [[]])
+        XCTAssertEqual(try names("out"), ["CACHEDIR.TAG"])
+    }
+
     func testNeverFollowsALinkOutOfTheFolder() throws {
         try write("precious/file", "x")
         try FileManager.default.createSymbolicLink(
@@ -93,6 +184,17 @@ final class SentinelRecipeCleanerTests: XCTestCase {
         XCTAssertFalse(exists("cache/file"))
     }
 
+    func testEmptiesReadOnlyFolders() throws {
+        try write("cache/locked/file", "x")
+        try write("cache/open/locked/file", "x")
+        for folder in ["cache/locked", "cache/open/locked"] {
+            try FileManager.default.setAttributes(
+                [.posixPermissions: 0o555], ofItemAtPath: home.appendingPathComponent(folder).path)
+        }
+        XCTAssertEqual(clean([recipe()]).first?.problems, [])
+        XCTAssertEqual(try names("cache"), [])
+    }
+
     func testAnOfficialCleanerReplacesDeleting() throws {
         try write("cache/file", "x")
         let tools = Tools()
@@ -107,6 +209,8 @@ final class SentinelRecipeCleanerTests: XCTestCase {
     func testAFailedToolIsAnError() throws {
         XCTAssertEqual(try LiveSentinelExecutor.run("/bin/echo", ["hello"]), "hello")
         XCTAssertThrowsError(try LiveSentinelExecutor.run("/usr/bin/false", []))
+        XCTAssertTrue(
+            try LiveSentinelExecutor.run("/usr/bin/printenv", ["HOMEBREW_NO_AUTOREMOVE"]) == "1", "Installed apps stay")
         XCTAssertThrowsError(try LiveSentinelExecutor.run("/no/such/tool", []))
     }
 
@@ -174,6 +278,18 @@ final class SentinelRecipeCleanerTests: XCTestCase {
         XCTAssertEqual(found, ["pnpm"])
     }
 
+    func testARunningProgramCountsAsUseOfItsOwnFolder() throws {
+        try write("cache/CACHEDIR.TAG", "x")
+        let program = home.appendingPathComponent("cache/tool")
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/sleep"), to: program)
+        let process = Process()
+        process.executableURL = program
+        process.arguments = ["20"]
+        try process.run()
+        defer { process.terminate() }
+        XCTAssertNotNil(DarwinProcessProbe().openHandleHolder(forPath: home.path + "/cache"))
+    }
+
     // MARK: Remembering
 
     func testAnswersBecomeRecipes() throws {
@@ -210,6 +326,19 @@ final class SentinelRecipeCleanerTests: XCTestCase {
         XCTAssertEqual(store.load().recipes.count, 1)
     }
 
+    func testAnIgnoredFolderIsACacheOnlyIfItsNameSaysSo() throws {
+        try write("app/package.json", "{}")
+        try write("app/.gitignore", "data\nnode_modules\n")
+        try write("app/data/results.db", "x")
+        try write("app/node_modules/a", "x")
+        XCTAssertTrue(SentinelUnknownFolder.git(["init", "-q"], in: home.path + "/app"))
+        func evidence(_ name: String) -> Set<SentinelUnknownFolder.Evidence> {
+            SentinelUnknownFolder.cacheEvidence(of: home.path + "/app/" + name, homeDirectory: home.path)
+        }
+        XCTAssertEqual(evidence("node_modules"), [.buildOutput])
+        XCTAssertEqual(evidence("data"), [], "Git ignores private data and databases too")
+    }
+
     func testKeptRecipesAreNotReported() throws {
         try write("cache/file", "x")
         let survey = SentinelRecipeSurvey(processProbe: Probe()) { _ in 9_000_000_000 }
@@ -244,13 +373,15 @@ final class SentinelRecipeCleanerTests: XCTestCase {
     private func clean(
         _ recipes: [SentinelRecipe], allowed: Set<String> = ["demo"], mode: SentinelGlobalMode = .guardedReclaim,
         megabytes: Int64 = 500, probe: Probe = Probe(), executor: any SentinelFileExecutor = Tools(),
-        keeping: [String] = [], now: Date = Date()
+        keeping: [String] = [], measuredAt: Date = Date() + 1_000_000, now: Date = Date()
     ) -> [SentinelRecipeCleanup] {
         let space = Space()
         return SentinelRecipeCleaner(
             homeDirectory: home.path, processProbe: probe, executor: executor,
             runsFile: home.appendingPathComponent("runs.json"), freeSpace: { space.next() }, size: { _ in megabytes * 1_048_576 }
-        ).clean(recipes, allowed: allowed, mode: mode, keeping: keeping, now: now)
+        ).clean(recipes, measuredAt: measuredAt, now: now) {
+            SentinelCleaningRules(isEnabled: true, mode: mode, allowed: allowed, kept: keeping)
+        }
     }
 }
 
