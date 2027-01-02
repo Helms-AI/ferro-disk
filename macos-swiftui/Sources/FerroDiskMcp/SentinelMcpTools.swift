@@ -841,6 +841,7 @@ enum SentinelMcpTools {
         }
     }
 
+    @MainActor
     private static func modelChoiceNeeded() async -> (payload: [String: Any], isError: Bool) {
         ([
             "needs_model_choice": true,
