@@ -68,20 +68,20 @@ struct FerroRootShell: View {
                                 if tab.screen == "sentinel_proposals", model.sentinelPendingProposalCount > 0 {
                                     Text("\(model.sentinelPendingProposalCount)")
                                         .font(theme.monoFont(10, weight: .semibold))
-                                        .foregroundStyle(theme.accent)
+                                        .foregroundStyle(theme.textPrimary)
                                         .padding(.horizontal, 5)
                                         .padding(.vertical, 1)
                                         .background(
                                             RoundedRectangle(cornerRadius: theme.badgeRadius, style: .continuous)
-                                                .fill(theme.accent.opacity(theme.isHighContrast ? 0.25 : 0.14))
+                                                .fill(theme.soft(.accent))
                                         )
                                 }
                             }
                             .padding(.horizontal, 12)
                             .padding(.vertical, 5)
-                            .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(active ? theme.elevated : Color.clear))
+                            .background(RoundedRectangle(cornerRadius: theme.buttonRadius).fill(active ? theme.elevated : Color.clear))
                             .overlay(
-                                RoundedRectangle(cornerRadius: theme.radiusSm)
+                                RoundedRectangle(cornerRadius: theme.buttonRadius)
                                     .strokeBorder(active && theme.isHighContrast ? theme.accent : Color.clear, lineWidth: 1.5)
                             )
                             .overlay(alignment: .bottom) {
@@ -97,6 +97,7 @@ struct FerroRootShell: View {
                 .padding(.horizontal, 18)
                 .frame(height: 38)
                 .background(theme.surface.opacity(theme.isHighContrast ? 1.0 : 0.6))
+                .background(theme.canvas)
                 .overlay(alignment: .bottom) {
                     Rectangle().fill(theme.panelBorder).frame(height: theme.isHighContrast ? 1.5 : 1)
                 }
@@ -175,14 +176,14 @@ struct FerroDiskHeader: View {
 
     var body: some View {
         // Equal flexible edges keep navigation centered even when the volume name is long.
-        HStack(spacing: 12) {
+        HStack(spacing: theme.spaceMd) {
             brand
                 .padding(.leading, 80)
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
             navigation.fixedSize()
 
-            HStack(spacing: 8) {
+            HStack(spacing: theme.spaceSm) {
                 status
                 aiButton
                 settingsButton
@@ -199,12 +200,12 @@ struct FerroDiskHeader: View {
     }
 
     private var brand: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: theme.spaceSm) {
             if let icon = ferroIconImage() {
                 Image(nsImage: icon)
                     .resizable()
                     .frame(width: 22, height: 22)
-                    .clipShape(RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: theme.radius(upTo: 4), style: .continuous))
                     .accessibilityHidden(true)
             }
             HStack(spacing: 0) {
@@ -228,13 +229,13 @@ struct FerroDiskHeader: View {
             pillarButton("Activity", "activity", defaultScreen: "activity_history")
         }
         .padding(3)
-        .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.canvas))
-        .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder))
+        .background(RoundedRectangle(cornerRadius: theme.buttonRadius).fill(theme.canvas))
+        .overlay(RoundedRectangle(cornerRadius: theme.buttonRadius).strokeBorder(theme.panelBorder))
     }
 
     private func pillarButton(_ label: String, _ pillar: String, defaultScreen: String) -> some View {
         let active = activePillar == pillar
-        let shape = RoundedRectangle(cornerRadius: max(2, theme.radiusSm - 1))
+        let shape = RoundedRectangle(cornerRadius: max(0, theme.buttonRadius - 1))
         return Button { navigate(defaultScreen) } label: {
             Text(label)
                 .font(theme.bodyFont(12.5, weight: .medium))
@@ -287,7 +288,7 @@ struct FerroDiskHeader: View {
 
     private var aiButton: some View {
         let active = activePillar == "ai"
-        let shape = RoundedRectangle(cornerRadius: theme.radiusSm)
+        let shape = RoundedRectangle(cornerRadius: theme.buttonRadius)
         return Button { navigate("ai_core") } label: {
             HStack(spacing: 5) {
                 Text("◆")
@@ -316,7 +317,7 @@ struct FerroDiskHeader: View {
                 .foregroundStyle(theme.textSecondary)
                 .frame(width: 28, height: 28)
                 .contentShape(Rectangle())
-                .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder))
+                .overlay(RoundedRectangle(cornerRadius: theme.buttonRadius).strokeBorder(theme.panelBorder))
         }
         .buttonStyle(.wholeArea)
         .accessibilityLabel("Settings")

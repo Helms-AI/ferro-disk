@@ -11,14 +11,14 @@ struct SentinelPlaybooksTabView: View {
     @State private var showsGoalSheet = false
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: theme.spaceMd) {
             PlaybookToolbar(session: session) { showsGoalSheet = true }
             if let message = session.errorMessage {
                 PlaybookNotice(icon: "exclamationmark.triangle", tint: theme.danger, text: message)
             }
             HStack(alignment: .top, spacing: 14) {
                 ScrollView {
-                    VStack(spacing: 12) {
+                    VStack(spacing: theme.spaceMd) {
                         if let draft = session.draft {
                             PlaybookDraftPanel(draft: draft, onAccept: session.acceptDraft, onDiscard: session.discardDraft)
                         }
@@ -95,7 +95,7 @@ private struct PlaybookNotice: View {
     let text: String
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        HStack(alignment: .firstTextBaseline, spacing: theme.spaceSm) {
             Image(systemName: icon).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(tint)
             Text(text)
                 .font(theme.bodyFont(12))
@@ -135,7 +135,7 @@ private struct PlaybookDraftPanel: View {
                 Text("Written on this Mac by \(draft.model)")
                     .font(theme.bodyFont(11))
                     .foregroundStyle(theme.textMuted)
-                HStack(spacing: 8) {
+                HStack(spacing: theme.spaceSm) {
                     PrimaryActionButton(title: "Accept Draft", action: onAccept)
                     SecondaryActionButton(title: "Discard", action: onDiscard)
                 }
@@ -305,7 +305,7 @@ private struct PlaybookGroupList: View {
                 .foregroundStyle(theme.textSecondary)
         } else if let report = session.report {
             ScrollView {
-                LazyVStack(spacing: 8) {
+                LazyVStack(spacing: theme.spaceSm) {
                     ForEach(report.groups) { group in
                         PlaybookGroupRow(session: session, group: group, isOpen: openId == group.id) {
                             openId = openId == group.id ? nil : group.id
@@ -315,7 +315,7 @@ private struct PlaybookGroupList: View {
             }
             .opacity(session.isMeasuring ? 0.6 : 1)
         } else {
-            SurfacePanel(padding: 24) {
+            SurfacePanel(padding: theme.spaceXl) {
                 Text(session.isMeasuring ? "Checking folder sizes and Git status…" : "Check your folders to see how they are sorted.")
                     .font(theme.bodyFont(12.5))
                     .foregroundStyle(theme.textSecondary)
@@ -334,11 +334,11 @@ private struct PlaybookGroupRow: View {
 
     private static let shownItems = 10
 
-    private var tint: Color {
+    private var tone: StatusTone {
         switch group.treatment {
-        case .keep: return theme.textMuted
-        case .remind, .ask: return theme.warning
-        case .offerBuildCleanup, .suggestRemoval, .removeWorktree: return theme.success
+        case .keep: return .neutral
+        case .remind, .ask: return .warning
+        case .offerBuildCleanup, .suggestRemoval, .removeWorktree: return .success
         }
     }
 
@@ -351,10 +351,10 @@ private struct PlaybookGroupRow: View {
     }
 
     var body: some View {
-        SurfacePanel(padding: 12) {
+        SurfacePanel(padding: theme.spaceMd) {
             VStack(alignment: .leading, spacing: 10) {
                 Button(action: onToggle) {
-                    HStack(spacing: 12) {
+                    HStack(spacing: theme.spaceMd) {
                         Image(systemName: isOpen ? "chevron.down" : "chevron.right")
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(theme.textMuted)
@@ -369,7 +369,7 @@ private struct PlaybookGroupRow: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 8)
-                        SentinelStatusTag(label: group.treatment.displayLabel, tint: tint)
+                        SentinelStatusTag(label: group.treatment.displayLabel, tone: tone)
                             .fixedSize()
                         VStack(alignment: .trailing, spacing: 3) {
                             Text("\(group.items.count) folder\(group.items.count == 1 ? "" : "s")")
@@ -432,7 +432,7 @@ private struct PlaybookGroupRow: View {
                     .foregroundStyle(theme.textMuted)
             }
         }
-        .padding(.leading, 24)
+        .padding(.leading, 12 + theme.spaceMd)
     }
 
     @ViewBuilder
@@ -457,7 +457,7 @@ private struct PlaybookGroupRow: View {
                 .foregroundStyle(theme.textPrimary)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
-                .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.controlBorder, lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: theme.buttonRadius).strokeBorder(theme.controlBorder, lineWidth: 1))
         }
         .buttonStyle(.wholeArea)
         .fixedSize()
@@ -481,7 +481,7 @@ private struct PlaybookGoalSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: theme.spaceMd) {
             Text("Write a playbook with AI")
                 .font(theme.displayFont(16, weight: .bold))
                 .foregroundStyle(theme.textPrimary)
@@ -492,10 +492,9 @@ private struct PlaybookGoalSheet: View {
                 .font(theme.bodyFont(13))
                 .foregroundStyle(theme.textPrimary)
                 .scrollContentBackground(.hidden)
-                .padding(8)
+                .padding(theme.spaceSm)
                 .frame(height: 96)
-                .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.surface))
-                .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.controlBorder, lineWidth: 1))
+                .inputChrome()
                 .accessibilityLabel(Text("What should it do with your worktrees?"))
             Text("For example: leave everything alone for two weeks, then clear out finished work.")
                 .font(theme.bodyFont(12))

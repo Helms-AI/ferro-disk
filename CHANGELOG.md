@@ -12,9 +12,13 @@ All notable changes to FerroDisk are documented in this file.
 - The app, its helpers and the plugin report one version. Before, some said 0.4.0 and others 0.4.1.
 - The app is named FerroDisk in the Dock and menus, not FERRO.
 - `ferro-kit` builds and checks every release.
+- An installed theme now changes corners, spacing, motion, fonts and status colors across the app, not only the main colors. A theme with square corners is square everywhere.
+- Disk Sunburst, app footprints and activity charts use the theme's chart colors. Each folder in the sunburst matches the color of its bar in the list.
 
 ### Fixed
 - Sentinel obeys its profile limits and notifies about findings.
+- Text fields show a focus ring while you type.
+- The app footprint bar no longer runs past the edge of its panel.
 
 ## [0.4.1] - 2027-01-01
 
