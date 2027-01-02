@@ -11,9 +11,11 @@ All notable changes to FerroDisk are documented in this file.
 - Recipes can clean up by themselves. Each one stays off until you allow it by name, and the guard must be in Guarded Reclaim.
 - Your decision about a folder can be saved as a recipe.
 - **Sentinel > Overview** shows what fills this disk: the size and limit of each known space user, its folders, and what you lose if it is deleted. You can allow or stop automatic cleaning there.
+- **Sentinel > Jobs** shows what each job watches, what it may do to your files, and what must be true first.
 
 ### Changed
-- The Sentinel screen says in plain words what each mode does to your files. **Try without changes** replaces **Simulate** and is now in **Profiles**.
+- The Sentinel screen says in plain words what each mode does to your files. **Try without changes** replaces **Simulate** and is now in **Jobs**.
+- In Sentinel, **Profiles** is now **Jobs**, **Proposals** is **Suggestions**, and **Activity** is **Log**.
 - Playbook drafts use the AI model you chose. FerroDisk no longer picks one.
 - The app, its helpers and the plugin report one version. Before, some said 0.4.0 and others 0.4.1.
 - The app is named FerroDisk in the Dock and menus, not FERRO.
@@ -22,6 +24,8 @@ All notable changes to FerroDisk are documented in this file.
 - Disk Sunburst, app footprints and activity charts use the theme's chart colors. Each folder in the sunburst matches the color of its bar in the list.
 
 ### Fixed
+- In Auto-Trash Safe, a job no longer runs a tool’s own cleaner, such as `docker builder prune`. Those cleaners delete for good, so they now need Guarded Reclaim.
+- Sentinel offers **Show in Trash** only for files that it moved there.
 - Sentinel measures again when FerroDisk has finished reading the disk. Before, sizes could stay unknown until you refreshed.
 - Sentinel obeys its profile limits and notifies about findings.
 - Text fields show a focus ring while you type.

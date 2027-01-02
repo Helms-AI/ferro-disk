@@ -245,6 +245,17 @@ public enum SentinelActionKind: String, Codable, Sendable, CaseIterable, Hashabl
     }
 }
 
+extension SentinelAction {
+    /// Whether this changes files in `mode`. What can't be undone needs Guarded Reclaim.
+    func changesFiles(in mode: SentinelGlobalMode) -> Bool {
+        switch kind {
+        case .notifyOnly: false
+        case .trashPaths, .directUnlinkCache: mode != .observeOnly
+        case .pruneGitWorktrees, .toolAdapter: mode == .guardedReclaim
+        }
+    }
+}
+
 /// Strictly closed allowlist of built-in maintenance adapters. Arbitrary shell strings are forbidden.
 public enum SentinelToolAdapter: String, Codable, Sendable, CaseIterable, Hashable {
     case brewCleanup = "brew_cleanup"

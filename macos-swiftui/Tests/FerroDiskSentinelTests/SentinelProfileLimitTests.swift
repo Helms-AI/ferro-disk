@@ -123,6 +123,38 @@ final class SentinelProfileLimitTests: XCTestCase {
         XCTAssertEqual(found, [])
     }
 
+    func testACleanerThatDeletesForGoodNeedsGuardedReclaim() async {
+        var profile = watch(SentinelTrigger(kind: .pathWatch, pathGlob: home.path + "/**", aboveSizeMB: 1))
+        profile.action = SentinelAction(kind: .toolAdapter, adapter: .brewCleanup)
+        profile.guards.minAgeHours = 0
+        profile.mode = .inherit
+        for (mode, runs) in [(SentinelGlobalMode.observeOnly, false), (.autoTrash, false), (.guardedReclaim, true)] {
+            let outcome = await makePipeline(busy: [], executor: CleanerOnlyExecutor()).evaluate(
+                candidates: [candidate(bytes: 50_000_000, grewBy: 0)], profiles: [profile], globalMode: mode, dryRun: false, now: start)
+            XCTAssertEqual(outcome.matched.map(\.executed), [runs], mode.rawValue)
+        }
+    }
+
+    func testATrySaysWhetherTheJobWouldActOrOnlyTell() async {
+        var profile = watch(SentinelTrigger(kind: .pathWatch, pathGlob: home.path + "/**", aboveSizeMB: 1))
+        profile.mode = .inherit
+        func outcome(_ mode: SentinelGlobalMode) async -> [String] {
+            await makePipeline(busy: []).evaluate(
+                candidates: [candidate(bytes: 50_000_000, grewBy: 0)], profiles: [profile], globalMode: mode, dryRun: true, now: start
+            ).matched.map(\.outcomeLabel)
+        }
+        var labels = await outcome(.guardedReclaim)
+        XCTAssertEqual(labels, ["It would tell you about this"])
+        profile.action = SentinelAction(kind: .trashPaths)
+        labels = await outcome(.autoTrash)
+        XCTAssertEqual(labels, ["It would act on this"])
+        labels = await outcome(.observeOnly)
+        XCTAssertEqual(labels, ["It would tell you about this"])
+        profile.action = SentinelAction(kind: .toolAdapter, adapter: .brewCleanup)
+        labels = await outcome(.autoTrash)
+        XCTAssertEqual(labels, ["It would tell you about this"])
+    }
+
     func testAnAlertIsNotRepeatedDuringTheCooldown() async {
         let profile = watch(SentinelTrigger(
             kind: .indexDelta, pathGlob: "~/Library/Caches/go-build", aboveSizeMB: 1_024))
@@ -230,13 +262,15 @@ final class SentinelProfileLimitTests: XCTestCase {
             effectiveMode: .observeOnly, actionKind: .notifyOnly, executed: false, outcomeLabel: "Observed (Alert Only)")
     }
 
-    private func makePipeline(busy: [String]) -> SentinelGuardedPipeline {
+    private func makePipeline(
+        busy: [String], executor: any SentinelFileExecutor = RefusingExecutor()
+    ) -> SentinelGuardedPipeline {
         SentinelGuardedPipeline(
             homeDirectory: home.path,
             memoryStore: MachineMemoryStore(
                 persistenceURL: home.appendingPathComponent("memory.json"),
                 learnedRulesTomlURL: home.appendingPathComponent("rules.toml")),
-            processProbe: BusyProbe(names: busy), executor: RefusingExecutor(),
+            processProbe: BusyProbe(names: busy), executor: executor,
             historyFileURL: home.appendingPathComponent("history.json"),
             eventsLogURL: home.appendingPathComponent("events.jsonl"))
     }
@@ -264,6 +298,13 @@ private struct RefusingExecutor: SentinelFileExecutor {
     func unlinkCacheItem(atPath path: String) throws { throw Refused() }
     func removeLinkedWorktree(atPath path: String) throws { throw Refused() }
     func runToolAdapter(_ adapter: SentinelToolAdapter, dryRun: Bool) throws -> String { throw Refused() }
+}
+
+private struct CleanerOnlyExecutor: SentinelFileExecutor {
+    func trashItem(atPath path: String) throws { throw RefusingExecutor.Refused() }
+    func unlinkCacheItem(atPath path: String) throws { throw RefusingExecutor.Refused() }
+    func removeLinkedWorktree(atPath path: String) throws { throw RefusingExecutor.Refused() }
+    func runToolAdapter(_ adapter: SentinelToolAdapter, dryRun: Bool) throws -> String { "Cleaned" }
 }
 
 private final class RecordingPresenter: SentinelAlertPresenter, @unchecked Sendable {

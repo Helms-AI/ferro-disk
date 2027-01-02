@@ -37,7 +37,7 @@ extension FerroAppModel {
                     let _: [String: String]? = try? await ipc.call(method: "sentinel.reload")
                 } else {
                     self.sentinelDaemonStatus = nil
-                    self.showToast("Sentinel turned off. All profiles, proposals, and logs were preserved.")
+                    self.showToast("Sentinel is off. Your jobs and the log are kept.")
                 }
                 self.refreshSentinelState()
             } catch {
@@ -109,7 +109,7 @@ extension FerroAppModel {
             let matchCount = summary.outcome.matched.count
             let bytesLabel = self.formatBytes(summary.outcome.totalMatchedBytes)
             let blockedCount = summary.outcome.deadLetters.count
-            self.showToast("Dry-run complete: \(matchCount) match\(matchCount == 1 ? "" : "es") (\(bytesLabel)), \(blockedCount) blocked.")
+            self.showToast("Tried without changes: \(matchCount) \(matchCount == 1 ? "item" : "items"), \(bytesLabel).")
         }
     }
 
@@ -119,7 +119,7 @@ extension FerroAppModel {
         if updated.origin == .bundled {
             updated.origin = .user
         }
-        saveSentinelProfile(updated, toastMessage: "\(updated.name) \(updated.enabled ? "enabled" : "paused").")
+        saveSentinelProfile(updated, toastMessage: "\(updated.name) is \(updated.enabled ? "on" : "off").")
     }
 
     func saveSentinelProfile(_ profile: SentinelJobProfile, toastMessage: String? = nil) {
@@ -131,9 +131,9 @@ extension FerroAppModel {
                 let _: [String: String]? = try? await ipc.call(method: "sentinel.reload")
             }
             refreshSentinelState()
-            showToast(toastMessage ?? "Saved Sentinel profile '\(profile.name)'.")
+            showToast(toastMessage ?? "Saved \(profile.name).")
         } catch {
-            showToast("Profile rejected: \(error.localizedDescription)")
+            showToast("The job could not be saved: \(error.localizedDescription)")
         }
     }
 
@@ -151,7 +151,7 @@ extension FerroAppModel {
         copy.origin = .user
         copy.mode = .observeOnly
         copy.enabled = false
-        saveSentinelProfile(copy, toastMessage: "Duplicated '\(profile.name)' as \(candidateId) (Observe & Alert).")
+        saveSentinelProfile(copy, toastMessage: "Added \(copy.name). It is off.")
     }
 
     func deleteSentinelProfile(_ profile: SentinelJobProfile) {
@@ -164,12 +164,12 @@ extension FerroAppModel {
             }
             refreshSentinelState()
             if deleted {
-                showToast("Removed user profile '\(profile.name)'.")
+                showToast("Removed \(profile.name).")
             } else {
-                showToast("Starter templates are read-only; toggle '\(profile.name)' off instead.")
+                showToast("\(profile.name) comes with FerroDisk. Turn it off instead.")
             }
         } catch {
-            showToast("Could not remove profile: \(error.localizedDescription)")
+            showToast("The job could not be removed: \(error.localizedDescription)")
         }
     }
 
@@ -178,12 +178,12 @@ extension FerroAppModel {
         copy.origin = .user
         copy.mode = .observeOnly
         copy.enabled = true
-        saveSentinelProfile(copy, toastMessage: "Added starter profile '\(template.name)' in Observe & Alert mode.")
+        saveSentinelProfile(copy, toastMessage: "Added \(template.name). It only tells you.")
     }
 
     func importSentinelProfileFromFile() {
         let panel = NSOpenPanel()
-        panel.title = "Import Sentinel Profile (.toml)"
+        panel.title = "Import a Sentinel job"
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
@@ -197,9 +197,9 @@ extension FerroAppModel {
             let raw = try String(contentsOf: url, encoding: .utf8)
             var parsed = try SentinelTomlCodec.decode(raw, defaultOrigin: .user)
             parsed.origin = .user
-            saveSentinelProfile(parsed, toastMessage: "Imported validated profile '\(parsed.name)'.")
+            saveSentinelProfile(parsed, toastMessage: "Imported \(parsed.name).")
         } catch {
-            showToast("Import rejected (fail-closed): \(error.localizedDescription)")
+            showToast("The file could not be imported: \(error.localizedDescription)")
         }
     }
 
@@ -233,7 +233,7 @@ extension FerroAppModel {
             if drafted.isEmpty {
                 self.showToast("Pattern scan finished — no new uncovered hotspots found.")
             } else {
-                self.showToast("Drafted \(drafted.count) pending proposal\(drafted.count == 1 ? "" : "s") for your review.")
+                self.showToast("\(drafted.count) new \(drafted.count == 1 ? "suggestion" : "suggestions").")
             }
         }
     }
@@ -272,8 +272,8 @@ extension FerroAppModel {
                 self.refreshSentinelState()
                 self.showToast(
                     markKeep
-                        ? "Dismissed proposal and marked path as Keep in Machine Memory."
-                        : "Dismissed proposal — pattern suppressed."
+                        ? "Declined. FerroDisk keeps this folder."
+                        : "Declined. It won’t be suggested again."
                 )
             } catch {
                 self.showToast("Dismiss failed: \(error.localizedDescription)")

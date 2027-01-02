@@ -11,9 +11,9 @@ public enum SentinelEventFilterCategory: String, CaseIterable, Sendable, Hashabl
 
     public var displayLabel: String {
         switch self {
-        case .all: return "All Events"
-        case .actionsAndDryRuns: return "Actions & Dry-Runs"
-        case .deadLetters: return "Skipped / Blocked"
+        case .all: return "Everything"
+        case .actionsAndDryRuns: return "Done and tried"
+        case .deadLetters: return "Left alone"
         }
     }
 }
