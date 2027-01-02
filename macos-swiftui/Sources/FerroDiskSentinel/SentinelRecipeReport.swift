@@ -40,8 +40,24 @@ public struct SentinelRecipeSurvey: Sendable {
     public func run(_ recipes: [SentinelRecipe]) -> [SentinelRecipeFinding] {
         let running = Set(processProbe.runningPrograms(named: Set(recipes.flatMap(\.busy))))
         let open = processProbe.openPathSnapshot()
-        return recipes.compactMap { finding(for: $0, running: running, open: open) }
+        return recipes.filter { $0.treatment != .keep }.compactMap { finding(for: $0, running: running, open: open) }
             .sorted { ($0.bytes, $1.recipe.id) > ($1.bytes, $0.recipe.id) }
+    }
+
+    /// What is using the recipe's folders now.
+    func busyWith(_ recipe: SentinelRecipe) -> [String] {
+        busyWith(
+            recipe, present: recipe.paths.filter { FileManager.default.fileExists(atPath: $0) },
+            running: Set(processProbe.runningPrograms(named: Set(recipe.busy))), open: processProbe.openPathSnapshot())
+    }
+
+    private func busyWith(
+        _ recipe: SentinelRecipe, present: [String], running: Set<String>, open: SentinelOpenPathSnapshot?
+    ) -> [String] {
+        let holders = present.compactMap { path in
+            open.map { $0.holder(forPath: path) } ?? processProbe.openHandleHolder(forPath: path)
+        }
+        return running.intersection(recipe.busy).sorted() + Set(holders).sorted()
     }
 
     private func finding(
@@ -55,13 +71,7 @@ public struct SentinelRecipeSurvey: Sendable {
         let bytes = folders.reduce(0) { $0 + $1.bytes }
         let isOver = bytes / 1_048_576 >= recipe.aboveSizeMB
 
-        var busyWith: [String] = []
-        if isOver {
-            let holders = present.compactMap { path in
-                open.map { $0.holder(forPath: path) } ?? processProbe.openHandleHolder(forPath: path)
-            }
-            busyWith = running.intersection(recipe.busy).sorted() + Set(holders).sorted()
-        }
+        let busyWith = isOver ? busyWith(recipe, present: present, running: running, open: open) : []
         let state: SentinelRecipeState = isOver
             ? (busyWith.isEmpty ? .overLimit : .busy)
             // Folders without a size could push it over the limit.

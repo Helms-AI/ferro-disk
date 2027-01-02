@@ -132,7 +132,7 @@ private struct PlaybookDraftPanel: View {
                         PlaybookNotice(icon: "exclamationmark.circle", tint: theme.warning, text: concern)
                     }
                 }
-                Text("Written on this Mac by \(draft.model)")
+                Text("Written by \(draft.model)")
                     .font(theme.bodyFont(11))
                     .foregroundStyle(theme.textMuted)
                 HStack(spacing: theme.spaceSm) {
@@ -473,11 +473,32 @@ private struct PlaybookGoalSheet: View {
     let onWrite: (String) -> Void
 
     @State private var goal = ""
+    @State private var models: [SentinelModelOption] = []
+    @State private var chosen: String?
+    @State private var saveProblem: String?
+
+    private static func key(_ provider: SentinelModelProvider, _ model: String) -> String { "\(provider.rawValue) \(model)" }
+    private var chosenModel: SentinelModelOption? { models.first { Self.key($0.provider, $0.model) == chosen } }
 
     private var trimmed: String { goal.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var problem: String? {
         if trimmed.isEmpty { return "Describe a goal to continue." }
-        return trimmed.count > 1_000 ? "Use 1,000 characters or fewer." : nil
+        if trimmed.count > 1_000 { return "Use 1,000 characters or fewer." }
+        return chosenModel == nil ? "Choose an AI model to continue." : saveProblem
+    }
+
+    private func loadModels() async {
+        models = await SentinelModelOption.available()
+        if let choice = try? SentinelModelChoiceStore().load() { chosen = Self.key(choice.provider, choice.model) }
+    }
+
+    private func choose(_ key: String) {
+        guard let option = models.first(where: { Self.key($0.provider, $0.model) == key }) else { return }
+        do {
+            try SentinelModelChoiceStore().save(SentinelModelChoice(provider: option.provider, model: option.model))
+            chosen = key
+            saveProblem = nil
+        } catch { saveProblem = error.localizedDescription }
     }
 
     var body: some View {
@@ -500,7 +521,19 @@ private struct PlaybookGoalSheet: View {
                 .font(theme.bodyFont(12))
                 .foregroundStyle(theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("An Ollama model on this Mac writes the draft. It sees folder counts and your goal, not paths or names.")
+            Text("AI model")
+                .font(theme.bodyFont(12.5, weight: .medium))
+                .foregroundStyle(theme.textPrimary)
+            ThemedMenuPicker(
+                selection: chosen ?? "",
+                options: models.map {
+                    ThemedMenuOption(
+                        value: Self.key($0.provider, $0.model), label: $0.name,
+                        detail: $0.staysOnThisMac ? "On this Mac" : "Cloud")
+                },
+                fallbackLabel: "Choose a model", minWidth: 220, maxWidth: 280, onSelect: choose)
+            Text((chosenModel.map { $0.staysOnThisMac ? "Nothing leaves this Mac. " : "This sends data to a cloud service. " } ?? "")
+                + "The model sees folder counts and your goal, not paths or names. Sentinel also uses it to look into unknown folders.")
                 .font(theme.bodyFont(12))
                 .foregroundStyle(theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -514,5 +547,6 @@ private struct PlaybookGoalSheet: View {
         .padding(20)
         .frame(width: 480)
         .background(theme.canvas)
+        .task { await loadModels() }
     }
 }

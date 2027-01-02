@@ -470,6 +470,25 @@ public actor SentinelGuardedPipeline {
         )
     }
 
+    /// Adds recipe cleanups to the event log and the history the app shows.
+    public func record(_ cleanups: [SentinelRecipeCleanup], now: Date = Date()) {
+        guard !cleanups.isEmpty else { return }
+        appendEvents(cleanups.map {
+            SentinelEventRecord(
+                timestamp: now, kind: $0.problems.isEmpty ? "action" : "dead_letter", profileId: $0.recipeId, path: "",
+                bytes: $0.freedBytes, stage: .budgetReceipt,
+                detail: $0.problems.isEmpty ? "Recipe cleaned" : $0.problems.prefix(5).joined(separator: " "))
+        })
+        let free = VolumeSpaceReader.read(atPath: "/", fallbackName: "Macintosh HD")?.availableBytes ?? 0
+        for cleanup in cleanups {
+            appendHistoryReceipt(HistoryReceiptEntry(
+                id: "srecipe_\(UUID().uuidString.lowercased())", timestamp: now,
+                title: "Sentinel cleaned \(cleanup.recipeName)", scope: "sentinel", reclaimedBytes: cleanup.freedBytes,
+                itemCount: 1, freeBeforeBytes: free - cleanup.freedBytes, freeAfterBytes: free,
+                status: cleanup.problems.isEmpty ? "Completed" : "Completed with errors"))
+        }
+    }
+
     public func readRecentEvents(limit: Int = 100) -> [SentinelEventRecord] {
         guard let text = try? String(contentsOf: eventsLogURL, encoding: .utf8) else {
             return []

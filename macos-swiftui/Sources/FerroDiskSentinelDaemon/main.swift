@@ -27,6 +27,10 @@ private actor SentinelDaemonRuntime {
     private var pausedReason: String?
     private var lastWorktreeSweep: Date?
     private var isCheckingTrials = false
+    private var isCleaning = false
+    private var cleanup: Task<Void, Never>?
+    private var lastRecipeCheck: Date?
+    private static let recipeCheckInterval: TimeInterval = 600
     private let playbookStore: SentinelPlaybookStore
     private static let worktreeSweepInterval: TimeInterval = 6 * 3_600
 
@@ -125,7 +129,10 @@ private actor SentinelDaemonRuntime {
             )
             await alertDesk.report(outcome.matched)
         }
-        if config.isEnabled { checkPlaybookTrials() }
+        if config.isEnabled {
+            checkPlaybookTrials()
+            cleanRecipes()
+        }
         return report
     }
 
@@ -138,6 +145,26 @@ private actor SentinelDaemonRuntime {
             await self?.finishedTrialCheck()
         }
     }
+
+    /// Deleting a large cache takes minutes, so it runs apart from the other checks.
+    private func cleanRecipes() {
+        guard config.globalMode == .guardedReclaim, !isCleaning,
+              lastRecipeCheck.map({ Date().timeIntervalSince($0) >= Self.recipeCheckInterval }) ?? true else { return }
+        isCleaning = true
+        lastRecipeCheck = Date()
+        cleanup = Task.detached(priority: .background) { [observer, pipeline, alertDesk, weak self] in
+            let done = observer.cleanRecipes()
+            await pipeline.record(done)
+            await alertDesk.report(done)
+            await alertDesk.askAgain(about: observer.recipesNeedingNewAnswer())
+            await self?.finishedCleaning()
+        }
+    }
+
+    private func finishedCleaning() { isCleaning = false }
+
+    /// `--once` ends the process, so it waits for a cleanup that it started.
+    func waitForCleanup() async { await cleanup?.value }
 
     private func finishedTrialCheck() { isCheckingTrials = false }
 
@@ -273,6 +300,7 @@ enum FerroDiskSentinelDaemonMain {
         let runtime = SentinelDaemonRuntime()
         if runOnce {
             _ = await runtime.runTick()
+            await runtime.waitForCleanup()
             return
         }
 

@@ -167,9 +167,7 @@ final class SentinelPlaybookComposerTests: XCTestCase {
              {"name":"far:480b","size":30,"remote_host":"https://ollama.com"},{"name":"far:cloud","size":35},
              {"name":"vectors","size":45,"capabilities":["embedding"]}]}
             """.utf8)).models
-        XCTAssertEqual(LocalPlaybookModel.choose(from: models, preferred: nil, sizeLimit: 50), "good:27b")
-        XCTAssertEqual(LocalPlaybookModel.choose(from: models, preferred: "small:7b", sizeLimit: 50), "small:7b")
-        XCTAssertNil(LocalPlaybookModel.choose(from: models, preferred: "far:480b", sizeLimit: 50))
+        XCTAssertEqual(LocalPlaybookModel.localOnly(models).map(\.name), ["big:latest", "small:7b", "good:27b"])
     }
 
     func testDraftBecomesAPlaybookOnlyWhenAccepted() async throws {

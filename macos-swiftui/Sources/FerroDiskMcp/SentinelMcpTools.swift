@@ -29,6 +29,10 @@ struct SentinelMcpArgs: Sendable {
     let model: String?
     let minimumGigabytes: Double
     let limit: Int
+    let recipeIds: Set<String>
+    let treatment: String?
+    let limitGigabytes: Int64
+    let note: String?
 
     init(from dict: [String: Any]) {
         self.action = (dict["action"] as? String) ?? ""
@@ -51,6 +55,10 @@ struct SentinelMcpArgs: Sendable {
         self.provider = dict["provider"] as? String
         self.model = dict["model"] as? String
         self.minimumGigabytes = max(1, min(1_000, (dict["min_gb"] as? NSNumber)?.doubleValue ?? 5))
+        self.recipeIds = Set((dict["recipe_ids"] as? [String]) ?? [])
+        self.treatment = dict["treatment"] as? String
+        self.limitGigabytes = (dict["limit_gb"] as? NSNumber)?.int64Value ?? 10
+        self.note = dict["note"] as? String
         self.limit = max(1, min(12, (dict["limit"] as? NSNumber)?.intValue ?? 8))
         self.answer = dict["answer"]
             .flatMap { try? JSONSerialization.data(withJSONObject: [$0]) }
@@ -186,7 +194,7 @@ enum SentinelMcpTools {
             ],
             [
                 "name": "ferro_sentinel_playbooks",
-                "description": "Sentinel playbooks sort items such as Git worktrees into groups, each with its own treatment. Report-only: nothing is removed. Actions: list, report, answer (saves one setting), draft (a local AI model writes a playbook for your goal, tests it on real data and saves it for review, in up to three minutes), accept or discard (a draft), start_trial or stop_trial (follow what happens to suggested folders for two weeks), decide (record the user's own decision about one suggested folder; never decide for them).",
+                "description": "Sentinel playbooks sort items such as Git worktrees into groups, each with its own treatment. Report-only: nothing is removed. Actions: list, report, answer (saves one setting), draft (the AI model the user chose writes a playbook for your goal, tests it on real data and saves it for review, in up to three minutes), accept or discard (a draft), start_trial or stop_trial (follow what happens to suggested folders for two weeks), decide (record the user's own decision about one suggested folder; never decide for them).",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
@@ -206,13 +214,26 @@ enum SentinelMcpTools {
             ],
             [
                 "name": "ferro_sentinel_recipes",
-                "description": "Check this Mac against Sentinel's recipes: known things that fill a disk, such as package caches, build data, AI models, virtual machines and backups. Shows each one's size, its limit, what is using it, and what the user would lose. Report-only: nothing is removed.",
+                "description": "Check this Mac against Sentinel's recipes: known things that fill a disk, such as package caches, build data, AI models, virtual machines and backups. Actions: report (default, changes nothing), allow (lets recipes clean the folders they name now by themselves, which deletes files for good), stop (ends that), remember (saves the user's decision about a folder as a recipe; clean also lets it clean by itself). Use allow and remember only after the user decided, recipe by recipe. Never decide for them.",
                 "inputSchema": [
                     "type": "object",
-                    "properties": [String: Any](),
+                    "properties": [
+                        "action": ["type": "string", "enum": ["report", "allow", "stop", "remember"],
+                                   "description": "Operation (default: report)."],
+                        "recipe_ids": ["type": "array", "items": ["type": "string"],
+                                       "description": "Recipes the user named. Needed for allow and stop."],
+                        "path": ["type": "string", "description": "Folder the user decided about. Needed for action=remember."],
+                        "treatment": ["type": "string", "enum": SentinelRecipeTreatment.allCases.map(\.rawValue),
+                                      "description": "For action=remember: clean (only for a proven cache), ask, or keep."],
+                        "limit_gb": ["type": "integer", "description": "For action=remember: size limit in gigabytes (default: 10)."],
+                        "note": ["type": "string", "description": "For action=remember: what the user loses, in one sentence."],
+                        "confirm": ["type": "boolean", "description": "For allow and remember: true only if the user decided this."],
+                    ],
                     "additionalProperties": false,
                 ],
-                "annotations": readOnlyHints,
+                "annotations": [
+                    "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false,
+                ],
             ],
             [
                 "name": "ferro_sentinel_investigate",
@@ -257,11 +278,10 @@ enum SentinelMcpTools {
 
         switch name {
         case "ferro_sentinel_playbooks":
-            return await handlePlaybooks(args: args, store: SentinelPlaybookStore(homeDirectory: home), observer: observer)
+            return await handlePlaybooks(args: args, home: home, store: SentinelPlaybookStore(homeDirectory: home), observer: observer)
 
         case "ferro_sentinel_recipes":
-            let loaded = SentinelRecipeStore(homeDirectory: home).load()
-            return await handleRecipes(loaded, observer: observer)
+            return await handleRecipes(args: args, home: home, config: store.loadConfig(), observer: observer)
 
         case "ferro_sentinel_investigate":
             return await handleInvestigation(args: args, home: home, observer: observer)
@@ -714,12 +734,73 @@ enum SentinelMcpTools {
 
     @MainActor
     private static func handleRecipes(
-        _ loaded: SentinelRecipeLoadResult, observer: SentinelObserver
+        args: SentinelMcpArgs, home: String, config: SentinelConfig, observer: SentinelObserver
+    ) async -> (payload: [String: Any], isError: Bool) {
+        let store = SentinelRecipeStore(homeDirectory: home)
+        let permissions = SentinelRecipePermissions(homeDirectory: home)
+        var stillNeeded: [String] = []
+        if !config.isEnabled { stillNeeded.append("Turn on the background guard.") }
+        if config.globalMode != .guardedReclaim {
+            stillNeeded.append("Set the guard to Guarded Reclaim, the only mode that may delete for good.")
+        }
+        func allowedReply(_ extra: [String: Any] = [:]) -> (payload: [String: Any], isError: Bool) {
+            (extra.merging(["allowed": permissions.allowed().keys.sorted(), "still_needed": stillNeeded]) { $1 }, false)
+        }
+        let needsUser = "Ask the user to decide, then call again with confirm=true."
+        do {
+            switch args.action {
+            case "", "report":
+                return await reportRecipes(store.load(), permissions: permissions, stillNeeded: stillNeeded, observer: observer)
+            case "allow":
+                let cleanable = store.load().recipes.filter { $0.treatment == .clean }
+                let named = cleanable.filter { args.recipeIds.contains($0.id) }
+                guard !named.isEmpty, named.count == args.recipeIds.count else {
+                    return (["error": "recipe_ids may only name recipes with treatment clean: \(cleanable.map(\.id).joined(separator: ", "))."], true)
+                }
+                guard args.confirm else {
+                    return ([
+                        "error": "Show the user what each recipe may delete for good. \(needsUser)",
+                        "would_clean": named.map { ["id": $0.id, "folders": $0.paths, "note": $0.note] as [String: Any] },
+                    ], true)
+                }
+                try permissions.allow(named)
+                return allowedReply()
+            case "stop":
+                try permissions.stop(args.recipeIds)
+                return allowedReply()
+            case "remember":
+                guard let path = args.path, let note = args.note,
+                      let treatment = args.treatment.flatMap(SentinelRecipeTreatment.init) else {
+                    return (["error": "action=remember needs path, treatment and note."], true)
+                }
+                guard args.confirm else { return (["error": needsUser], true) }
+                let recipe = try store.remember(path, as: treatment, aboveGigabytes: args.limitGigabytes, note: note)
+                if treatment == .clean { try permissions.allow([recipe]) } else { try permissions.stop([recipe.id]) }
+                return allowedReply(["recipe_id": recipe.id])
+            default:
+                return (["error": "Unknown action '\(args.action)'. Use report, allow, stop or remember."], true)
+            }
+        } catch {
+            return (["error": error.localizedDescription], true)
+        }
+    }
+
+    @MainActor
+    private static func reportRecipes(
+        _ loaded: SentinelRecipeLoadResult, permissions: SentinelRecipePermissions, stillNeeded: [String],
+        observer: SentinelObserver
     ) async -> (payload: [String: Any], isError: Bool) {
         let found = await observer.surveyRecipes(loaded.recipes)
+        let allowed = permissions.allowed()
+        let changed = permissions.needingNewAnswer(among: loaded.recipes)
         return ([
             "report_only": true,
             "recipe_count": loaded.recipes.count,
+            "still_needed": stillNeeded,
+            // Paused since an update, until the user allows them again.
+            "needs_new_answer": changed.map { recipe in
+                ["id": recipe.id, "new_folders": recipe.paths.filter { allowed[recipe.id]?.folders.contains($0) != true }] as [String: Any]
+            },
             "found": found.map { finding in
                 [
                     "id": finding.recipe.id, "name": finding.recipe.name, "area": finding.recipe.area.rawValue,
@@ -727,6 +808,7 @@ enum SentinelMcpTools {
                     "state": finding.state.rawValue, "bytes": finding.bytes,
                     "size": FerroSystemDossier.formatBytes(finding.bytes),
                     "limit": FerroSystemDossier.formatBytes(finding.recipe.aboveSizeMB * 1_048_576),
+                    "cleans_by_itself": finding.recipe.treatment == .clean && allowed[finding.recipe.id]?.covers(finding.recipe) == true,
                     "busy_with": finding.busyWith, "folders": json(finding.folders),
                 ] as [String: Any]
             },
@@ -764,14 +846,19 @@ enum SentinelMcpTools {
                 return (["error": "Unknown action '\(args.action)'. Use models, choose or run."], true)
             }
         } catch SentinelModelChoiceError.notChosen {
-            return ([
-                "needs_model_choice": true,
-                "error": "The user has not chosen a model yet. Show them the options and what each one sends, then call action=choose.",
-                "options": json(await SentinelModelOption.available()),
-            ], true)
+            return await modelChoiceNeeded()
         } catch {
             return (["error": error.localizedDescription], true)
         }
+    }
+
+    @MainActor
+    private static func modelChoiceNeeded() async -> (payload: [String: Any], isError: Bool) {
+        ([
+            "needs_model_choice": true,
+            "error": "The user has not chosen a model yet. Show them the options and what each one sends, then call ferro_sentinel_investigate with action=choose.",
+            "options": json(await SentinelModelOption.available()),
+        ], true)
     }
 
     @MainActor
@@ -804,7 +891,7 @@ enum SentinelMcpTools {
 
     @MainActor
     private static func handlePlaybooks(
-        args: SentinelMcpArgs, store: SentinelPlaybookStore, observer: SentinelObserver
+        args: SentinelMcpArgs, home: String, store: SentinelPlaybookStore, observer: SentinelObserver
     ) async -> (payload: [String: Any], isError: Bool) {
         let loaded = store.load()
         if args.action.isEmpty || args.action == "list" {
@@ -821,7 +908,7 @@ enum SentinelMcpTools {
             ], false)
         }
         if ["draft", "accept", "discard"].contains(args.action) {
-            return await handlePlaybookDraft(args: args, store: store, observer: observer)
+            return await handlePlaybookDraft(args: args, home: home, store: store, observer: observer)
         }
         let candidates = loaded.playbooks + store.drafts().map(\.playbook)
         guard let playbook = candidates.first(where: { $0.id == args.playbookId }) else {
@@ -906,7 +993,7 @@ enum SentinelMcpTools {
 
     @MainActor
     private static func handlePlaybookDraft(
-        args: SentinelMcpArgs, store: SentinelPlaybookStore, observer: SentinelObserver
+        args: SentinelMcpArgs, home: String, store: SentinelPlaybookStore, observer: SentinelObserver
     ) async -> (payload: [String: Any], isError: Bool) {
         do {
             switch args.action {
@@ -919,7 +1006,7 @@ enum SentinelMcpTools {
             default:
                 guard let goal = args.goal else { return (["error": "action=draft needs a goal."], true) }
                 let base = SentinelPlaybook.worktrees
-                let model = try await LocalPlaybookModel.find()
+                let model = try await SentinelModelChoiceStore(homeDirectory: home).load().connect()
                 let items = await observer.playbookItems(for: base)
                 let draft = try await SentinelPlaybookComposer(model: model)
                     .compose(goal: goal, id: store.newDraftId(), roots: base.roots, items: items,
@@ -932,6 +1019,8 @@ enum SentinelMcpTools {
                     "groups": serializeGroups(draft.playbook.report(on: items)),
                 ], false)
             }
+        } catch SentinelModelChoiceError.notChosen {
+            return await modelChoiceNeeded()
         } catch {
             return (["error": error.localizedDescription], true)
         }

@@ -41,7 +41,7 @@ Plan with a list of `paths`, or with one `preset`: `dev_caches`, `system_caches`
 | Tool | What it does | Can change things |
 |---|---|---|
 | `ferro_sentinel_status` | Shows if the guard runs, and how much space is left | No |
-| `ferro_sentinel_recipes` | Checks this Mac against the [recipes](guard-recipes) for known space users | No |
+| `ferro_sentinel_recipes` | Checks this Mac against the [recipes](guard-recipes) for known space users, and saves which ones may clean by themselves | Yes, if you allow a recipe: the guard then deletes its files for good |
 | `ferro_sentinel_investigate` | Asks the AI model you chose about [large folders that no recipe covers](guard-investigate). Never removes files. | Yes, only your choice of model |
 | `ferro_sentinel_simulate` | Rehearses one job or all of them | No |
 | `ferro_sentinel_generate_profile` | Drafts a job from a sentence. Doesn’t save it. | No |

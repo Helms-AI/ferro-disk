@@ -26,7 +26,7 @@ The guard sends a macOS notification when a job finds something or space runs lo
 
 The mode at the top is the most that any job may do. A job can be set lower, never higher.
 
-> Guarded Reclaim is the one place where FerroDisk deletes without the Trash. Use it only for caches that your tools can rebuild. Jobs that run a tool’s own cleaner, such as `docker builder prune` or `brew cleanup`, also delete for good.
+> Guarded Reclaim is the one place where FerroDisk deletes without the Trash. Use it only for caches that your tools can rebuild. Jobs that run a tool’s own cleaner, such as `docker builder prune` or `brew cleanup`, also delete for good. So do the [recipes you allow](guard-recipes#let-a-recipe-clean-by-itself).
 
 ## Try a job first
 

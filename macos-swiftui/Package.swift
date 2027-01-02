@@ -77,7 +77,7 @@ let package = Package(
         ),
         .testTarget(
             name: "FerroDiskSentinelTests",
-            dependencies: ["FerroDiskSentinel", "FerroDiskScanner", "FerroDiskAcp"]
+            dependencies: ["FerroDiskSentinel", "FerroDiskScanner", "FerroDiskAcp", "FerroDiskIdentity"]
         ),
     ]
 )

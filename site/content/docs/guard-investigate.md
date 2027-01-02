@@ -14,6 +14,8 @@ The investigator asks an AI model, and it doesn’t run until you choose one. Th
 | Claude Haiku | The facts below, sent to Anthropic | Counts toward your Claude Code usage |
 | GPT-6 Luna | The facts below and your global `AGENTS.md` file, sent to OpenAI | Counts toward your Codex usage |
 
+The same model writes playbook drafts. It then gets your goal and folder counts, not paths or names.
+
 Your choice is saved in `~/.config/ferrodisk/sentinel/model.json`. To change it, ask your agent to choose another model.
 
 ## What the model sees
@@ -42,3 +44,7 @@ The model picks one of four suggestions. FerroDisk changes the first two to `ask
 Both also need a confident answer, a folder that nothing is using, and a folder that is unexplained as a whole. `changed_because` gives the reason for a change.
 
 The descriptions come from an AI model and can be wrong. Check a folder yourself before you remove it.
+
+## Next
+
+[Save your decision](guard-recipes#save-your-decision-about-a-folder), so FerroDisk doesn’t ask about the folder again.

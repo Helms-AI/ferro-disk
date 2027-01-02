@@ -8,13 +8,13 @@ public protocol PlaybookModel: Sendable {
 
 public enum PlaybookModelError: Error, Equatable, Sendable, LocalizedError {
     case notRunning
-    case noSuitableModel
+    case notInstalled(String)
     case failed(String)
 
     public var errorDescription: String? {
         switch self {
         case .notRunning: return "Ollama is not running on this Mac."
-        case .noSuitableModel: return "Ollama has no local model that can write a playbook."
+        case .notInstalled(let name): return "Ollama has no local model named \(name). Choose another model."
         case .failed(let reason): return "The model failed: \(reason)"
         }
     }
@@ -55,16 +55,9 @@ public struct LocalPlaybookModel: PlaybookModel {
 
     public let name: String
 
-    /// Uses `preferred` if it is installed and local. Otherwise takes the
-    /// largest model that fits in 40% of memory: small ones write poor plans.
-    public static func find(
-        preferred: String? = ProcessInfo.processInfo.environment["FERRODISK_PLAYBOOK_MODEL"]
-    ) async throws -> LocalPlaybookModel {
-        let models = try await listing()
-        let limit = Int64(Double(ProcessInfo.processInfo.physicalMemory) * 0.4)
-        guard let name = choose(from: models, preferred: preferred, sizeLimit: limit) else {
-            throw PlaybookModelError.noSuitableModel
-        }
+    /// Connects to a model the user chose, if it is installed and local.
+    public static func find(named name: String) async throws -> LocalPlaybookModel {
+        guard try await installed().contains(name) else { throw PlaybookModelError.notInstalled(name) }
         return LocalPlaybookModel(name: name)
     }
 
@@ -83,18 +76,11 @@ public struct LocalPlaybookModel: PlaybookModel {
         return listing.models
     }
 
-    private static func localOnly(_ models: [Listing.Model]) -> [Listing.Model] {
+    static func localOnly(_ models: [Listing.Model]) -> [Listing.Model] {
         models.filter { model in
             model.remoteHost == nil && model.remoteModel == nil && !model.name.hasSuffix("cloud")
                 && (model.size ?? 0) > 0 && model.capabilities?.contains("completion") != false
         }
-    }
-
-    static func choose(from models: [Listing.Model], preferred: String?, sizeLimit: Int64) -> String? {
-        let local = localOnly(models)
-        if let preferred, !preferred.isEmpty { return local.first { $0.name == preferred }?.name }
-        return local.filter { ($0.size ?? 0) <= sizeLimit }
-            .max { ($0.size ?? 0, $1.name) < ($1.size ?? 0, $0.name) }?.name
     }
 
     public func reply(system: String, user: String, schema: Data) async throws -> String {

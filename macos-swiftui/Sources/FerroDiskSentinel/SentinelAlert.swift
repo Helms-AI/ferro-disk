@@ -45,6 +45,27 @@ public actor SentinelAlertDesk {
         }
     }
 
+    public func report(_ cleanups: [SentinelRecipeCleanup]) {
+        for cleanup in cleanups {
+            let body = cleanup.problems.first.map { "Could not clean up everything. \($0)" }
+                ?? "Cleaned up about \(Self.size(cleanup.freedBytes))."
+            presenter.present(SentinelAlert(title: cleanup.recipeName, body: body))
+        }
+    }
+
+    /// An update gave an allowed recipe more to delete.
+    public func askAgain(about recipes: [SentinelRecipe], now: Date = Date()) async {
+        for recipe in recipes {
+            let key = "changed-recipe|\(recipe.id)"
+            if let last = await cooldownLedger.lastRunDate(forProfileId: key),
+               now.timeIntervalSince(last) < 7 * 86_400 { continue }
+            await cooldownLedger.recordRun(forProfileId: key, at: now)
+            presenter.present(SentinelAlert(
+                title: recipe.name,
+                body: "Automatic cleanup is paused, because this recipe now cleans something new. Ask your agent to show it."))
+        }
+    }
+
     public func reportLowSpace(
         _ headroom: SentinelHeadroomStatus?, profiles: [SentinelJobProfile], now: Date = Date()
     ) async {

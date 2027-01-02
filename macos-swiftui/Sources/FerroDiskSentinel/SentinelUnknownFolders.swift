@@ -48,6 +48,55 @@ public struct SentinelUnknownFolder: Codable, Sendable, Equatable {
     }
 }
 
+extension SentinelUnknownFolder {
+    static let cacheProofs: Set<Evidence> = [.cacheTag, .buildOutput, .cacheFolder]
+
+    /// Facts that show the contents can be made or downloaded again.
+    static func cacheEvidence(of path: String, homeDirectory home: String) -> Set<Evidence> {
+        var evidence: Set<Evidence> = []
+        let parent = URL(fileURLWithPath: path).deletingLastPathComponent().path
+        if let tag = FileHandle(forReadingAtPath: path + "/CACHEDIR.TAG") {
+            if (try? tag.read(upToCount: 43)) == Data("Signature: 8a477f597d28d172789f06886806bc55".utf8) {
+                evidence.insert(.cacheTag)
+            }
+            try? tag.close()
+        }
+        if ["\(home)/Library/Caches", "\(home)/.cache", "/Library/Caches"].contains(parent) { evidence.insert(.cacheFolder) }
+        if isNamedLikeBuildOutput(path), hasProjectFile(parent), git(["check-ignore", "-q", path], in: parent) {
+            evidence.insert(.buildOutput)
+        }
+        return evidence
+    }
+
+    /// Git also ignores private data, databases and other worktrees.
+    private static func isNamedLikeBuildOutput(_ path: String) -> Bool {
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        return name.hasPrefix("cmake-build-") || [
+            ".build", "build", "_build", "target", "dist", "out", "DerivedData", ".gradle", "node_modules", "Pods", "deps",
+            ".next", ".nuxt", ".svelte-kit", ".angular", ".turbo", ".parcel-cache", ".cache", "__pycache__", ".tox", ".venv",
+            "venv", "coverage",
+        ].contains(name)
+    }
+
+    private static func hasProjectFile(_ folder: String) -> Bool {
+        ["Package.swift", "package.json", "Cargo.toml", "go.mod", "pyproject.toml", "pom.xml", "build.gradle",
+         "build.gradle.kts", "CMakeLists.txt", "Makefile", "Gemfile", "composer.json", "mix.exs"]
+            .contains { FileManager.default.fileExists(atPath: "\(folder)/\($0)") }
+    }
+
+    static func git(_ arguments: [String], in folder: String) -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.arguments = ["--no-optional-locks", "-C", folder] + arguments
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return false }
+        process.waitUntilExit()
+        return process.terminationStatus == 0
+    }
+}
+
 /// Walks the saved index from large folders down to the ones that hold the
 /// space, and leaves out everything a recipe already explains.
 public struct SentinelUnknownFolderFinder: Sendable {
@@ -92,7 +141,7 @@ public struct SentinelUnknownFolderFinder: Sendable {
             found.append(SentinelUnknownFolder(path: path, bytes: bytes, fileCount: files, evidence: [.personal]))
             return
         }
-        let proof = cacheEvidence(path)
+        let proof = SentinelUnknownFolder.cacheEvidence(of: path, homeDirectory: home)
         let children = listing(path)?.children ?? []
         var explained: Int64 = 0
         var rest: [IndexedFolderSlice] = []
@@ -132,27 +181,6 @@ public struct SentinelUnknownFolderFinder: Sendable {
             .contains(URL(fileURLWithPath: path).pathExtension.lowercased())
     }
 
-    /// Facts that show the contents can be made or downloaded again.
-    private func cacheEvidence(_ path: String) -> Set<SentinelUnknownFolder.Evidence> {
-        var evidence: Set<SentinelUnknownFolder.Evidence> = []
-        let parent = URL(fileURLWithPath: path).deletingLastPathComponent().path
-        if let tag = FileHandle(forReadingAtPath: path + "/CACHEDIR.TAG") {
-            if (try? tag.read(upToCount: 43)) == Data("Signature: 8a477f597d28d172789f06886806bc55".utf8) {
-                evidence.insert(.cacheTag)
-            }
-            try? tag.close()
-        }
-        if ["\(home)/Library/Caches", "\(home)/.cache", "/Library/Caches"].contains(parent) { evidence.insert(.cacheFolder) }
-        if hasProjectFile(parent), git(["check-ignore", "-q", path], in: parent) { evidence.insert(.buildOutput) }
-        return evidence
-    }
-
-    private func hasProjectFile(_ folder: String) -> Bool {
-        ["Package.swift", "package.json", "Cargo.toml", "go.mod", "pyproject.toml", "pom.xml", "build.gradle",
-         "build.gradle.kts", "CMakeLists.txt", "Makefile", "Gemfile", "composer.json", "mix.exs"]
-            .contains { FileManager.default.fileExists(atPath: "\(folder)/\($0)") }
-    }
-
     private func repositoryEvidence(
         _ path: String, children: [IndexedFolderSlice]
     ) -> Set<SentinelUnknownFolder.Evidence> {
@@ -163,19 +191,7 @@ public struct SentinelUnknownFolderFinder: Sendable {
             return names.prefix(200).contains { holdsRepository("\(folder)/\($0)", depth: depth - 1) }
         }
         if holdsRepository(path, depth: 2) { return [.repository] }
-        return git(["rev-parse", "--is-inside-work-tree"], in: path) ? [.trackedProject] : []
-    }
-
-    private func git(_ arguments: [String], in folder: String) -> Bool {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.arguments = ["--no-optional-locks", "-C", folder] + arguments
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return false }
-        process.waitUntilExit()
-        return process.terminationStatus == 0
+        return SentinelUnknownFolder.git(["rev-parse", "--is-inside-work-tree"], in: path) ? [.trackedProject] : []
     }
 
     /// Days since the folder or anything directly inside it changed.
