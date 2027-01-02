@@ -1,0 +1,9 @@
+schema_version = 1
+id = "android"
+name = "Android build cache"
+area = "tools"
+treatment = "clean"
+above_size_mb = 5120
+rules = ["dev.android-user-cache"]
+busy = ["gradle", "java"]
+note = "Android Studio rebuilds the results. The next build is slower."

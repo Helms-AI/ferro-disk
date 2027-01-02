@@ -1,0 +1,8 @@
+schema_version = 1
+id = "npx"
+name = "npx tools"
+area = "languages"
+treatment = "ask"
+above_size_mb = 5120
+rules = ["dev.npx-cache"]
+note = "Tools started with npx, such as MCP servers, download again the next time they start."

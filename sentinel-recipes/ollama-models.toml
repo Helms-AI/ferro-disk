@@ -1,0 +1,9 @@
+schema_version = 1
+id = "ollama-models"
+name = "Ollama models"
+area = "ai"
+treatment = "ask"
+above_size_mb = 51200
+paths = ["~/.ollama/models"]
+busy = ["ollama"]
+note = "You can download public models again. Models you created yourself are lost."

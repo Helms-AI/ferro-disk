@@ -1,0 +1,10 @@
+schema_version = 1
+id = "homebrew"
+name = "Homebrew"
+area = "tools"
+treatment = "clean"
+above_size_mb = 5120
+rules = ["dev.homebrew-cache"]
+busy = ["brew"]
+cleaner = "brew_cleanup"
+note = "Homebrew removes old versions and downloads. Installed apps stay."

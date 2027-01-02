@@ -20,6 +20,7 @@ final class FerroDiskMcpServerTests: XCTestCase {
         "ferro_memory_manage",
         "ferro_sentinel_status",
         "ferro_sentinel_playbooks",
+        "ferro_sentinel_recipes",
         "ferro_sentinel_profiles",
         "ferro_sentinel_simulate",
         "ferro_sentinel_generate_profile",
@@ -485,5 +486,41 @@ final class FerroDiskMcpServerTests: XCTestCase {
         let svcStatus = try parsePayload(byId, 9)
         XCTAssertFalse(svcStatus.isError)
         XCTAssertNotNil(svcStatus.json["service_status"])
+    }
+
+    func testRecipesReportKnownFoldersAndRemoveNothing() throws {
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ferro_mcp_recipes_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let module = home.appendingPathComponent("Library/Caches/go-build/00/entry")
+        let custom = home.appendingPathComponent(".config/ferrodisk/sentinel/recipes/broken.toml")
+        for file in [module, custom] {
+            try FileManager.default.createDirectory(
+                at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try "x".write(to: file, atomically: true, encoding: .utf8)
+        }
+        let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let replies = try runSession(
+            binary: try locateMcpBinary(),
+            messages: [["jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                        "params": ["name": "ferro_sentinel_recipes", "arguments": [String: Any]()]]],
+            extraEnv: [
+                "FERRODISK_SENTINEL_HOME": home.path,
+                "FERRODISK_SENTINEL_RECIPES_DIR": repository.appendingPathComponent("sentinel-recipes").path,
+                "FERRODISK_RULES_DIR": repository.appendingPathComponent("rules/filesystem/macos").path,
+            ])
+        let result = try XCTUnwrap(replies[1]?["result"] as? [String: Any])
+        XCTAssertNotEqual(result["isError"] as? Bool, true)
+        let text = try XCTUnwrap((result["content"] as? [[String: Any]])?.first?["text"] as? String)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+
+        XCTAssertEqual(payload["report_only"] as? Bool, true)
+        XCTAssertGreaterThan(try XCTUnwrap(payload["recipe_count"] as? Int), 30)
+        let found = try XCTUnwrap(payload["found"] as? [[String: Any]])
+        XCTAssertEqual(found.map { $0["id"] as? String }, ["go"])
+        XCTAssertEqual(found.first?["state"] as? String, "unmeasured", "There is no saved index in this home")
+        XCTAssertEqual((payload["rejected_files"] as? [Any])?.count, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: module.path))
     }
 }

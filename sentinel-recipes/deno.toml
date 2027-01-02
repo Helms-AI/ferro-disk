@@ -1,0 +1,9 @@
+schema_version = 1
+id = "deno"
+name = "Deno"
+area = "languages"
+treatment = "clean"
+above_size_mb = 5120
+rules = ["dev.deno-cache"]
+busy = ["deno"]
+note = "Deno downloads modules again. The next run needs a connection."

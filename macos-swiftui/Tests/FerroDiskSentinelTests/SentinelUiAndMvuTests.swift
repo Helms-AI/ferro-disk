@@ -246,6 +246,7 @@ final class SentinelUiAndMvuTests: XCTestCase {
 private struct StubNoOpenHandlesProbe: SentinelProcessProbe {
     func openHandleHolder(forPath path: String) -> String? { nil }
     func activeBuildProcesses() -> [String] { [] }
+    func runningPrograms(named names: Set<String>) -> [String] { [] }
     func hasMountedDiskImage(underPath path: String) -> Bool { false }
 }
 

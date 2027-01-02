@@ -20,6 +20,7 @@ public enum SentinelGitWorktreeState: Sendable, Equatable {
 public protocol SentinelProcessProbe: Sendable {
     func openHandleHolder(forPath path: String) -> String?
     func activeBuildProcesses() -> [String]
+    func runningPrograms(named names: Set<String>) -> [String]
     func hasMountedDiskImage(underPath path: String) -> Bool
     /// One reading of every path in use, for checking many candidates.
     func openPathSnapshot() -> SentinelOpenPathSnapshot?
@@ -237,13 +238,19 @@ public struct DarwinProcessProbe: SentinelProcessProbe {
         openPathSnapshot()?.holder(forPath: path)
     }
 
+    /// FerroDisk keeps folders open to watch them for changes.
+    static func countsAsUse(process: String?, isFolder: Bool) -> Bool {
+        !(isFolder && process?.lowercased().hasPrefix("ferrodisk") == true)
+    }
+
     /// Open files and working directories. The kernel reports resolved paths,
     /// such as /private/var for /var.
     public func openPathSnapshot() -> SentinelOpenPathSnapshot? {
         let selfPid = getpid()
         var holders: [String: String] = [:]
         for pid in Self.liveProcessIds() where pid > 1 && pid != selfPid {
-            let holder = "\(processName(pid: pid) ?? "pid-\(pid)")(pid=\(pid))"
+            let name = processName(pid: pid)
+            let holder = "\(name ?? "pid-\(pid)")(pid=\(pid))"
 
             var directories = proc_vnodepathinfo()
             if proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &directories,
@@ -264,6 +271,8 @@ public struct DarwinProcessProbe: SentinelProcessProbe {
                 var info = vnode_fdinfowithpath()
                 guard proc_pidfdinfo(pid, descriptor.proc_fd, PROC_PIDFDVNODEPATHINFO, &info,
                                      Int32(MemoryLayout<vnode_fdinfowithpath>.size)) > 0 else { continue }
+                let isFolder = info.pvip.vip_vi.vi_stat.vst_mode & S_IFMT == S_IFDIR
+                guard Self.countsAsUse(process: name, isFolder: isFolder) else { continue }
                 let path = Self.string(from: &info.pvip.vip_path)
                 if !path.isEmpty { holders[path] = holder }
             }
@@ -276,14 +285,11 @@ public struct DarwinProcessProbe: SentinelProcessProbe {
     }
 
     public func activeBuildProcesses() -> [String] {
-        var found: Set<String> = []
+        runningPrograms(named: Self.guardedBuildNames)
+    }
 
-        for pid in Self.liveProcessIds() where pid > 1 {
-            if let name = processName(pid: pid), Self.guardedBuildNames.contains(name) {
-                found.insert(name)
-            }
-        }
-        return found.sorted()
+    public func runningPrograms(named names: Set<String>) -> [String] {
+        names.intersection(Self.liveProcessIds().filter { $0 > 1 }.compactMap(processName)).sorted()
     }
 
     public func hasMountedDiskImage(underPath path: String) -> Bool {

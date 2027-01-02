@@ -1,0 +1,9 @@
+schema_version = 1
+id = "gradle"
+name = "Gradle"
+area = "languages"
+treatment = "clean"
+above_size_mb = 15360
+rules = ["dev.gradle-cache"]
+busy = ["gradle", "java"]
+note = "Gradle downloads packages again. The next build is slower."

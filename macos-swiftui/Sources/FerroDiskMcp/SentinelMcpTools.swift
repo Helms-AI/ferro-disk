@@ -58,6 +58,7 @@ enum SentinelMcpTools {
         "ferro_sentinel_proposals",
         "ferro_sentinel_service",
         "ferro_sentinel_playbooks",
+        "ferro_sentinel_recipes",
     ]
 
     static func toolDefinitions() -> [[String: Any]] {
@@ -193,6 +194,16 @@ enum SentinelMcpTools {
                 ],
                 "annotations": guardedMutationHints,
             ],
+            [
+                "name": "ferro_sentinel_recipes",
+                "description": "Check this Mac against Sentinel's recipes: known things that fill a disk, such as package caches, build data, AI models, virtual machines and backups. Shows each one's size, its limit, what is using it, and what the user would lose. Report-only: nothing is removed.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [String: Any](),
+                    "additionalProperties": false,
+                ],
+                "annotations": readOnlyHints,
+            ],
         ]
     }
 
@@ -217,6 +228,10 @@ enum SentinelMcpTools {
         switch name {
         case "ferro_sentinel_playbooks":
             return await handlePlaybooks(args: args, store: SentinelPlaybookStore(homeDirectory: home), observer: observer)
+
+        case "ferro_sentinel_recipes":
+            let loaded = SentinelRecipeStore(homeDirectory: home).load()
+            return await handleRecipes(loaded, observer: observer)
 
         case "ferro_sentinel_status":
             let config = store.loadConfig()
@@ -660,6 +675,30 @@ enum SentinelMcpTools {
         default:
             return (["error": "Unknown service action: \(action)"], true)
         }
+    }
+
+    // MARK: - Recipes
+
+    @MainActor
+    private static func handleRecipes(
+        _ loaded: SentinelRecipeLoadResult, observer: SentinelObserver
+    ) async -> (payload: [String: Any], isError: Bool) {
+        let found = await observer.surveyRecipes(loaded.recipes)
+        return ([
+            "report_only": true,
+            "recipe_count": loaded.recipes.count,
+            "found": found.map { finding in
+                [
+                    "id": finding.recipe.id, "name": finding.recipe.name, "area": finding.recipe.area.rawValue,
+                    "treatment": finding.recipe.treatment.rawValue, "note": finding.recipe.note,
+                    "state": finding.state.rawValue, "bytes": finding.bytes,
+                    "size": FerroSystemDossier.formatBytes(finding.bytes),
+                    "limit": FerroSystemDossier.formatBytes(finding.recipe.aboveSizeMB * 1_048_576),
+                    "busy_with": finding.busyWith, "folders": json(finding.folders),
+                ] as [String: Any]
+            },
+            "rejected_files": loaded.rejected.map { ["file": $0.filePath, "reason": $0.reason] },
+        ], loaded.recipes.isEmpty)
     }
 
     // MARK: - Playbooks

@@ -1,7 +1,7 @@
 [
   { "title": "Start", "pages": ["install", "first-cleanup", "permissions"] },
   { "title": "Find the space", "pages": ["disk-map", "large-files", "duplicates", "developer-files"] },
-  { "title": "Keep it clear", "pages": ["guard", "guard-profiles", "memory"] },
+  { "title": "Keep it clear", "pages": ["guard", "guard-profiles", "guard-recipes", "memory"] },
   { "title": "Coding agents", "pages": ["agents", "agent-tools"] },
   { "title": "Look up", "pages": ["safety", "settings", "speed", "limits"] }
 ]

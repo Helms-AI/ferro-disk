@@ -1,0 +1,8 @@
+schema_version = 1
+id = "maven"
+name = "Maven"
+area = "languages"
+treatment = "ask"
+above_size_mb = 15360
+rules = ["dev.maven-cache"]
+note = "Maven downloads public packages again, but packages you installed locally are lost."

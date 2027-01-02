@@ -1,0 +1,9 @@
+schema_version = 1
+id = "dotnet"
+name = ".NET packages"
+area = "languages"
+treatment = "clean"
+above_size_mb = 15360
+rules = ["dev.nuget-cache"]
+busy = ["dotnet"]
+note = "NuGet downloads packages again. The next build needs a connection."

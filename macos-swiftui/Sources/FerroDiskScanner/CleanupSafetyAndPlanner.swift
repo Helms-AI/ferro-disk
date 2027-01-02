@@ -16,6 +16,10 @@ public enum FerroSafetyPolicy {
         "/var/vm",
     ]
 
+    public static func isSystemPath(_ path: String) -> Bool {
+        protectedPrefixes.contains { path == $0 || path.hasPrefix($0 + "/") }
+    }
+
     public static func blockReason(
         for rawPath: String,
         homeDirectory: String = NSHomeDirectory(),
@@ -58,7 +62,7 @@ public enum FerroSafetyPolicy {
             if candidate == stdTrash {
                 return "Trash root folder cannot be removed directly"
             }
-            if protectedPrefixes.contains(where: { candidate == $0 || candidate.hasPrefix($0 + "/") }) {
+            if isSystemPath(candidate) {
                 return "Protected macOS system path"
             }
         }
