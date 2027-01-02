@@ -38,7 +38,7 @@ struct FerroBundledAssetIcon: View {
 
 // MARK: - Shared Pure Scope & Formatting Helpers
 
-private func compactDisplayPath(_ path: String) -> String {
+func compactDisplayPath(_ path: String) -> String {
     let home = NSHomeDirectory()
     if path == home { return "Home (~)" }
     if path.hasPrefix(home + "/") {
@@ -72,9 +72,9 @@ private func fallbackScopeLabel(_ path: String) -> String {
 private func duplicateMinSizeLabel(_ minKB: Int) -> String {
     if minKB >= 1024 {
         let mb = minKB / 1024
-        return "≥ \(mb) MB"
+        return "\(mb) MB or more"
     }
-    return "≥ \(minKB) KB"
+    return "\(minKB) KB or more"
 }
 
 // MARK: - Screen 01: AI Core (Live Conversational Command Studio)
@@ -87,8 +87,8 @@ struct AiCommandStudioScreen: View {
     @State private var autoFollowStream: Bool = true
 
     private static let guardModeOptions: [ThemedMenuOption<Bool>] = [
-        ThemedMenuOption(value: false, label: "Read-only"),
-        ThemedMenuOption(value: true, label: "Propose"),
+        ThemedMenuOption(value: false, label: "Read only"),
+        ThemedMenuOption(value: true, label: "Suggest"),
     ]
 
     private var providerOptions: [ThemedMenuOption<String>] {
@@ -192,7 +192,7 @@ struct AiCommandStudioScreen: View {
                         .foregroundStyle(theme.textMuted)
                     Spacer()
                     if model.isProbingAiProviders {
-                        Text("Probing…")
+                        Text("Looking for agents…")
                             .font(theme.monoFont(11))
                             .foregroundStyle(theme.textMuted)
                     }
@@ -204,7 +204,7 @@ struct AiCommandStudioScreen: View {
                             autoFollowStream.toggle()
                         }
                     }
-                    SecondaryActionButton(title: "New Session", icon: "plus") {
+                    SecondaryActionButton(title: "New chat", icon: "plus") {
                         expandedThinkingIds.removeAll()
                         autoFollowStream = true
                         model.resetAiSession(clearMessages: true)
@@ -219,9 +219,9 @@ struct AiCommandStudioScreen: View {
                 if !model.aiPlanEntries.isEmpty {
                     SurfacePanel(padding: theme.spaceMd) {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("EXECUTION PLAN")
-                                .font(theme.monoFont(10.5, weight: .medium))
-                                .foregroundStyle(theme.textMuted)
+                            Text("Plan")
+                                .font(theme.bodyFont(12.5, weight: .semibold))
+                                .foregroundStyle(theme.textPrimary)
                             ForEach(model.aiPlanEntries) { entry in
                                 HStack(spacing: theme.spaceSm) {
                                     Image(systemName: planIcon(for: entry.status))
@@ -310,7 +310,7 @@ struct AiCommandStudioScreen: View {
                                 options: voiceOptions,
                                 icon: "waveform",
                                 fallbackLabel: model.activeDetectiveVoiceLabel,
-                                width: 172
+                                width: 200
                             ) { model.setVoiceBinding($0, for: .detectiveChat) }
 
                             HStack(spacing: 6) {
@@ -344,11 +344,11 @@ struct AiCommandStudioScreen: View {
             // Live System Context Rail (scroll-safe on shorter viewports)
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: theme.spaceMd) {
-                    Text("LIVE SYSTEM CONTEXT").font(theme.monoFont(11, weight: .medium)).foregroundStyle(theme.textMuted)
+                    Text("What the AI can see").font(theme.bodyFont(13, weight: .semibold)).foregroundStyle(theme.textPrimary)
 
                 SurfacePanel(padding: 14) {
                     VStack(spacing: theme.spaceSm) {
-                        Text("Disk Pressure Gauge").font(theme.bodyFont(12, weight: .medium)).foregroundStyle(theme.textSecondary).frame(maxWidth: .infinity, alignment: .leading)
+                        Text("Disk in use").font(theme.bodyFont(12, weight: .medium)).foregroundStyle(theme.textSecondary).frame(maxWidth: .infinity, alignment: .leading)
                         Text(model.volume.percentLabel).font(theme.numericFont(30, weight: .bold)).foregroundStyle(theme.accent)
                         Text(model.volume.isKnown ? "\(model.volume.name) · \(model.formatBytes(model.volume.freeBytes)) free" : "Disk space unavailable").font(theme.monoFont(11)).foregroundStyle(theme.textMuted)
                     }
@@ -360,9 +360,9 @@ struct AiCommandStudioScreen: View {
                         Image(systemName: model.aiMutationsOn ? "exclamationmark.shield" : "lock.shield.fill")
                             .foregroundStyle(model.aiMutationsOn ? theme.warning : theme.success)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(model.aiMutationsOn ? "Approval-Gated Proposals" : "Read-Only Guard Active")
+                            Text(model.aiMutationsOn ? "It may suggest cleanups" : "It can only read")
                                 .font(theme.bodyFont(12.5, weight: .semibold)).foregroundStyle(theme.textPrimary)
-                            Text(model.aiMutationsOn ? "Every proposal requires your explicit click." : "Destructive requests are auto-declined.")
+                            Text(model.aiMutationsOn ? "Nothing happens until you approve it." : "FerroDisk refuses every change it asks for.")
                                 .font(theme.bodyFont(11)).foregroundStyle(theme.textMuted)
                         }
                     }
@@ -373,7 +373,7 @@ struct AiCommandStudioScreen: View {
                 SurfacePanel(padding: 14) {
                     VStack(alignment: .leading, spacing: theme.spaceSm) {
                         HStack(spacing: theme.spaceSm) {
-                            Text("High-Impact Findings")
+                            Text("Developer files")
                                 .font(theme.bodyFont(12, weight: .semibold))
                                 .foregroundStyle(theme.textSecondary)
                             Spacer()
@@ -382,7 +382,7 @@ struct AiCommandStudioScreen: View {
                             } label: {
                                 Text(model.isScanningDevFootprints ? "Scanning…" : "Rescan")
                                     .font(theme.monoFont(10.5, weight: .medium))
-                                    .foregroundStyle(model.isScanningDevFootprints ? theme.textMuted : theme.accent)
+                                    .foregroundStyle(model.isScanningDevFootprints ? theme.textMuted : theme.accentText)
                             }
                             .buttonStyle(.wholeArea)
                             .allowsHitTesting(!model.isScanningDevFootprints)
@@ -393,7 +393,7 @@ struct AiCommandStudioScreen: View {
                                 Text(model.formatBytes(report.reclaimableBytes))
                                     .font(theme.numericFont(22, weight: .bold))
                                     .foregroundStyle(theme.textPrimary)
-                                Text("reclaimable")
+                                Text("could be freed")
                                     .font(theme.monoFont(10.5))
                                     .foregroundStyle(theme.textMuted)
                             }
@@ -429,16 +429,16 @@ struct AiCommandStudioScreen: View {
                                     }
                                 }
                             } else {
-                                Text("No large rebuildable dev footprints detected.")
+                                Text("No large developer files found.")
                                     .font(theme.bodyFont(11))
                                     .foregroundStyle(theme.textMuted)
                             }
                         } else if model.isScanningDevFootprints {
-                            Text("Scanning worktrees, builds, VMs, and ML caches…")
+                            Text("Looking at worktrees, builds, virtual machines and AI models…")
                                 .font(theme.bodyFont(11.5))
                                 .foregroundStyle(theme.textMuted)
                         } else {
-                            Text("Detective scan queued on idle.")
+                            Text("Not measured yet.")
                                 .font(theme.bodyFont(11.5))
                                 .foregroundStyle(theme.textMuted)
                         }
@@ -448,13 +448,13 @@ struct AiCommandStudioScreen: View {
 
                 SurfacePanel(padding: 14) {
                     VStack(alignment: .leading, spacing: theme.spaceSm) {
-                        Text("Live Reclaimable Strata").font(theme.bodyFont(12, weight: .semibold)).foregroundStyle(theme.textSecondary)
+                        Text("Ticked in Deep Cleanup").font(theme.bodyFont(12, weight: .semibold)).foregroundStyle(theme.textSecondary)
                         Text(model.formatBytes(stagedReclaimBytes))
                             .font(theme.numericFont(24, weight: .bold)).foregroundStyle(theme.textPrimary)
                         Divider().overlay(theme.borderSubtle)
                         let rows = model.selectedStrataSummary
                         if rows.isEmpty {
-                            Text("No reclaimable strata selected")
+                            Text("Nothing is ticked")
                                 .font(theme.bodyFont(11.5))
                                 .foregroundStyle(theme.textMuted)
                         } else {
@@ -478,7 +478,7 @@ struct AiCommandStudioScreen: View {
                         )
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
-                                Text("Detective MCP Server")
+                                Text("Tools for coding agents")
                                     .font(theme.bodyFont(12, weight: .semibold))
                                     .foregroundStyle(theme.textPrimary)
                                 Spacer(minLength: 4)
@@ -487,18 +487,18 @@ struct AiCommandStudioScreen: View {
                                 } label: {
                                     Text(model.isSyncingMcpHarnesses ? "Syncing…" : "Sync")
                                         .font(theme.monoFont(10.5, weight: .medium))
-                                        .foregroundStyle(model.isSyncingMcpHarnesses ? theme.textMuted : theme.accent)
+                                        .foregroundStyle(model.isSyncingMcpHarnesses ? theme.textMuted : theme.accentText)
                                 }
                                 .buttonStyle(.wholeArea)
                                 .allowsHitTesting(!model.isSyncingMcpHarnesses)
                             }
                             let harnessNote: String = {
                                 if let report = model.mcpSyncReport, report.detectedCount > 0 {
-                                    return "\(model.mcpDetectiveToolCount) tools · \(model.mcpPlaybookCount) playbooks · \(report.registeredCount)/\(report.detectedCount) harnesses"
+                                    return "\(model.mcpDetectiveToolCount) tools, in \(report.registeredCount) of \(report.detectedCount) agents"
                                 }
                                 return model.isMcpDetectiveAvailable
-                                    ? "\(model.mcpDetectiveToolCount) tools · \(model.mcpPlaybookCount) playbooks ready"
-                                    : "Embedded in release app"
+                                    ? "\(model.mcpDetectiveToolCount) tools ready"
+                                    : "Comes with the released app"
                             }()
                             Text(harnessNote)
                                 .font(theme.monoFont(10))
@@ -543,7 +543,7 @@ struct AiCommandStudioScreen: View {
                         if msg.isStreaming {
                             Text("Streaming…")
                                 .font(theme.monoFont(10.5))
-                                .foregroundStyle(theme.accent)
+                                .foregroundStyle(theme.accentText)
                         }
                         Spacer()
                     }
@@ -838,7 +838,7 @@ private struct AiStreamingMessageCard: View {
                             .foregroundStyle(theme.textPrimary)
                         Text(draft.phaseLabel)
                             .font(theme.monoFont(10.5))
-                            .foregroundStyle(theme.accent)
+                            .foregroundStyle(theme.accentText)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Spacer()
@@ -1338,14 +1338,12 @@ struct FileRadarScreen: View {
 
     private func stepFileSelection(delta: Int, in files: [LargeFileItem]) {
         guard !files.isEmpty else { return }
-        let curIndex = selectedId.flatMap { id in files.firstIndex(where: { $0.id == id }) } ?? 0
-        let nextIndex = min(files.count - 1, max(0, curIndex + delta))
-        selectedId = files[nextIndex].id
+        selectedId = ListStep.next(in: files.map(\.id), from: selectedId, by: delta)
     }
 
     var body: some View {
         let files = model.filteredLargeFiles(matching: searchQuery)
-        let selectedFile = selectedId.flatMap { id in files.first(where: { $0.id == id }) } ?? files.first
+        let selectedFile = ListStep.chosen(selectedId, in: files, id: \.id)
         let request = model.largeFileRequest(for: selectedFile)
         let removal = request == checkedRequest ? verifiedRemoval : nil
         let peakBytes = max(Int64(1), files.first?.bytes ?? 1)
@@ -1693,15 +1691,15 @@ struct DuplicatesStudioScreen: View {
     @State private var quickLookURL: URL? = nil
 
     private static let minSizeOptions: [ThemedMenuOption<Int>] = [
-        ThemedMenuOption(value: 200, label: "≥ 200 KB"),
-        ThemedMenuOption(value: 1024, label: "≥ 1 MB"),
-        ThemedMenuOption(value: 10240, label: "≥ 10 MB"),
+        ThemedMenuOption(value: 200, label: "200 KB or more"),
+        ThemedMenuOption(value: 1024, label: "1 MB or more"),
+        ThemedMenuOption(value: 10240, label: "10 MB or more"),
     ]
 
     private static let keepRuleOptions: [ThemedMenuOption<String>] = [
-        ThemedMenuOption(value: "newest", label: "Keep Newest"),
-        ThemedMenuOption(value: "oldest", label: "Keep Oldest"),
-        ThemedMenuOption(value: "shortest", label: "Shortest Path"),
+        ThemedMenuOption(value: "newest", label: "Keep newest"),
+        ThemedMenuOption(value: "oldest", label: "Keep oldest"),
+        ThemedMenuOption(value: "shortest", label: "Keep shortest path"),
     ]
 
     private var toolbarStatusText: String {
@@ -1714,58 +1712,38 @@ struct DuplicatesStudioScreen: View {
         if !model.duplicateScanProgressText.isEmpty && model.totalDuplicateClusterCount == 0 {
             return model.duplicateScanProgressText
         }
-        return "Scope: \(compactDisplayPath(model.duplicateScanRoot))"
+        return "In \(compactDisplayPath(model.duplicateScanRoot))"
     }
 
     private func stepClusterSelection(delta: Int) {
         let clusters = model.duplicateClusters
         guard !clusters.isEmpty else { return }
-        let curIndex = model.selectedDuplicateClusterId.flatMap { id in clusters.firstIndex(where: { $0.id == id }) } ?? 0
-        let nextIndex = min(clusters.count - 1, max(0, curIndex + delta))
-        model.selectedDuplicateClusterId = clusters[nextIndex].id
+        model.selectedDuplicateClusterId = ListStep.next(in: clusters.map(\.id), from: model.selectedDuplicateClusterId, by: delta)
     }
 
     var body: some View {
         let clusters = model.duplicateClusters
-        let selection = model.selectedDuplicateClusterId.flatMap { id in clusters.first(where: { $0.id == id }) } ?? clusters.first
+        let selection = ListStep.chosen(model.selectedDuplicateClusterId, in: clusters, id: \.id)
         let savedID = selection?.savedCopyCount == nil ? nil : selection?.id
         let selectedCluster = savedID == nil ? selection : (savedGroup?.id == savedID ? savedGroup : nil)
         VStack(spacing: 14) {
             // Full-width top toolbar bar above 2-pane split (prevents wrapping inside narrow left rail)
             SurfacePanel(padding: theme.spaceMd) {
                 HStack(spacing: 10) {
-                        Circle()
-                            .fill(model.duplicatePageBusy ? theme.accent : (model.hasCurrentDuplicateResult && model.totalDuplicateClusterCount > 0 ? theme.success : theme.textMuted))
-                            .frame(width: 7, height: 7)
-
-                        if model.totalDuplicateClusterCount > 0 {
-                            HStack(spacing: 6) {
-                                Text(model.formatBytes(model.totalDuplicateWastedBytes))
-                                    .font(theme.numericFont(14, weight: .bold))
-                                    .foregroundStyle(theme.accent)
-                                Text(model.canRemoveDuplicates ? "reclaimable" : "estimated")
-                                    .font(theme.bodyFont(11.5))
-                                    .foregroundStyle(theme.textMuted)
-                                Text("·")
-                                    .font(theme.monoFont(11))
-                                    .foregroundStyle(theme.textMuted)
-                                Text("\(model.totalDuplicateClusterCount) groups")
-                                    .font(theme.numericFont(12.5, weight: .semibold))
+                        VStack(alignment: .leading, spacing: 2) {
+                            if model.totalDuplicateClusterCount > 0 {
+                                Text(DuplicateWording.headline(groups: model.totalDuplicateClusterCount, size: model.formatBytes(model.totalDuplicateWastedBytes)))
+                                    .font(theme.bodyFont(13.5, weight: .semibold))
                                     .foregroundStyle(theme.textPrimary)
-                                Text("·")
-                                    .font(theme.monoFont(11))
-                                    .foregroundStyle(theme.textMuted)
+                                    .lineLimit(1)
                             }
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
+                            Text(toolbarStatusText)
+                                .font(theme.bodyFont(12))
+                                .foregroundStyle(theme.textSecondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
                         }
-
-                        Text(toolbarStatusText)
-                            .font(theme.monoFont(11.5, weight: .medium))
-                            .foregroundStyle(model.totalDuplicateClusterCount > 0 ? theme.textMuted : theme.textPrimary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
 
                         ThemedMenuPicker(
                             selection: model.duplicateScanRoot,
@@ -1787,7 +1765,7 @@ struct DuplicatesStudioScreen: View {
                             selection: model.duplicateMinKB,
                             options: Self.minSizeOptions,
                             fallbackLabel: duplicateMinSizeLabel(model.duplicateMinKB),
-                            width: 116
+                            width: 150
                         ) { minKB in
                             model.setDuplicateMinKB(minKB)
                             model.startDuplicateScan()
@@ -1810,16 +1788,16 @@ struct DuplicatesStudioScreen: View {
                 SurfacePanel(rail: true, padding: theme.spaceMd) {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Text("DUPLICATES")
-                                .font(theme.monoFont(11, weight: .medium))
-                                .foregroundStyle(theme.textMuted)
+                            Text("Files with copies")
+                                .font(theme.bodyFont(12.5, weight: .semibold))
+                                .foregroundStyle(theme.textPrimary)
                             Spacer()
                             if model.duplicatePageBusy {
                                 Text(model.isRestoringDuplicates ? "Loading…" : "Scanning…")
                                     .font(theme.monoFont(11))
-                                    .foregroundStyle(theme.accent)
+                                    .foregroundStyle(theme.accentText)
                             } else if !model.duplicateClusters.isEmpty {
-                                Text(model.canRemoveDuplicates ? "By wasted space" : "Previous results")
+                                Text(model.canRemoveDuplicates ? "Most extra space first" : "Previous results")
                                     .font(theme.monoFont(11))
                                     .foregroundStyle(theme.textMuted)
                             }
@@ -1832,7 +1810,7 @@ struct DuplicatesStudioScreen: View {
                                 .padding(.top, theme.spaceXs)
                             Spacer()
                         } else if model.duplicateScanWasStopped && model.duplicateClusters.isEmpty {
-                            Text("Scan stopped — click Scan to resume.")
+                            Text("You stopped the scan. Select Scan to start again.")
                                 .font(theme.bodyFont(12.5))
                                 .foregroundStyle(theme.textSecondary)
                                 .padding(.top, theme.spaceXs)
@@ -1843,7 +1821,7 @@ struct DuplicatesStudioScreen: View {
                                 .foregroundStyle(theme.textMuted)
                             Spacer()
                         } else if model.duplicateClusters.isEmpty {
-                            Text("No exact SHA-256 duplicates \(duplicateMinSizeLabel(model.duplicateMinKB)) in \(compactDisplayPath(model.duplicateScanRoot)).")
+                            Text("No copies of \(duplicateMinSizeLabel(model.duplicateMinKB)) in \(compactDisplayPath(model.duplicateScanRoot)).")
                                 .font(theme.bodyFont(12.5))
                                 .foregroundStyle(theme.textMuted)
                             Spacer()
@@ -1865,9 +1843,9 @@ struct DuplicatesStudioScreen: View {
                                                             .foregroundStyle(theme.textPrimary)
                                                             .lineLimit(1)
                                                             .truncationMode(.middle)
-                                                        Text("\(c.copyCount) copies · \(model.formatBytes(c.wastedBytes)) wasted")
+                                                        Text("\(DuplicateWording.copies(c.copyCount)), \(model.formatBytes(c.wastedBytes)) extra")
                                                             .font(theme.monoFont(11))
-                                                            .foregroundStyle(active ? theme.accent : theme.textMuted)
+                                                            .foregroundStyle(active ? theme.accentText : theme.textMuted)
                                                     }
                                                     Spacer(minLength: 0)
                                                 }
@@ -1909,7 +1887,7 @@ struct DuplicatesStudioScreen: View {
                                         .foregroundStyle(theme.textPrimary)
                                         .lineLimit(1)
                                         .truncationMode(.middle)
-                                    Text("\(model.formatBytes(cur.eachBytes)) each · \(model.hasCurrentDuplicateResult ? "SHA-256 verified identical" : "Awaiting verification")").font(theme.monoFont(11.5)).foregroundStyle(theme.textMuted)
+                                    Text("\(model.formatBytes(cur.eachBytes)) each · \(model.hasCurrentDuplicateResult ? "same content, byte for byte" : "not checked yet")").font(theme.monoFont(11.5)).foregroundStyle(theme.textMuted)
                                 }
                                 Spacer()
                                 ThemedSegmentedControl(selection: model.dupRule, options: Self.keepRuleOptions) {
@@ -1976,8 +1954,8 @@ struct DuplicatesStudioScreen: View {
 
                             HStack(spacing: 10) {
                                 Text(model.canRemoveDuplicates
-                                    ? "\(removalCount) selected · \(model.formatBytes(cur.wastedBytes)) estimated"
-                                    : model.isVerifyingRemoval ? "Verifying copies…" : model.duplicatePageBusy ? "Checking files…" : "Scan to verify copies")
+                                    ? "Frees about \(model.formatBytes(cur.wastedBytes)) once you empty the Trash"
+                                    : model.isVerifyingRemoval ? "Checking the copies…" : model.duplicatePageBusy ? "Checking files…" : "Scan again to check the copies")
                                     .font(theme.monoFont(12))
                                     .foregroundStyle(theme.textSecondary)
                                 Spacer()
@@ -1987,7 +1965,7 @@ struct DuplicatesStudioScreen: View {
                                     }
                                 }
                                 PrimaryActionButton(
-                                    title: model.isDryRunMode ? "Preview Remove" : "Trash \(removalCount) Copies",
+                                    title: DuplicateWording.moveTitle(copies: removalCount, preview: model.isDryRunMode),
                                     icon: model.isDryRunMode ? "eye" : "trash",
                                     disabled: removalCount == 0 || !model.canRemoveDuplicates
                                 ) {
@@ -2016,11 +1994,11 @@ struct DuplicatesStudioScreen: View {
                                     .font(theme.bodyFont(13))
                                     .foregroundStyle(theme.textSecondary)
                             } else if model.duplicateScanWasStopped {
-                                Text("Scan stopped — click Scan to resume.")
+                                Text("You stopped the scan. Select Scan to start again.")
                                     .font(theme.bodyFont(13))
                                     .foregroundStyle(theme.textSecondary)
                             } else {
-                                Text("Run a two-phase SHA-256 scan to compare exact duplicate clusters.")
+                                Text(model.duplicateClusters.isEmpty ? "Scan to find files with the same content." : "Choose a file to see its copies.")
                                     .font(theme.bodyFont(13))
                                     .foregroundStyle(theme.textMuted)
                             }
@@ -2049,7 +2027,7 @@ struct DuplicatesStudioScreen: View {
             titleVisibility: .visible,
             presenting: pendingRemoval
         ) { plan in
-            Button("Move \(plan.group.copies.count - 1) Copies to Trash", role: .destructive) {
+            Button(DuplicateWording.moveTitle(copies: plan.group.copies.count - 1, preview: false), role: .destructive) {
                 guard selectedCluster?.id == plan.group.id else { return }
                 model.confirmDuplicateRemoval(plan)
             }
@@ -2133,15 +2111,9 @@ enum SunburstHitResult: Sendable {
     case outside
 }
 
-private struct SunburstBreadcrumbSegment: Identifiable, Hashable {
-    let id: String
-    let label: String
-    let path: String
-}
-
 private struct SunburstBreadcrumbChip: View {
     @Environment(\.uiTheme) private var theme
-    let segment: SunburstBreadcrumbSegment
+    let segment: FolderTrail.Step
     let isCurrent: Bool
     let action: () -> Void
     @State private var isHovered: Bool = false
@@ -2260,19 +2232,7 @@ private struct InteractiveSunburst: View {
     @State private var hoveredCenterHub: Bool = false
     @State private var hoverLocation: CGPoint? = nil
 
-    private var breadcrumbSegments: [SunburstBreadcrumbSegment] {
-        let std = URL(fileURLWithPath: model.sunburstRoot).standardizedFileURL.path
-        var segments: [SunburstBreadcrumbSegment] = [
-            SunburstBreadcrumbSegment(id: "/", label: "/", path: "/"),
-        ]
-        guard std != "/" else { return segments }
-        var running = ""
-        for part in std.split(separator: "/") {
-            running += "/\(part)"
-            segments.append(SunburstBreadcrumbSegment(id: running, label: String(part), path: running))
-        }
-        return segments
-    }
+    private var breadcrumbSegments: [FolderTrail.Step] { FolderTrail(path: model.sunburstRoot, home: NSHomeDirectory()).steps }
 
     private var activeFocusArc: SunburstArc? {
         chart.arcs.first { $0.id == (hoveredSliceId ?? selectedSliceId) }
@@ -2334,6 +2294,7 @@ private struct InteractiveSunburst: View {
                     }
                     .padding(.vertical, 1)
                 }
+                .defaultScrollAnchor(.trailing)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if model.isAnalyzingSunburst && !chart.topSlices.isEmpty {
                     Circle()
@@ -2497,7 +2458,7 @@ private struct InteractiveSunburst: View {
                                             .frame(maxWidth: 132)
                                         Text(selectedSliceId == focus.id && focus.isDirectory ? "Click to open · \(pct)%" : "\(pct)% of folder")
                                             .font(theme.monoFont(10))
-                                            .foregroundStyle(selectedSliceId == focus.id && focus.isDirectory ? theme.accent : theme.textMuted)
+                                            .foregroundStyle(selectedSliceId == focus.id && focus.isDirectory ? theme.accentText : theme.textMuted)
                                     } else {
                                         Text(model.formatBytes(chart.totalBytes))
                                             .font(theme.numericFont(20, weight: .bold))
@@ -2507,15 +2468,15 @@ private struct InteractiveSunburst: View {
                                                 ? "streaming…"
                                                 : (model.sunburstWasStopped
                                                     ? "stopped · partial"
-                                                    : (model.sunburstBackedByLiveIndex ? "live index" : "analyzed"))
+                                                    : (model.sunburstBackedByLiveIndex ? "kept up to date" : "measured once"))
                                         )
                                         .font(theme.monoFont(11))
-                                        .foregroundStyle(model.sunburstBackedByLiveIndex ? theme.accent : theme.textMuted)
+                                        .foregroundStyle(model.sunburstBackedByLiveIndex ? theme.accentText : theme.textMuted)
                                         if chart.totalFiles > 0 {
                                             Text(
                                                 model.sunburstRestrictedCount > 0
                                                     ? "\(chart.totalFiles.formatted()) files · \(model.sunburstRestrictedCount) restricted"
-                                                    : "\(chart.totalFiles.formatted()) files · \(chart.totalDirectories.formatted()) dirs"
+                                                    : "\(chart.totalFiles.formatted()) files · \(chart.totalDirectories.formatted()) folders"
                                             )
                                                 .font(theme.monoFont(10))
                                                 .foregroundStyle(theme.textMuted)
@@ -2665,8 +2626,8 @@ private struct SunburstStagingBar: View {
         if model.isMovingSunburst { return "Moving items to Trash…" }
         if model.isStagingSunburst { return "Checking item…" }
         if model.isAnalyzingSunburst { return "Wait for the scan to finish." }
-        if !model.canStageSunburst { return "Rescan to verify these items." }
-        if model.stagedSunburstPaths.isEmpty { return "Select items using the checkboxes." }
+        if !model.canStageSunburst { return "Scan again to check these items." }
+        if model.stagedSunburstPaths.isEmpty { return "Tick items in the list." }
         return model.isDryRunMode ? "Preview only" : "Review before moving to Trash."
     }
 
@@ -2675,14 +2636,14 @@ private struct SunburstStagingBar: View {
         SurfacePanel(elevated: true, padding: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("\(model.stagedSunburstPaths.count) items staged")
+                    Text(model.stagedSunburstPaths.isEmpty ? "Nothing selected" : "\(model.stagedSunburstPaths.count) selected")
                         .font(theme.monoFont(12, weight: .medium))
                         .foregroundStyle(theme.textPrimary)
                     Text(detail).font(theme.bodyFont(11)).foregroundStyle(theme.textMuted)
                 }
                 Spacer()
                 PrimaryActionButton(
-                    title: model.isDryRunMode ? "Preview Staged" : "Trash Staged",
+                    title: model.isDryRunMode ? "Preview" : "Move to Trash",
                     icon: model.isDryRunMode ? "eye" : "trash",
                     disabled: plan == nil
                 ) {
@@ -2696,7 +2657,7 @@ private struct SunburstStagingBar: View {
             if pending != current { pending = nil }
         }
         .confirmationDialog(
-            "Move staged items to Trash?",
+            "Move the selected items to the Trash?",
             isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
             presenting: pending
         ) { approval in

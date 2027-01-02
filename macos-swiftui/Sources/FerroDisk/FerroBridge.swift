@@ -348,18 +348,18 @@ final class FerroAppModel {
         guard let st = bootIndexStats else { return "Starting index…" }
         if st.isBuilding {
             if st.totalDirs > 0 {
-                return "Indexing · \(st.totalDirs.formatted()) dirs · \(st.totalFiles.formatted()) files"
+                return "Indexing · \(st.totalDirs.formatted()) folders · \(st.totalFiles.formatted()) files"
             }
             return "Indexing boot volume…"
         }
         if let progress = st.checkProgress {
             return "Live · checking folders, \(progress.formatted(.percent.precision(.fractionLength(0)))) done"
         }
-        if st.isCatchingUp { return "Catching up (\(st.totalDirs.formatted()) dirs)…" }
+        if st.isCatchingUp { return "Catching up (\(st.totalDirs.formatted()) folders)…" }
         if st.isWatchingLive {
-            return "Live · \(st.totalDirs.formatted()) dirs · \(st.totalFiles.formatted()) files"
+            return "Live · \(st.totalDirs.formatted()) folders · \(st.totalFiles.formatted()) files"
         }
-        return "\(st.totalDirs.formatted()) dirs · \(st.totalFiles.formatted()) files"
+        return "\(st.totalDirs.formatted()) folders · \(st.totalFiles.formatted()) files"
     }
 
     var isAnalyzingDisk: Bool { isAnalyzingSunburst }
@@ -368,7 +368,6 @@ final class FerroAppModel {
     var largeFileMinMB: Int = 100
     var largeFileCategory: String = "all"
     var largeScanWasStopped: Bool = false
-    var selectedLargeFileId: String? = nil
     var largeScanProgress: ScanProgressSnapshot = ScanProgressSnapshot(filesChecked: 0, bytesScanned: 0, elapsedSeconds: 0, currentPath: "", isRunning: false)
 
     var duplicateClusters: [DuplicateCluster] = [] {
@@ -444,7 +443,7 @@ final class FerroAppModel {
     var devFootprintReport: DevFootprintReport? = nil
     var isScanningDevFootprints: Bool = false
     var isMcpDetectiveAvailable: Bool = FerroAppModel.resolveMcpServerBinaryPath() != nil
-    let mcpDetectiveToolCount: Int = 21
+    let mcpDetectiveToolCount: Int = 25
     let mcpPlaybookCount: Int = 5
     var mcpSyncReport: HarnessMcpSyncReport? = nil
     var isSyncingMcpHarnesses: Bool = false
@@ -832,38 +831,6 @@ final class FerroAppModel {
         }
     }
 
-    @discardableResult
-    func stepLargeFileSelection(delta: Int, matching query: String = "") -> String? {
-        let ids = filteredLargeFiles(matching: query).map(\.id)
-        let next = Self.stepSelectionId(in: ids, currentId: selectedLargeFileId, delta: delta)
-        selectedLargeFileId = next
-        return next
-    }
-
-    @discardableResult
-    func stepLargeFileSelection(delta: Int, currentId: String?, matching query: String = "") -> String? {
-        let ids = filteredLargeFiles(matching: query).map(\.id)
-        let next = Self.stepSelectionId(in: ids, currentId: currentId, delta: delta)
-        selectedLargeFileId = next
-        return next
-    }
-
-    @discardableResult
-    func stepDuplicateClusterSelection(delta: Int) -> String? {
-        let ids = duplicateClusters.map(\.id)
-        let next = Self.stepSelectionId(in: ids, currentId: selectedDuplicateClusterId, delta: delta)
-        selectedDuplicateClusterId = next
-        return next
-    }
-
-    @discardableResult
-    func stepDuplicateClusterSelection(delta: Int, currentId: String?) -> String? {
-        let ids = duplicateClusters.map(\.id)
-        let next = Self.stepSelectionId(in: ids, currentId: currentId, delta: delta)
-        selectedDuplicateClusterId = next
-        return next
-    }
-
     func keptCopyId(in cluster: DuplicateCluster) -> String? {
         Self.keptCopyId(in: cluster, rule: dupRule)
     }
@@ -893,7 +860,7 @@ final class FerroAppModel {
 
     func appSnapshot(query: String, selectedID: String?) -> AppVaultSnapshot {
         let rows = filteredApps(matching: query)
-        let selected = selectedID.flatMap { id in rows.first { $0.id == id } } ?? rows.first
+        let selected = selectedID.flatMap { id in rows.first { $0.id == id } }
         return AppVaultSnapshot(rows: rows, selected: selected, maxBytes: max(1, installedApps.first?.totalBytes ?? 0))
     }
 
@@ -2112,7 +2079,6 @@ final class FerroAppModel {
 
         if !isSameScope {
             largeFiles = []
-            selectedLargeFileId = nil
         }
         largeScanWasStopped = false
         largeScanFailed = false
@@ -2346,7 +2312,6 @@ final class FerroAppModel {
                self.duplicateScope == scope, self.duplicateClusters.isEmpty {
                 self.displayedDuplicateScope = scope
                 self.duplicateClusters = entry.payload.clusters
-                self.selectedDuplicateClusterId = entry.payload.clusters.first?.id
                 self.screenCachedAt[entry.screenId] = entry.cachedAt
             }
             if self.activeScreen == "files_duplicates" { self.startDuplicateScan(automatic: true) }
@@ -2398,7 +2363,6 @@ final class FerroAppModel {
                       self.duplicateClusters.isEmpty, !groups.isEmpty else { return }
                 self.displayedDuplicateScope = scanScope
                 self.duplicateClusters = groups
-                self.selectedDuplicateClusterId = groups.first?.id
             }
         }
 
@@ -2453,18 +2417,16 @@ final class FerroAppModel {
             self.duplicateClusters = sortedClusters
             if let currentId = self.selectedDuplicateClusterId,
                !sortedClusters.contains(where: { $0.id == currentId }) {
-                self.selectedDuplicateClusterId = sortedClusters.first?.id
-            } else if self.selectedDuplicateClusterId == nil {
-                self.selectedDuplicateClusterId = sortedClusters.first?.id
+                self.selectedDuplicateClusterId = nil
             }
             self.isScanningDuplicates = false
             self.performance.complete(.duplicates, selected: self.selectedPage)
             self.automaticDuplicateScan = false
             if sortedClusters.isEmpty {
-                self.duplicateScanProgressText = "No duplicates found ≥ \(self.formatBytes(minBytes))"
+                self.duplicateScanProgressText = "No copies of \(self.formatBytes(minBytes)) or more"
             } else {
                 let totalWasted = self.totalDuplicateWastedBytes
-                self.duplicateScanProgressText = "\(sortedClusters.count) clusters · \(self.formatBytes(totalWasted)) reclaimable"
+                self.duplicateScanProgressText = DuplicateWording.headline(groups: sortedClusters.count, size: self.formatBytes(totalWasted))
             }
             self.refreshPolicy.markRefreshed(screenId: "files_duplicates")
             self.persistDuplicatesCache()
@@ -3895,16 +3857,16 @@ final class FerroAppModel {
         } else if lower.contains("app") || lower.contains("unused") || lower.contains("docker") {
             guard available.contains(.apps), let biggest = installedApps.first else {
                 return AiChatMessage(
-                    isUser: false, text: isScanningApps ? "App Vault is measuring installed apps." : "Open App Vault to check installed apps and their sizes.",
-                    actionTitle: "Open App Vault", actionTargetScreen: "system_apps"
+                    isUser: false, text: isScanningApps ? "FerroDisk is measuring your apps." : "Open Apps to see your installed apps and their sizes.",
+                    actionTitle: "Open Apps", actionTargetScreen: "system_apps"
                 )
             }
             let unusedCount = installedApps.filter(\.isUnused90Days).count
             let biggestText = "\(biggest.name) (\(formatBytes(biggest.totalBytes)))"
             return AiChatMessage(
                 isUser: false,
-                text: "App Vault indexed \(installedApps.count) apps (\(unusedCount) unused 90d+). Largest real allocated footprint is \(biggestText).",
-                actionTitle: "Open App Vault",
+                text: "You have \(installedApps.count) apps. \(unusedCount) of them were not used for 90 days. The largest is \(biggestText).",
+                actionTitle: "Open Apps",
                 actionTargetScreen: "system_apps"
             )
         } else if lower.contains("health") || lower.contains("ssd") || lower.contains("snapshot") || lower.contains("smart") {
@@ -4265,17 +4227,6 @@ final class FerroAppModel {
             presets.append(ScanScopePreset(id: "/", label: "Macintosh HD", detail: "/"))
         }
         return presets
-    }
-
-    nonisolated static func stepSelectionId(
-        in orderedIds: [String],
-        currentId: String?,
-        delta: Int
-    ) -> String? {
-        guard !orderedIds.isEmpty else { return nil }
-        let currentIndex = currentId.flatMap { orderedIds.firstIndex(of: $0) } ?? 0
-        let clamped = max(0, min(orderedIds.count - 1, currentIndex + delta))
-        return orderedIds[clamped]
     }
 
     nonisolated static func sortDuplicateClusters(_ clusters: [DuplicateCluster]) -> [DuplicateCluster] {

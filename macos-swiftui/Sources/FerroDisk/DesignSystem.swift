@@ -52,7 +52,9 @@ struct UiThemeStyle: Sendable, Equatable {
     let textPrimary: Color
     let textSecondary: Color
     let textMuted: Color
+    /// For icons, fills, borders and large numbers. Small words and links use `accentText`.
     let accent: Color
+    let accentText: Color
     let accentFg: Color
     let accentSoft: Color
     let success: Color
@@ -103,6 +105,7 @@ struct UiThemeStyle: Sendable, Equatable {
         textSecondary = tokens.map { Color(ferroHex: $0.textSecondary) } ?? .secondary
         textMuted = tokens.map { Color(ferroHex: $0.textMuted) } ?? .secondary
         accent = tokens.map { Color(ferroHex: $0.accent) } ?? Color(nsColor: .controlAccentColor)
+        accentText = snapshot.map { Color(ferroHex: $0.accentText) } ?? Color(nsColor: .linkColor)
         accentFg = tokens.map { Color(ferroHex: $0.accentFg) } ?? Color(nsColor: .selectedMenuItemTextColor)
         accentSoft = tokens.map { Color(ferroHex: $0.accentSoft) } ?? Color(nsColor: .controlAccentColor).opacity(0.14)
         success = tokens.map { Color(ferroHex: $0.success) } ?? Color(nsColor: .systemGreen)

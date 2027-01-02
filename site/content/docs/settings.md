@@ -22,6 +22,6 @@ There are six: Ferro Dark, Ferro Light, Obsidian, Helms, Paper and High Contrast
 
 ## What the AI may do
 
-**AI Core Action Mode** starts as **Read-only**, so the assistant can look and explain. Set it to **Propose** and it can also suggest a cleanup. You still approve each one.
+**What the AI may do** starts as **Read only**, so the assistant can look and explain. Set it to **Suggest** and it can also suggest a cleanup. You still approve each one.
 
 The assistant uses Claude Code, Codex or Ollama if you have one. Claude Code and Codex send your question, with sizes and folder names, to their own service. Ollama runs on your Mac. With none of them, FerroDisk answers from its own measurements.
