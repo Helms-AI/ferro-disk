@@ -322,6 +322,12 @@ public actor SentinelObserver {
         )
     }
 
+    /// Measures recipes with the saved index, so this does not walk their folders.
+    public func surveyRecipes(_ recipes: [SentinelRecipe]) -> [SentinelRecipeFinding] {
+        let index = VolumeDiskIndex.load(from: indexSnapshotURL)
+        return SentinelRecipeSurvey { index?.subtreeTotals(atPath: $0)?.bytes }.run(recipes)
+    }
+
     static func exactPaths(in profiles: [SentinelJobProfile], homeDirectory: String) -> [String] {
         profiles.filter(\.enabled).flatMap(\.triggers).compactMap(\.pathGlob)
             .flatMap { SentinelGlobMatcher.expandBraces(

@@ -1,0 +1,8 @@
+schema_version = 1
+id = "test-browsers"
+name = "Test browsers"
+area = "tools"
+treatment = "ask"
+above_size_mb = 5120
+paths = ["~/Library/Caches/ms-playwright", "~/Library/Caches/Cypress", "~/.cache/selenium", "~/.cache/puppeteer"]
+note = "Tests fail until you install their browsers again."

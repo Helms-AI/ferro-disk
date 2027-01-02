@@ -491,6 +491,7 @@ private struct StubProcessProbe: SentinelProcessProbe {
     func activeBuildProcesses() -> [String] {
         activeBuilds
     }
+    func runningPrograms(named names: Set<String>) -> [String] { [] }
 
     func hasMountedDiskImage(underPath path: String) -> Bool {
         false

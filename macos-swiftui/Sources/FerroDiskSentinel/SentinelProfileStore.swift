@@ -59,34 +59,34 @@ public struct SentinelProfileStore: Sendable {
     }
 
     public static func resolveBundledProfilesDirectory() -> URL? {
+        bundledFolder("sentinel-profiles", override: "FERRODISK_SENTINEL_PROFILES_DIR")
+    }
+
+    /// Finds a folder that ships with the app, or in the repository during development.
+    public static func bundledFolder(_ name: String, override variable: String) -> URL? {
         let fm = FileManager.default
-        if let envDir = ProcessInfo.processInfo.environment["FERRODISK_SENTINEL_PROFILES_DIR"],
-           !envDir.isEmpty, fm.fileExists(atPath: envDir) {
+        if let envDir = ProcessInfo.processInfo.environment[variable], !envDir.isEmpty, fm.fileExists(atPath: envDir) {
             return URL(fileURLWithPath: envDir, isDirectory: true)
         }
-        if let resURL = Bundle.main.resourceURL {
-            let bundled = resURL.appendingPathComponent("sentinel-profiles", isDirectory: true)
-            if fm.fileExists(atPath: bundled.path) {
-                return bundled
-            }
+        if let bundled = Bundle.main.resourceURL?.appendingPathComponent(name, isDirectory: true),
+           fm.fileExists(atPath: bundled.path) {
+            return bundled
         }
         var seeds: [URL] = [URL(fileURLWithPath: fm.currentDirectoryPath)]
-        if let exe = Bundle.main.executableURL {
-            seeds.append(exe.deletingLastPathComponent())
-        }
+        // The MCP server is also installed outside the app.
+        if let exe = Bundle.main.executableURL { seeds.append(exe.deletingLastPathComponent()) }
         for seed in seeds {
             var cur = seed.standardizedFileURL
             for _ in 0..<8 {
-                let candidate = cur.appendingPathComponent("sentinel-profiles", isDirectory: true)
-                if fm.fileExists(atPath: candidate.path) {
-                    return candidate
-                }
+                let candidate = cur.appendingPathComponent(name, isDirectory: true)
+                if fm.fileExists(atPath: candidate.path) { return candidate }
                 let parent = cur.deletingLastPathComponent()
                 if parent.path == cur.path { break }
                 cur = parent
             }
         }
-        return nil
+        let installed = URL(fileURLWithPath: "/Applications/FerroDisk.app/Contents/Resources/\(name)", isDirectory: true)
+        return fm.fileExists(atPath: installed.path) ? installed : nil
     }
 
     // MARK: - Config Persistence (Off by Default, Observe & Alert Default Mode)

@@ -75,6 +75,10 @@ if [[ -d "$ROOT_DIR/sentinel-profiles" ]]; then
   rm -rf "$APP_BUNDLE/Contents/Resources/sentinel-profiles"
   cp -R "$ROOT_DIR/sentinel-profiles" "$APP_BUNDLE/Contents/Resources/sentinel-profiles"
 fi
+if [[ -d "$ROOT_DIR/sentinel-recipes" ]]; then
+  rm -rf "$APP_BUNDLE/Contents/Resources/sentinel-recipes"
+  cp -R "$ROOT_DIR/sentinel-recipes" "$APP_BUNDLE/Contents/Resources/sentinel-recipes"
+fi
 ICON_PNG="$PKG_DIR/Sources/FerroDisk/Resources/ferro-icon-512.png"
 if [[ -f "$ICON_PNG" && ! -f "$APP_BUNDLE/Contents/Resources/AppIcon.icns" ]] && command -v sips >/dev/null && command -v iconutil >/dev/null; then
   ICONSET_DIR="$(mktemp -d)/AppIcon.iconset"

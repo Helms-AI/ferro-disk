@@ -1,6 +1,6 @@
 # Every agent tool
 
-All 21 tools in `ferrodisk-mcp` 0.4.0, and whether each one can change anything.
+All 24 tools in `ferrodisk-mcp` 0.4.0, and whether each one can change anything.
 
 ## Look
 
@@ -41,9 +41,11 @@ Plan with a list of `paths`, or with one `preset`: `dev_caches`, `system_caches`
 | Tool | What it does | Can change things |
 |---|---|---|
 | `ferro_sentinel_status` | Shows if the guard runs, and how much space is left | No |
+| `ferro_sentinel_recipes` | Checks this Mac against the [recipes](guard-recipes) for known space users | No |
 | `ferro_sentinel_simulate` | Rehearses one job or all of them | No |
 | `ferro_sentinel_generate_profile` | Drafts a job from a sentence. Doesn’t save it. | No |
 | `ferro_sentinel_profiles` | Lists, makes, changes or deletes [jobs](guard-profiles) | Yes |
+| `ferro_sentinel_playbooks` | Sorts Git worktrees into groups, and drafts new ways to sort them. Never removes files. | Yes, only its own settings and drafts |
 | `ferro_sentinel_proposals` | Lists suggestions, and approves or dismisses them | Yes, with `confirm` |
 | `ferro_sentinel_service` | Turns the guard on or off | Yes, with `confirm` |
 

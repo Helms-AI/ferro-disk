@@ -1,0 +1,9 @@
+schema_version = 1
+id = "xcode-device-support"
+name = "Xcode device support"
+area = "tools"
+treatment = "ask"
+above_size_mb = 20480
+paths = ["~/Library/Developer/Xcode/iOS DeviceSupport", "~/Library/Developer/Xcode/watchOS DeviceSupport"]
+busy = ["Xcode"]
+note = "Xcode copies the files again when you next connect a device."

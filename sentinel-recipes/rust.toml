@@ -1,0 +1,9 @@
+schema_version = 1
+id = "rust"
+name = "Rust"
+area = "languages"
+treatment = "clean"
+above_size_mb = 15360
+rules = ["dev.cargo-cache", "dev.cargo-extracted-sources"]
+busy = ["cargo", "rustc", "rust-analyzer"]
+note = "Cargo downloads packages again. The next build needs a connection."

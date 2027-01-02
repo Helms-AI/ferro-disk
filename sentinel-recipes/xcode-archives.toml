@@ -1,0 +1,8 @@
+schema_version = 1
+id = "xcode-archives"
+name = "Xcode archives"
+area = "tools"
+treatment = "ask"
+above_size_mb = 15360
+paths = ["~/Library/Developer/Xcode/Archives"]
+note = "You can't get back the exact builds or the symbols needed to read their crash reports."

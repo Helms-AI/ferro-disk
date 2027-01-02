@@ -254,6 +254,7 @@ private struct BusyProbe: SentinelProcessProbe {
     let names: [String]
     func openHandleHolder(forPath path: String) -> String? { names.first }
     func activeBuildProcesses() -> [String] { names }
+    func runningPrograms(named names: Set<String>) -> [String] { [] }
     func hasMountedDiskImage(underPath path: String) -> Bool { false }
 }
 

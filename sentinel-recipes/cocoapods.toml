@@ -1,0 +1,9 @@
+schema_version = 1
+id = "cocoapods"
+name = "CocoaPods"
+area = "tools"
+treatment = "clean"
+above_size_mb = 5120
+rules = ["dev.cocoapods-cache"]
+busy = ["pod"]
+note = "CocoaPods downloads pods again. The next install needs a connection."

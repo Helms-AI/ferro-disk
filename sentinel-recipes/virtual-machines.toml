@@ -1,0 +1,9 @@
+schema_version = 1
+id = "virtual-machines"
+name = "Virtual machines"
+area = "tools"
+treatment = "ask"
+above_size_mb = 40960
+paths = ["~/.tart/vms", "~/Parallels", "~/Library/Containers/com.utmapp.UTM/Data/Documents"]
+busy = ["tart", "prl_vm_app", "UTM"]
+note = "Everything inside a deleted virtual machine is lost."

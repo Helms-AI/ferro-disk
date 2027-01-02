@@ -1,0 +1,8 @@
+schema_version = 1
+id = "jetbrains"
+name = "JetBrains IDEs"
+area = "tools"
+treatment = "ask"
+above_size_mb = 15360
+paths = ["~/Library/Caches/JetBrains"]
+note = "The IDEs index your projects again. Local History is lost."
