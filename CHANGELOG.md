@@ -20,6 +20,10 @@ All notable changes to FerroDisk are documented in this file.
 - A job that you describe with the word “snapshot” watches the folder you name. If you name none, the draft asks you to change its placeholder.
 - **System > Startup** is one list with a search. It says what starts each item, and when.
 - **Deep Cleanup** opens the largest category first, and says that space is only free once you empty the Trash.
+- **System > Processes** asks before it tells a process to quit, and says afterwards if it did. You choose the process first.
+- **System > Health** says in one sentence if something needs a look. The drive has its own card.
+- **Activity** groups entries by day and says what happened to your files.
+- **Large Files** says what it found in one sentence, and when the list is cut off.
 - Playbook drafts use the AI model you chose. FerroDisk no longer picks one.
 - The app, its helpers and the plugin report one version. Before, some said 0.4.0 and others 0.4.1.
 - The app is named FerroDisk in the Dock and menus, not FERRO.
@@ -30,6 +34,10 @@ All notable changes to FerroDisk are documented in this file.
 ### Fixed
 - **Deep Cleanup** no longer ticks Xcode Archives, or anything else marked **Caution**, for you. Archives are the builds of apps you shipped, and no tool can make them again. If they were ticked before, the update unticks them.
 - In Auto-Trash Safe, a job no longer runs a tool’s own cleaner, such as `docker builder prune`. Those cleaners delete for good, so they now need Guarded Reclaim.
+- **Processes** can no longer quit a process you didn’t choose. Before, if you had chosen none, or yours had ended, the button acted on the first one in the list.
+- **Activity** shows the free space that was measured. Before, it added the size of files that were still in the Trash. Older entries keep their old numbers.
+- Dry runs no longer count as cleaned up, in the total or in the 30-day chart.
+- **Health** no longer shows a DNS result that nothing had checked, or warns about the snapshots that Time Machine normally keeps.
 - **Startup** lists every item. Before, it left out everything after the first 24 in a folder without saying so.
 - **Startup** marks items whose program is gone, and shows which items of the whole Mac are running.
 - Sentinel offers **Show in Trash** only for files that it moved there.

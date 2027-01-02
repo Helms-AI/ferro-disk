@@ -68,6 +68,8 @@ struct LiveProcessRow: Identifiable, Equatable, Sendable {
     let ioMBs: Double
     let isProtected: Bool
     let path: String
+    /// With the number, this tells two processes apart.
+    var started: UInt64 = 0
 }
 
 struct StartupAgentCard: Identifiable, Codable, Sendable {
@@ -1186,7 +1188,8 @@ final class FerroAppModel {
             screenCachedAt[entry.screenId] = entry.cachedAt
         }
 
-        if let entry = health, healthTiles.isEmpty {
+        // Older results counted a DNS tile that nothing had checked.
+        if let entry = health, healthTiles.isEmpty, !entry.payload.tiles.contains(where: { $0.id == "dns" }) {
             healthScore = entry.payload.score
             healthTiles = entry.payload.tiles
             localSnapshots = entry.payload.localSnapshots
@@ -1855,7 +1858,7 @@ final class FerroAppModel {
         root: String, minimum: Int64, hidden: Bool, exclusions: [String]
     ) async -> [LargeFileItem]? {
         guard !Task.isCancelled, let records = await DiskIndexAccess.shared.largeFiles(
-            under: root, minimumBytes: minimum, includeHidden: hidden, excludedPatterns: exclusions, limit: 2_000
+            under: root, minimumBytes: minimum, includeHidden: hidden, excludedPatterns: exclusions, limit: LargeFilesHeadline.limit
         ), !Task.isCancelled else { return nil }
         return records.map {
             LargeFileItem(id: $0.path, name: $0.name, path: $0.path, bytes: $0.bytes,
@@ -2738,28 +2741,16 @@ final class FerroAppModel {
         }
     }
 
-    func flushDnsAndRecheck() {
+    func clearDnsCache() {
         Task { [weak self] in
             let ok = await LiveSystemEngine.shared.flushDnsCache()
             guard let self else { return }
-            self.showToast(ok ? "Flushed macOS DNS resolver cache" : "DNS flush completed with warnings")
-            self.runHealthCheck()
-        }
-    }
-
-    func inspectLocalSnapshots() {
-        if let latest = localSnapshots.last {
-            let shortName = latest.replacingOccurrences(of: "com.apple.TimeMachine.", with: "")
-            showToast("\(localSnapshots.count) local APFS snapshot\(localSnapshots.count == 1 ? "" : "s") · latest \(shortName)")
+            self.showToast(ok ? "The DNS cache is empty" : "macOS didn’t clear the DNS cache")
         }
     }
 
     func applyHealthAction(for tile: HealthDiagnosticTile) {
         switch tile.id {
-        case "dns":
-            flushDnsAndRecheck()
-        case "snapshots":
-            inspectLocalSnapshots()
         case "fda":
             if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
                 NSWorkspace.shared.open(url)
@@ -2844,11 +2835,11 @@ final class FerroAppModel {
 
     func exportHistoryToFile() {
         guard !history.isEmpty else {
-            showToast("No receipts to export yet")
+            showToast("There is nothing to export yet")
             return
         }
         let panel = NSSavePanel()
-        panel.title = "Export Audit History"
+        panel.title = "Export activity"
         panel.nameFieldStringValue = "history.json"
         panel.allowedContentTypes = [.json]
         panel.canCreateDirectories = true
@@ -2859,21 +2850,33 @@ final class FerroAppModel {
         do {
             let data = try Self.encodeHistoryLedgerJSON(records)
             try data.write(to: url, options: .atomic)
-            showToast("Exported \(records.count) audit records to \(url.lastPathComponent)")
+            showToast("Saved \(records.count) entr\(records.count == 1 ? "y" : "ies") to \(url.lastPathComponent)")
         } catch {
-            showToast("Failed to export history: \(error.localizedDescription)")
+            showToast("Couldn’t save the file: \(error.localizedDescription)")
         }
     }
 
-    func terminateProcess(_ p: LiveProcessRow) {
-        guard !p.isProtected else { return }
-        let pid = p.id
+    func copyHistory() {
+        guard let data = try? Self.encodeHistoryLedgerJSON(history) else { return showToast("Couldn’t copy the activity") }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(String(decoding: data, as: UTF8.self), forType: .string)
+        showToast("Copied \(history.count) entr\(history.count == 1 ? "y" : "ies")")
+    }
+
+    func askToQuit(_ process: LiveProcessRow) {
         Task { [weak self] in
-            let ok = await LiveSystemEngine.shared.terminateProcess(pid: pid)
-            guard let self else { return }
-            self.showToast(ok ? "Sent SIGTERM to \(p.name) (PID \(p.id))" : "Permission denied terminating \(p.name)")
-            let procs = await LiveSystemEngine.shared.sampleProcessList()
-            self.applyProcessSample(procs)
+            var message: String
+            switch RunningProcess.askToQuit(process) {
+            case .alreadyEnded: message = "\(process.name) had already ended"
+            case .refused: message = "macOS doesn’t let FerroDisk quit \(process.name)"
+            case .asked:
+                for _ in 0..<12 where RunningProcess.isRunning(process) { try? await Task.sleep(for: .milliseconds(250)) }
+                message = RunningProcess.isRunning(process)
+                    ? "\(process.name) is still running. It may be waiting for your answer." : "\(process.name) has quit"
+            }
+            self?.showToast(message)
+            let rows = await LiveSystemEngine.shared.sampleProcessList()
+            self?.applyProcessSample(rows)
         }
     }
 
@@ -4377,7 +4380,8 @@ final class FerroAppModel {
                 memMB: row.memMB >= 10.0 ? row.memMB.rounded() : ((row.memMB * 10.0).rounded() / 10.0),
                 ioMBs: (row.ioMBs * 10.0).rounded() / 10.0,
                 isProtected: row.isProtected,
-                path: row.path
+                path: row.path,
+                started: row.started
             )
         }
         guard !previous.isEmpty else {
@@ -4436,12 +4440,12 @@ final class FerroAppModel {
         var buckets = Array(repeating: Int64(0), count: days)
         let todayStart = calendar.startOfDay(for: now)
         for rec in records {
-            guard rec.reclaimedBytes > 0 else { continue }
+            guard rec.cleanedBytes > 0 else { continue }
             let recDayStart = calendar.startOfDay(for: rec.timestamp)
             guard let dayOffset = calendar.dateComponents([.day], from: recDayStart, to: todayStart).day else { continue }
             if dayOffset >= 0 && dayOffset < days {
                 let idx = (days - 1) - dayOffset
-                buckets[idx] &+= rec.reclaimedBytes
+                buckets[idx] &+= rec.cleanedBytes
             }
         }
         return buckets

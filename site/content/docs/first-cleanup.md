@@ -27,9 +27,9 @@ Open a group with its arrow to see each folder. Turn off anything you want to ke
 
 Select **Preview Reclaim**, then **Preview it**. Nothing moves. Go to **Activity** to see the receipt.
 
-![A receipt marked Dry Run. Free space is the same before and after.](/images/app-receipt.avif)
+![The Activity screen with a dry run selected. It says that nothing was moved.](/images/app-receipt.avif)
 
-The free space is the same before and after. That is how you can tell it was a rehearsal.
+It says **Nothing was moved**, and how many items a real run would move. Dry runs don’t count in the total above the list.
 
 ## 4. Do it for real
 
