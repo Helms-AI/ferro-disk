@@ -382,7 +382,7 @@ struct AiCommandStudioScreen: View {
                             } label: {
                                 Text(model.isScanningDevFootprints ? "Scanning…" : "Rescan")
                                     .font(theme.monoFont(10.5, weight: .medium))
-                                    .foregroundStyle(model.isScanningDevFootprints ? theme.textMuted : theme.accent)
+                                    .foregroundStyle(model.isScanningDevFootprints ? theme.textMuted : theme.accentText)
                             }
                             .buttonStyle(.wholeArea)
                             .allowsHitTesting(!model.isScanningDevFootprints)
@@ -487,7 +487,7 @@ struct AiCommandStudioScreen: View {
                                 } label: {
                                     Text(model.isSyncingMcpHarnesses ? "Syncing…" : "Sync")
                                         .font(theme.monoFont(10.5, weight: .medium))
-                                        .foregroundStyle(model.isSyncingMcpHarnesses ? theme.textMuted : theme.accent)
+                                        .foregroundStyle(model.isSyncingMcpHarnesses ? theme.textMuted : theme.accentText)
                                 }
                                 .buttonStyle(.wholeArea)
                                 .allowsHitTesting(!model.isSyncingMcpHarnesses)
@@ -543,7 +543,7 @@ struct AiCommandStudioScreen: View {
                         if msg.isStreaming {
                             Text("Streaming…")
                                 .font(theme.monoFont(10.5))
-                                .foregroundStyle(theme.accent)
+                                .foregroundStyle(theme.accentText)
                         }
                         Spacer()
                     }
@@ -838,7 +838,7 @@ private struct AiStreamingMessageCard: View {
                             .foregroundStyle(theme.textPrimary)
                         Text(draft.phaseLabel)
                             .font(theme.monoFont(10.5))
-                            .foregroundStyle(theme.accent)
+                            .foregroundStyle(theme.accentText)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Spacer()
@@ -1795,7 +1795,7 @@ struct DuplicatesStudioScreen: View {
                             if model.duplicatePageBusy {
                                 Text(model.isRestoringDuplicates ? "Loading…" : "Scanning…")
                                     .font(theme.monoFont(11))
-                                    .foregroundStyle(theme.accent)
+                                    .foregroundStyle(theme.accentText)
                             } else if !model.duplicateClusters.isEmpty {
                                 Text(model.canRemoveDuplicates ? "Most extra space first" : "Previous results")
                                     .font(theme.monoFont(11))
@@ -1845,7 +1845,7 @@ struct DuplicatesStudioScreen: View {
                                                             .truncationMode(.middle)
                                                         Text("\(DuplicateWording.copies(c.copyCount)), \(model.formatBytes(c.wastedBytes)) extra")
                                                             .font(theme.monoFont(11))
-                                                            .foregroundStyle(active ? theme.accent : theme.textMuted)
+                                                            .foregroundStyle(active ? theme.accentText : theme.textMuted)
                                                     }
                                                     Spacer(minLength: 0)
                                                 }
@@ -2458,7 +2458,7 @@ private struct InteractiveSunburst: View {
                                             .frame(maxWidth: 132)
                                         Text(selectedSliceId == focus.id && focus.isDirectory ? "Click to open · \(pct)%" : "\(pct)% of folder")
                                             .font(theme.monoFont(10))
-                                            .foregroundStyle(selectedSliceId == focus.id && focus.isDirectory ? theme.accent : theme.textMuted)
+                                            .foregroundStyle(selectedSliceId == focus.id && focus.isDirectory ? theme.accentText : theme.textMuted)
                                     } else {
                                         Text(model.formatBytes(chart.totalBytes))
                                             .font(theme.numericFont(20, weight: .bold))
@@ -2471,7 +2471,7 @@ private struct InteractiveSunburst: View {
                                                     : (model.sunburstBackedByLiveIndex ? "kept up to date" : "measured once"))
                                         )
                                         .font(theme.monoFont(11))
-                                        .foregroundStyle(model.sunburstBackedByLiveIndex ? theme.accent : theme.textMuted)
+                                        .foregroundStyle(model.sunburstBackedByLiveIndex ? theme.accentText : theme.textMuted)
                                         if chart.totalFiles > 0 {
                                             Text(
                                                 model.sunburstRestrictedCount > 0

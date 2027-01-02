@@ -39,6 +39,8 @@ All notable changes to FerroDisk are documented in this file.
 - An app without a record of its last use no longer counts as unused, or says “Never opened”.
 - **Settings > Safety** no longer says that apps can’t be moved, or that nothing is ever deleted for good. Sentinel can do that in Guarded Reclaim.
 - The app shows the right number of agent tools.
+||||||| 7132717
+- Small red words and links are readable in the dark Ferro theme. They are now coral. Icons, fills, borders and large numbers keep the red accent.
 - **Deep Cleanup** no longer ticks Xcode Archives, or anything else marked **Caution**, for you. Archives are the builds of apps you shipped, and no tool can make them again. If they were ticked before, the update unticks them.
 - In Auto-Trash Safe, a job no longer runs a tool’s own cleaner, such as `docker builder prune`. Those cleaners delete for good, so they now need Guarded Reclaim.
 - **Processes** can no longer quit a process you didn’t choose. Before, if you had chosen none, or yours had ended, the button acted on the first one in the list.
