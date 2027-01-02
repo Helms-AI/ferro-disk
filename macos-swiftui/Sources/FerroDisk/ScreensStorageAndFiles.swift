@@ -18,13 +18,13 @@ struct FerroBundledAssetIcon: View {
                 .interpolation(.high)
                 .scaledToFit()
                 .frame(width: size, height: size)
-                .clipShape(RoundedRectangle(cornerRadius: max(4, size * 0.22), style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: theme.radius(upTo: max(4, size * 0.22)), style: .continuous))
         } else {
             ZStack {
-                RoundedRectangle(cornerRadius: max(4, size * 0.22), style: .continuous)
+                RoundedRectangle(cornerRadius: theme.radius(upTo: max(4, size * 0.22)), style: .continuous)
                     .fill(theme.elevated)
                     .overlay(
-                        RoundedRectangle(cornerRadius: max(4, size * 0.22), style: .continuous)
+                        RoundedRectangle(cornerRadius: theme.radius(upTo: max(4, size * 0.22)), style: .continuous)
                             .strokeBorder(theme.panelBorder, lineWidth: 1)
                     )
                 Image(systemName: fallbackSymbol)
@@ -166,8 +166,8 @@ struct AiCommandStudioScreen: View {
     }
 
     var body: some View {
-        HStack(spacing: 16) {
-            VStack(spacing: 12) {
+        HStack(spacing: theme.spaceLg) {
+            VStack(spacing: theme.spaceMd) {
                 // Compact session status & control strip
                 HStack(spacing: 10) {
                     FerroBundledAssetIcon(
@@ -185,8 +185,8 @@ struct AiCommandStudioScreen: View {
                         .foregroundStyle(theme.textSecondary)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
-                        .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.elevated))
-                        .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
+                        .background(RoundedRectangle(cornerRadius: theme.badgeRadius).fill(theme.elevated))
+                        .overlay(RoundedRectangle(cornerRadius: theme.badgeRadius).strokeBorder(theme.panelBorder, lineWidth: 1))
                     Text(model.aiSessionState)
                         .font(theme.monoFont(11))
                         .foregroundStyle(theme.textMuted)
@@ -210,20 +210,20 @@ struct AiCommandStudioScreen: View {
                         model.resetAiSession(clearMessages: true)
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .padding(.horizontal, theme.spaceMd)
+                .padding(.vertical, theme.spaceSm)
                 .background(RoundedRectangle(cornerRadius: theme.radiusMd).fill(theme.surface))
                 .overlay(RoundedRectangle(cornerRadius: theme.radiusMd).strokeBorder(theme.panelBorder, lineWidth: theme.isHighContrast ? 1.5 : 1))
 
                 // Live Execution Plan strip (shown when agent emits a plan)
                 if !model.aiPlanEntries.isEmpty {
-                    SurfacePanel(padding: 12) {
+                    SurfacePanel(padding: theme.spaceMd) {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("EXECUTION PLAN")
                                 .font(theme.monoFont(10.5, weight: .medium))
                                 .foregroundStyle(theme.textMuted)
                             ForEach(model.aiPlanEntries) { entry in
-                                HStack(spacing: 8) {
+                                HStack(spacing: theme.spaceSm) {
                                     Image(systemName: planIcon(for: entry.status))
                                         .font(.system(size: 11))
                                         .foregroundStyle(planColor(for: entry.status))
@@ -242,7 +242,7 @@ struct AiCommandStudioScreen: View {
                 // Live streaming chat transcript (isolated draft card eliminates jitter)
                 ScrollViewReader { proxy in
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 12) {
+                        VStack(alignment: .leading, spacing: theme.spaceMd) {
                             ForEach(model.aiMessages) { msg in
                                 messageRow(msg)
                                     .id(msg.id)
@@ -258,7 +258,7 @@ struct AiCommandStudioScreen: View {
                                 .frame(height: 1)
                                 .id("ai_transcript_bottom")
                         }
-                        .padding(4)
+                        .padding(theme.spaceXs)
                     }
                     .onChange(of: model.aiMessages.count) { _, _ in
                         if autoFollowStream {
@@ -278,7 +278,7 @@ struct AiCommandStudioScreen: View {
                 }
 
                 // Persistent single-line quick prompts above composer (zero pop-in/out jump)
-                HStack(spacing: 8) {
+                HStack(spacing: theme.spaceSm) {
                     quickChip("Investigate what is filling \(model.volume.name)")
                     quickChip("What processes are busiest?")
                     quickChip("Audit worktrees & builds")
@@ -288,14 +288,14 @@ struct AiCommandStudioScreen: View {
                 .allowsHitTesting(!model.isAiThinking)
 
                 // Composer
-                SurfacePanel(elevated: true, padding: 12) {
+                SurfacePanel(elevated: true, padding: theme.spaceMd) {
                     VStack(spacing: 10) {
                         TextField("Ask about caches, files, or processes…", text: $draftPrompt)
                             .textFieldStyle(.plain)
                             .font(theme.bodyFont(13))
                             .foregroundStyle(theme.textPrimary)
                             .onSubmit { submit() }
-                            .padding(.vertical, 4)
+                            .padding(.vertical, theme.spaceXs)
                             .clickToType()
                         HStack(spacing: 10) {
                             ThemedMenuPicker(
@@ -343,11 +343,11 @@ struct AiCommandStudioScreen: View {
 
             // Live System Context Rail (scroll-safe on shorter viewports)
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: theme.spaceMd) {
                     Text("LIVE SYSTEM CONTEXT").font(theme.monoFont(11, weight: .medium)).foregroundStyle(theme.textMuted)
 
                 SurfacePanel(padding: 14) {
-                    VStack(spacing: 8) {
+                    VStack(spacing: theme.spaceSm) {
                         Text("Disk Pressure Gauge").font(theme.bodyFont(12, weight: .medium)).foregroundStyle(theme.textSecondary).frame(maxWidth: .infinity, alignment: .leading)
                         Text(model.volume.percentLabel).font(theme.numericFont(30, weight: .bold)).foregroundStyle(theme.accent)
                         Text(model.volume.isKnown ? "\(model.volume.name) · \(model.formatBytes(model.volume.freeBytes)) free" : "Disk space unavailable").font(theme.monoFont(11)).foregroundStyle(theme.textMuted)
@@ -371,8 +371,8 @@ struct AiCommandStudioScreen: View {
 
                 // High-Impact Detective Findings Card
                 SurfacePanel(padding: 14) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: theme.spaceSm) {
+                        HStack(spacing: theme.spaceSm) {
                             Text("High-Impact Findings")
                                 .font(theme.bodyFont(12, weight: .semibold))
                                 .foregroundStyle(theme.textSecondary)
@@ -447,7 +447,7 @@ struct AiCommandStudioScreen: View {
                 }
 
                 SurfacePanel(padding: 14) {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: theme.spaceSm) {
                         Text("Live Reclaimable Strata").font(theme.bodyFont(12, weight: .semibold)).foregroundStyle(theme.textSecondary)
                         Text(model.formatBytes(stagedReclaimBytes))
                             .font(theme.numericFont(24, weight: .bold)).foregroundStyle(theme.textPrimary)
@@ -469,7 +469,7 @@ struct AiCommandStudioScreen: View {
                     }
                 }
                 // Universal Detective MCP Server Card
-                SurfacePanel(padding: 12) {
+                SurfacePanel(padding: theme.spaceMd) {
                     HStack(spacing: 10) {
                         FerroBundledAssetIcon(
                             resourceName: "ferro-mcp-256",
@@ -562,7 +562,7 @@ struct AiCommandStudioScreen: View {
                                 HStack(spacing: 6) {
                                     Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                                         .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(theme.textMuted)
+                                        .foregroundStyle(theme.reason)
                                     Text("Reasoning")
                                         .font(theme.monoFont(11, weight: .medium))
                                         .foregroundStyle(theme.textSecondary)
@@ -573,10 +573,10 @@ struct AiCommandStudioScreen: View {
                             if isExpanded {
                                 Text(msg.thinkingText)
                                     .font(theme.monoFont(11))
-                                    .foregroundStyle(theme.textMuted)
-                                    .padding(8)
+                                    .foregroundStyle(theme.textSecondary)
+                                    .padding(theme.spaceSm)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.canvas.opacity(theme.isDark ? 0.45 : 0.6)))
+                                    .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.reasonSoft))
                             }
                         }
                     }
@@ -585,7 +585,7 @@ struct AiCommandStudioScreen: View {
                     if !msg.toolCalls.isEmpty {
                         VStack(alignment: .leading, spacing: 5) {
                             ForEach(msg.toolCalls) { call in
-                                HStack(spacing: 8) {
+                                HStack(spacing: theme.spaceSm) {
                                     Image(systemName: call.kind.symbolName)
                                         .font(.system(size: 11))
                                         .foregroundStyle(theme.textSecondary)
@@ -624,7 +624,7 @@ struct AiCommandStudioScreen: View {
 
                     // Approval-gated executable Cleanup Proposal cards
                     if !msg.proposals.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: theme.spaceSm) {
                             ForEach(msg.proposals) { prop in
                                 proposalCard(prop, messageId: msg.id)
                             }
@@ -645,7 +645,7 @@ struct AiCommandStudioScreen: View {
     private func permissionCard(_ req: AcpPermissionRequest) -> some View {
         SurfacePanel(elevated: true, padding: 14) {
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
+                HStack(spacing: theme.spaceSm) {
                     Image(systemName: "hand.raised.fill")
                         .font(.system(size: 12))
                         .foregroundStyle(theme.warning)
@@ -660,7 +660,7 @@ struct AiCommandStudioScreen: View {
                 Text(req.title)
                     .font(theme.bodyFont(12.5))
                     .foregroundStyle(theme.textSecondary)
-                HStack(spacing: 8) {
+                HStack(spacing: theme.spaceSm) {
                     ForEach(req.options) { opt in
                         if opt.kind.isAllow {
                             PrimaryActionButton(title: opt.label, icon: "checkmark") {
@@ -684,8 +684,8 @@ struct AiCommandStudioScreen: View {
     }
 
     private func proposalCard(_ prop: AcpCleanupProposal, messageId: UUID) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: theme.spaceSm) {
+            HStack(spacing: theme.spaceSm) {
                 Image(systemName: "sparkles")
                     .font(.system(size: 11))
                     .foregroundStyle(theme.accent)
@@ -713,7 +713,7 @@ struct AiCommandStudioScreen: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
-            HStack(spacing: 8) {
+            HStack(spacing: theme.spaceSm) {
                 switch prop.status {
                 case .pending:
                     PrimaryActionButton(
@@ -795,8 +795,8 @@ struct AiCommandStudioScreen: View {
                 .foregroundStyle(theme.isHighContrast ? theme.textPrimary : theme.textSecondary)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.surface))
-                .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: theme.isHighContrast ? 1.5 : 1))
+                .background(RoundedRectangle(cornerRadius: theme.buttonRadius).fill(theme.surface))
+                .overlay(RoundedRectangle(cornerRadius: theme.buttonRadius).strokeBorder(theme.panelBorder, lineWidth: theme.isHighContrast ? 1.5 : 1))
         }
         .buttonStyle(.wholeArea)
     }
@@ -852,7 +852,7 @@ private struct AiStreamingMessageCard: View {
                                 HStack(spacing: 6) {
                                     Image(systemName: expandThinking ? "chevron.down" : "chevron.right")
                                         .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(theme.textMuted)
+                                        .foregroundStyle(theme.reason)
                                     Text("Reasoning")
                                         .font(theme.monoFont(11, weight: .medium))
                                         .foregroundStyle(theme.textSecondary)
@@ -864,10 +864,10 @@ private struct AiStreamingMessageCard: View {
                                 Text(draft.thinkingText)
                                     .font(theme.monoFont(11))
                                     .lineSpacing(2)
-                                    .foregroundStyle(theme.textMuted)
-                                    .padding(8)
+                                    .foregroundStyle(theme.textSecondary)
+                                    .padding(theme.spaceSm)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.canvas.opacity(theme.isDark ? 0.45 : 0.6)))
+                                    .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.reasonSoft))
                             } else {
                                 Text(latestThinkingSnippet(draft.thinkingText))
                                     .font(theme.monoFont(11))
@@ -883,7 +883,7 @@ private struct AiStreamingMessageCard: View {
                     if !draft.toolCalls.isEmpty {
                         VStack(alignment: .leading, spacing: 5) {
                             ForEach(draft.toolCalls) { call in
-                                HStack(spacing: 8) {
+                                HStack(spacing: theme.spaceSm) {
                                     Image(systemName: call.kind.symbolName)
                                         .font(.system(size: 11))
                                         .foregroundStyle(theme.textSecondary)
@@ -987,7 +987,7 @@ struct StorageForgeScreen: View {
         let label = model.isDryRunMode ? "Preview" : "Reclaim"
         VStack(spacing: 14) {
             HStack(spacing: 18) {
-                SurfacePanel(elevated: false, padding: 24) {
+                SurfacePanel(elevated: false, padding: theme.spaceXl) {
                     VStack(spacing: 22) {
                         Spacer(minLength: 4)
                         if model.volume.isKnown {
@@ -1028,10 +1028,10 @@ struct StorageForgeScreen: View {
                 .frame(width: 370)
 
                 ScrollView {
-                    VStack(spacing: 12) {
+                    VStack(spacing: theme.spaceMd) {
                         if model.strata.isEmpty {
-                            SurfacePanel(padding: 24) {
-                                HStack(spacing: 12) {
+                            SurfacePanel(padding: theme.spaceXl) {
+                                HStack(spacing: theme.spaceMd) {
                                     if model.cleanupState != .failed { ProgressView().controlSize(.small) }
                                     Text(model.cleanupState == .failed ? "No verified estimates available." : "Checking caches, installers and logs…")
                                         .font(theme.bodyFont(13))
@@ -1058,7 +1058,7 @@ struct StorageForgeScreen: View {
                                     onToggleStratum: { model.toggle(item.id) },
                                     onToggleExpand: {
                                         guard !targets.isEmpty else { return }
-                                        withAnimation(.easeOut(duration: 0.16)) {
+                                        withAnimation(theme.fastAnimation) {
                                             if isExpanded {
                                                 expandedStrataIds.remove(item.id)
                                             } else {
@@ -1078,7 +1078,7 @@ struct StorageForgeScreen: View {
                 .frame(maxWidth: .infinity)
             }
 
-            HStack(spacing: 8) {
+            HStack(spacing: theme.spaceSm) {
                 Image(systemName: "shield.checkered").font(.system(size: 12)).foregroundStyle(theme.success)
                 Text("Protected paths locked (SIP + System) · Safe Trash move + Audit Log enabled")
                     .font(theme.bodyFont(11.5)).foregroundStyle(theme.textMuted)
@@ -1087,7 +1087,7 @@ struct StorageForgeScreen: View {
                     .font(theme.monoFont(11)).foregroundStyle(theme.textMuted)
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            .padding(.vertical, theme.spaceSm)
             .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.surface))
             .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.borderSubtle, lineWidth: 1))
         }
@@ -1127,20 +1127,20 @@ private struct ExpandableStrataCard: View {
         isOn ? targets.filter(\.enabled).count : 0
     }
 
-    private func riskTint(for label: String) -> Color {
+    private func riskTone(for label: String) -> StatusTone {
         switch label.lowercased() {
-        case "safe": return theme.success
-        case "caution": return theme.warning
-        default: return theme.textSecondary
+        case "safe": return .success
+        case "caution": return .warning
+        default: return .neutral
         }
     }
 
     var body: some View {
         SurfacePanel(elevated: false, highlighted: isExpanded, padding: 14) {
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 12) {
+                HStack(spacing: theme.spaceMd) {
                     Button(action: onToggleExpand) {
-                        HStack(spacing: 12) {
+                        HStack(spacing: theme.spaceMd) {
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(targets.isEmpty ? Color.clear : theme.textMuted)
@@ -1174,8 +1174,8 @@ private struct ExpandableStrataCard: View {
                                 }
                                 GeometryReader { geo in
                                     ZStack(alignment: .leading) {
-                                        Capsule().fill(theme.meterTrack)
-                                        Capsule()
+                                        theme.meterShape.fill(theme.meterTrack)
+                                        theme.meterShape
                                             .fill(isOn ? theme.accent : theme.borderStrong)
                                             .frame(width: max(8, geo.size.width * CGFloat(fillFraction)))
                                     }
@@ -1219,19 +1219,19 @@ private struct ExpandableStrataCard: View {
                                                 .foregroundStyle(active ? theme.textPrimary : theme.textSecondary)
                                                 .lineLimit(1)
                                             if let risk = target.riskLabel, !risk.isEmpty {
-                                                let tint = riskTint(for: risk)
+                                                let tone = riskTone(for: risk)
                                                 Text(risk)
                                                     .font(theme.monoFont(9.5, weight: .medium))
-                                                    .foregroundStyle(tint)
+                                                    .foregroundStyle(theme.textPrimary)
                                                     .padding(.horizontal, 5)
                                                     .padding(.vertical, 1)
                                                     .background(
-                                                        RoundedRectangle(cornerRadius: max(3, theme.radiusSm - 2), style: .continuous)
-                                                            .fill(tint.opacity(theme.isHighContrast ? 0.22 : 0.12))
+                                                        RoundedRectangle(cornerRadius: theme.badgeRadius, style: .continuous)
+                                                            .fill(theme.soft(tone))
                                                     )
                                                     .overlay(
-                                                        RoundedRectangle(cornerRadius: max(3, theme.radiusSm - 2), style: .continuous)
-                                                            .strokeBorder(theme.isHighContrast ? tint : Color.clear, lineWidth: 1)
+                                                        RoundedRectangle(cornerRadius: theme.badgeRadius, style: .continuous)
+                                                            .strokeBorder(theme.tint(tone).opacity(theme.isHighContrast ? 1 : 0.35), lineWidth: 1)
                                                     )
                                                     .fixedSize(horizontal: true, vertical: true)
                                             }
@@ -1265,7 +1265,7 @@ private struct ExpandableStrataCard: View {
                             .help(tooltipText)
                         }
                     }
-                    .padding(.leading, 24)
+                    .padding(.leading, 12 + theme.spaceMd)
                 }
             }
         }
@@ -1322,8 +1322,8 @@ struct FileRadarScreen: View {
         let duration = elapsed < 0.1 ? "<0.1s" : String(format: "%.1fs", elapsed)
 
         VStack(spacing: 14) {
-            SurfacePanel(padding: 12) {
-                VStack(spacing: 8) {
+            SurfacePanel(padding: theme.spaceMd) {
+                VStack(spacing: theme.spaceSm) {
                     HStack(spacing: 10) {
                         Circle()
                             .fill(model.largeScanProgress.isRunning ? theme.accent : (model.largeFilesAreCurrent ? theme.success : theme.textMuted))
@@ -1428,8 +1428,7 @@ struct FileRadarScreen: View {
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5)
                         .clickToType()
-                        .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.elevated.opacity(0.65)))
-                        .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
+                        .inputChrome(fill: theme.isDark ? theme.canvas : theme.elevated.opacity(0.65), border: theme.panelBorder)
                         .frame(width: 210)
 
                         ThemedSegmentedControl(
@@ -1563,7 +1562,7 @@ struct FileRadarScreen: View {
                                 Spacer()
                             }
                             Text(cur.name).font(theme.displayFont(16, weight: .bold)).foregroundStyle(theme.textPrimary).lineLimit(2)
-                            VStack(spacing: 8) {
+                            VStack(spacing: theme.spaceSm) {
                                 metaLine("Size", model.formatBytes(cur.bytes))
                                 metaLine("Kind", cur.kind)
                                 metaLine("Modified", cur.modifiedLabel)
@@ -1592,8 +1591,8 @@ struct FileRadarScreen: View {
                             Spacer()
                         }
 
-                        VStack(spacing: 8) {
-                            HStack(spacing: 8) {
+                        VStack(spacing: theme.spaceSm) {
+                            HStack(spacing: theme.spaceSm) {
                                 SecondaryActionButton(title: "Quick Look", icon: "eye", disabled: selectedFile == nil) {
                                     if let cur = selectedFile {
                                         quickLookURL = URL(fileURLWithPath: cur.path)
@@ -1734,7 +1733,7 @@ struct DuplicatesStudioScreen: View {
         let selectedCluster = savedID == nil ? selection : (savedGroup?.id == savedID ? savedGroup : nil)
         VStack(spacing: 14) {
             // Full-width top toolbar bar above 2-pane split (prevents wrapping inside narrow left rail)
-            SurfacePanel(padding: 12) {
+            SurfacePanel(padding: theme.spaceMd) {
                 HStack(spacing: 10) {
                         Circle()
                             .fill(model.duplicatePageBusy ? theme.accent : (model.hasCurrentDuplicateResult && model.totalDuplicateClusterCount > 0 ? theme.success : theme.textMuted))
@@ -1809,7 +1808,7 @@ struct DuplicatesStudioScreen: View {
             }
 
             HStack(spacing: 14) {
-                SurfacePanel(padding: 12) {
+                SurfacePanel(rail: true, padding: theme.spaceMd) {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             Text("DUPLICATES")
@@ -1831,13 +1830,13 @@ struct DuplicatesStudioScreen: View {
                             Text(model.isRestoringDuplicates ? "Loading saved results…" : "Checking files for matches…")
                                 .font(theme.bodyFont(12.5))
                                 .foregroundStyle(theme.textMuted)
-                                .padding(.top, 4)
+                                .padding(.top, theme.spaceXs)
                             Spacer()
                         } else if model.duplicateScanWasStopped && model.duplicateClusters.isEmpty {
                             Text("Scan stopped — click Scan to resume.")
                                 .font(theme.bodyFont(12.5))
                                 .foregroundStyle(theme.textSecondary)
-                                .padding(.top, 4)
+                                .padding(.top, theme.spaceXs)
                             Spacer()
                         } else if model.duplicateClusters.isEmpty && !model.hasCurrentDuplicateResult {
                             Text("Scan to check this folder for duplicates.")
@@ -1852,7 +1851,7 @@ struct DuplicatesStudioScreen: View {
                         } else {
                             ScrollViewReader { proxy in
                                 ScrollView {
-                                    LazyVStack(spacing: 8) {
+                                    LazyVStack(spacing: theme.spaceSm) {
                                         ForEach(model.duplicateClusters) { c in
                                             let active = c.id == selection?.id
                                             Button { model.selectedDuplicateClusterId = c.id } label: {
@@ -1904,7 +1903,7 @@ struct DuplicatesStudioScreen: View {
                     if let cur = selectedCluster, let keepId = model.keptCopyId(in: cur) {
                         let removalCount = cur.copies.count - 1
                         VStack(alignment: .leading, spacing: 14) {
-                            HStack(spacing: 12) {
+                            HStack(spacing: theme.spaceMd) {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(cur.name)
                                         .font(theme.displayFont(18, weight: .bold))
@@ -1920,10 +1919,10 @@ struct DuplicatesStudioScreen: View {
                             }
 
                             ScrollView {
-                                LazyVStack(spacing: 8) {
+                                LazyVStack(spacing: theme.spaceSm) {
                                     ForEach(cur.copies) { copy in
                                         let kept = copy.id == keepId
-                                        HStack(spacing: 12) {
+                                        HStack(spacing: theme.spaceMd) {
                                             Image(systemName: kept ? "lock.shield.fill" : "checkmark.square.fill")
                                                 .font(.system(size: kept ? 14 : 13.5, weight: .medium))
                                                 .foregroundStyle(kept ? theme.success : theme.accent)
@@ -1936,18 +1935,18 @@ struct DuplicatesStudioScreen: View {
                                                     .truncationMode(.middle)
                                                 Text("Modified \(copy.modifiedLabel)")
                                                     .font(theme.bodyFont(11))
-                                                    .foregroundStyle(theme.textMuted)
+                                                    .foregroundStyle(kept ? theme.textMuted : theme.textSecondary)
                                             }
                                             Spacer()
                                             if kept {
                                                 Text("Kept")
                                                     .font(theme.monoFont(11, weight: .medium))
-                                                    .foregroundStyle(theme.success)
+                                                    .foregroundStyle(theme.textPrimary)
                                                     .padding(.horizontal, 8)
                                                     .padding(.vertical, 3)
-                                                    .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.success.opacity(theme.isHighContrast ? 0.22 : 0.14)))
+                                                    .background(RoundedRectangle(cornerRadius: theme.badgeRadius).fill(theme.soft(.success)))
                                                     .overlay(
-                                                        RoundedRectangle(cornerRadius: theme.radiusSm)
+                                                        RoundedRectangle(cornerRadius: theme.badgeRadius)
                                                             .strokeBorder(theme.isHighContrast ? theme.success : Color.clear, lineWidth: 1)
                                                     )
                                             }
@@ -1963,8 +1962,8 @@ struct DuplicatesStudioScreen: View {
                                             .buttonStyle(.wholeArea)
                                             .help("Quick Look copy")
                                         }
-                                        .padding(12)
-                                        .background(RoundedRectangle(cornerRadius: theme.radiusMd).fill(kept ? theme.canvas : theme.accent.opacity(theme.isHighContrast ? 0.16 : 0.08)))
+                                        .padding(theme.spaceMd)
+                                        .background(RoundedRectangle(cornerRadius: theme.radiusMd).fill(kept ? theme.canvas : theme.soft(.accent)))
                                         .overlay(
                                             RoundedRectangle(cornerRadius: theme.radiusMd)
                                                 .strokeBorder(
@@ -2160,11 +2159,11 @@ private struct SunburstBreadcrumbChip: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
                 .background(
-                    RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
+                    RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
                         .fill(isCurrent ? theme.elevated : (isHovered ? theme.elevated : theme.surface))
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
+                    RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
                         .strokeBorder(
                             isCurrent ? theme.accent.opacity(theme.isHighContrast ? 1.0 : 0.65) : (isHovered ? theme.controlBorder : theme.panelBorder),
                             lineWidth: (isCurrent && theme.isHighContrast) ? 1.5 : 1
@@ -2303,8 +2302,8 @@ private struct InteractiveSunburst: View {
     }
 
     var body: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 8) {
+        VStack(spacing: theme.spaceMd) {
+            HStack(spacing: theme.spaceSm) {
                 if model.sunburstRoot != "/" {
                     SecondaryActionButton(title: "Up", icon: "chevron.up") {
                         let parent = URL(fileURLWithPath: model.sunburstRoot).deletingLastPathComponent().path
@@ -2402,12 +2401,10 @@ private struct InteractiveSunburst: View {
                                         let isSelected = (selectedSliceId ?? arcs.first?.id) == arc.id
                                         let isHovered = hoveredSliceId == arc.id
                                         let isHot = isHovered || (hoveredSliceId == nil && isSelected)
-                                        let baseOpacity = 0.42 + Double(arc.index % 4) * 0.14
-                                        let fill: Color = isHot
-                                            ? theme.accent
-                                            : (isSelected ? theme.accent.opacity(0.68) : theme.borderStrong.opacity(baseOpacity))
+                                        // The folder list repeats each color beside its name and size.
+                                        let fill = theme.chartSeries(arc.index)
                                         let innerFill: Color = isHot
-                                            ? theme.accent.opacity(0.52)
+                                            ? fill.opacity(0.52)
                                             : theme.elevated.opacity(isSelected ? 0.95 : 0.78)
 
                                         SunburstWedgeShape(
@@ -2539,33 +2536,30 @@ private struct InteractiveSunburst: View {
                                     HStack(spacing: 6) {
                                         Image(systemName: hovered.isDirectory ? "folder.fill" : "doc.fill")
                                             .font(.system(size: 10.5))
-                                            .foregroundStyle(theme.accent)
+                                            .foregroundStyle(theme.chartSeries(arc.index))
                                         Text(hovered.name)
                                             .font(theme.bodyFont(12, weight: .semibold))
-                                            .foregroundStyle(theme.textPrimary)
                                             .lineLimit(1)
                                             .truncationMode(.middle)
                                             .frame(maxWidth: 140, alignment: .leading)
                                         Text("·")
                                             .font(theme.monoFont(11))
-                                            .foregroundStyle(theme.textMuted)
                                         Text(model.formatBytes(hovered.bytes))
                                             .font(theme.monoFont(11.5, weight: .medium))
-                                            .foregroundStyle(theme.textPrimary)
                                         Text("· \(pctLabel)")
                                             .font(theme.monoFont(11, weight: .medium))
-                                            .foregroundStyle(theme.accent)
                                     }
+                                    .foregroundStyle(theme.chartTooltipFg)
                                     .fixedSize(horizontal: true, vertical: true)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 6)
                                     .background(
                                         RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
-                                            .fill(theme.elevated)
+                                            .fill(theme.chartTooltipBg)
                                     )
                                     .overlay(
                                         RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
-                                            .strokeBorder(theme.accent.opacity(0.7), lineWidth: 1)
+                                            .strokeBorder(theme.chartTooltipBorder, lineWidth: 1)
                                     )
                                     .shadow(color: theme.canvas.opacity(0.45), radius: 8, y: 3)
                                     .position(x: clampedX, y: clampedY)
@@ -2578,16 +2572,17 @@ private struct InteractiveSunburst: View {
                 }
                 .frame(maxWidth: .infinity)
 
-                VStack(spacing: 12) {
-                    SurfacePanel(padding: 12) {
+                VStack(spacing: theme.spaceMd) {
+                    SurfacePanel(rail: true, padding: theme.spaceMd) {
                         ScrollView {
-                            LazyVStack(spacing: 8) {
-                                ForEach(chart.topSlices) { f in
+                            LazyVStack(spacing: theme.spaceSm) {
+                                ForEach(chart.arcs) { arc in
+                                    let f = arc.slice
                                     let isSelected = (selectedSliceId ?? chart.topSlices.first?.id) == f.id
                                     let isHovered = hoveredSliceId == f.id
                                     let active = isHovered || (hoveredSliceId == nil && isSelected)
                                     let staged = model.stagedSunburstPaths.contains(f.path)
-                                    HStack(spacing: 8) {
+                                    HStack(spacing: theme.spaceSm) {
                                         Button {
                                             selectedSliceId = f.id
                                             if f.isDirectory {
@@ -2611,9 +2606,9 @@ private struct InteractiveSunburst: View {
                                                 }
                                                 GeometryReader { geo in
                                                     ZStack(alignment: .leading) {
-                                                        Capsule().fill(theme.meterTrack)
-                                                        Capsule()
-                                                            .fill(active ? theme.accent : theme.borderStrong)
+                                                        theme.meterShape.fill(theme.meterTrack)
+                                                        theme.meterShape
+                                                            .fill(theme.chartSeries(arc.index))
                                                             .frame(width: max(8, geo.size.width * CGFloat(Double(f.bytes) / Double(max(1, chart.topSlices.first?.bytes ?? 1)))))
                                                     }
                                                 }

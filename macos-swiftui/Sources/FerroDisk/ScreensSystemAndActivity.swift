@@ -25,7 +25,7 @@ struct TelemetryDeckScreen: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            HStack(spacing: 12) {
+            HStack(spacing: theme.spaceMd) {
                 CpuOscilloscopeCard(model: model)
                 MemoryOscilloscopeCard(model: model)
                 ActivityWaveformCard(model: model)
@@ -51,8 +51,7 @@ struct TelemetryDeckScreen: View {
                 }
                 .padding(.horizontal, 10).padding(.vertical, 6)
                 .clickToType()
-                .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.surface))
-                .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
+                .inputChrome(fill: theme.surface, border: theme.panelBorder)
                 .frame(width: 240)
 
                 ThemedSegmentedControl(
@@ -93,6 +92,7 @@ struct TelemetryDeckScreen: View {
 
 private struct CpuCoreTrackShape: Shape {
     let count: Int
+    let cornerRadius: CGFloat
 
     func path(in rect: CGRect) -> Path {
         guard count > 0, rect.width > 0, rect.height > 0 else { return Path() }
@@ -101,7 +101,7 @@ private struct CpuCoreTrackShape: Shape {
         var path = Path()
         for idx in 0..<count {
             let x = rect.minX + CGFloat(idx) * (barWidth + spacing)
-            path.addRoundedRect(in: CGRect(x: x, y: rect.minY, width: barWidth, height: rect.height), cornerSize: CGSize(width: 2, height: 2))
+            path.addRoundedRect(in: CGRect(x: x, y: rect.minY, width: barWidth, height: rect.height), cornerSize: CGSize(width: cornerRadius, height: cornerRadius))
         }
         return path
     }
@@ -110,6 +110,7 @@ private struct CpuCoreTrackShape: Shape {
 private struct CpuCoreBarsShape: Shape {
     let loads: [Double]
     let hotOnly: Bool
+    let cornerRadius: CGFloat
 
     func path(in rect: CGRect) -> Path {
         guard !loads.isEmpty, rect.width > 0, rect.height > 0 else { return Path() }
@@ -122,7 +123,7 @@ private struct CpuCoreBarsShape: Shape {
             let x = rect.minX + CGFloat(idx) * (barWidth + spacing)
             let barH = max(3, min(rect.height, CGFloat(load) * rect.height))
             let barRect = CGRect(x: x, y: rect.maxY - barH, width: barWidth, height: barH)
-            path.addRoundedRect(in: barRect, cornerSize: CGSize(width: 2, height: 2))
+            path.addRoundedRect(in: barRect, cornerSize: CGSize(width: cornerRadius, height: cornerRadius))
         }
         return path
     }
@@ -134,7 +135,7 @@ private struct CpuOscilloscopeCard: View {
 
     var body: some View {
         SurfacePanel(padding: 14) {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: theme.spaceSm) {
                 HStack {
                     Text("CPU LOAD · \(model.coreLoads.count) CORES").font(theme.monoFont(10.5)).foregroundStyle(theme.textMuted)
                     Spacer()
@@ -144,11 +145,11 @@ private struct CpuOscilloscopeCard: View {
                     .font(theme.numericFont(24, weight: .bold))
                     .foregroundStyle(theme.textPrimary)
                 ZStack {
-                    CpuCoreTrackShape(count: model.coreLoads.count)
+                    CpuCoreTrackShape(count: model.coreLoads.count, cornerRadius: theme.radius(upTo: 2))
                         .fill(theme.meterTrack)
-                    CpuCoreBarsShape(loads: model.coreLoads, hotOnly: false)
+                    CpuCoreBarsShape(loads: model.coreLoads, hotOnly: false, cornerRadius: theme.radius(upTo: 2))
                         .fill(theme.borderStrong)
-                    CpuCoreBarsShape(loads: model.coreLoads, hotOnly: true)
+                    CpuCoreBarsShape(loads: model.coreLoads, hotOnly: true, cornerRadius: theme.radius(upTo: 2))
                         .fill(theme.accent)
                 }
                 .frame(height: 30)
@@ -164,15 +165,15 @@ private struct MemoryOscilloscopeCard: View {
     var body: some View {
         let frac = model.memTotalGB > 0 ? min(1.0, model.memUsedGB / model.memTotalGB) : 0
         SurfacePanel(padding: 14) {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: theme.spaceSm) {
                 Text("MEMORY").font(theme.monoFont(10.5)).foregroundStyle(theme.textMuted)
                 Text(String(format: "%.1f / %.0f GB", model.memUsedGB, model.memTotalGB))
                     .font(theme.numericFont(24, weight: .bold))
                     .foregroundStyle(theme.textPrimary)
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
-                        Capsule().fill(theme.meterTrack)
-                        Capsule()
+                        theme.meterShape.fill(theme.meterTrack)
+                        theme.meterShape
                             .fill(frac > 0.85 ? theme.accent : theme.borderStrong)
                             .frame(width: geo.size.width * CGFloat(frac))
                     }
@@ -191,7 +192,7 @@ private struct ActivityWaveformCard: View {
 
     var body: some View {
         SurfacePanel(padding: 14) {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: theme.spaceSm) {
                 HStack {
                     Text("ACTIVITY WAVEFORM").font(theme.monoFont(10.5)).foregroundStyle(theme.textMuted)
                     Spacer()
@@ -280,15 +281,15 @@ private struct WaveformVectorView: View {
             WaveformFillShape(points: points)
                 .fill(
                     LinearGradient(
-                        colors: [theme.accent.opacity(0.28), theme.accent.opacity(0.0)],
+                        colors: [theme.chartSeries(0).opacity(0.28), theme.chartSeries(0).opacity(0.0)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
                 )
             WaveformLineShape(points: points)
-                .stroke(theme.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                .stroke(theme.chartSeries(0), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
             WaveformTailDotShape(points: points)
-                .fill(theme.accent)
+                .fill(theme.chartSeries(0))
         }
         .frame(height: 30)
         .clipped()
@@ -347,7 +348,7 @@ private struct ProcessRowView: View, Equatable {
         let cpuFraction = min(1.0, max(0.0, p.cpu / max(1.0, cpuPeak)))
 
         Button(action: onSelect) {
-            HStack(spacing: 8) {
+            HStack(spacing: theme.spaceSm) {
                 HStack(spacing: 6) {
                     if entry.depth > 0 {
                         HStack(spacing: 4) {
@@ -387,7 +388,7 @@ private struct ProcessRowView: View, Equatable {
                             .foregroundStyle(theme.textMuted)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
-                            .background(RoundedRectangle(cornerRadius: max(3, theme.radiusSm - 2)).fill(theme.isDark ? theme.canvas : theme.elevated))
+                            .background(RoundedRectangle(cornerRadius: theme.badgeRadius).fill(theme.isDark ? theme.canvas : theme.elevated))
                     }
                     Spacer(minLength: 0)
                 }
@@ -587,9 +588,9 @@ private struct ProcessStreamSplitView: View {
         let selectedProcess = selectedPid.flatMap { pid in rows.first { $0.id == pid } } ?? rows.first
 
         HStack(spacing: 14) {
-            SurfacePanel(padding: 12) {
+            SurfacePanel(padding: theme.spaceMd) {
                 VStack(spacing: 6) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: theme.spaceSm) {
                         sortHeader(.name, alignment: .leading)
                         sortHeader(.pid, alignment: .trailing, width: 56)
                         sortHeader(.cpu, alignment: .trailing, width: 64)
@@ -597,12 +598,12 @@ private struct ProcessStreamSplitView: View {
                         sortHeader(.io, alignment: .trailing, width: 78)
                     }
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
+                    .padding(.vertical, theme.spaceXs)
 
-                    Divider().overlay(theme.borderSubtle)
+                    Divider().overlay(theme.borderRow)
 
                     ScrollView {
-                        LazyVStack(spacing: 4) {
+                        LazyVStack(spacing: theme.spaceXs) {
                             let activePid = selectedProcess?.id
                             let q = trimmedQuery
                             ForEach(entries) { entry in
@@ -626,10 +627,10 @@ private struct ProcessStreamSplitView: View {
             }
             .frame(maxWidth: .infinity)
 
-            SurfacePanel(elevated: true, padding: 16) {
+            SurfacePanel(elevated: true, padding: theme.spaceLg) {
                 if let p = selectedProcess {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: theme.spaceMd) {
+                        HStack(alignment: .top, spacing: theme.spaceSm) {
                             Text(p.name)
                                 .font(theme.displayFont(17, weight: .bold))
                                 .foregroundStyle(theme.textPrimary)
@@ -697,16 +698,6 @@ struct AppVaultScreen: View {
         ThemedMenuOption(value: "unused90", label: "Unused 90d+"),
     ]
 
-    private func footprintSegmentColor(index: Int) -> Color {
-        switch index % 5 {
-        case 0: return theme.accent
-        case 1: return theme.warning
-        case 2: return theme.success
-        case 3: return theme.borderStrong
-        default: return theme.textMuted.opacity(0.75)
-        }
-    }
-
     private func shortFootprintLabel(_ raw: String) -> String {
         let lower = raw.lowercased()
         if lower.contains("bundle") { return "App" }
@@ -724,7 +715,7 @@ struct AppVaultScreen: View {
         let selectedApp = snapshot.selected
         let maxBytes = snapshot.maxBytes
 
-        VStack(spacing: 12) {
+        VStack(spacing: theme.spaceMd) {
             HStack(spacing: 10) {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(theme.textMuted).allowsHitTesting(false)
@@ -735,8 +726,7 @@ struct AppVaultScreen: View {
                 }
                 .padding(.horizontal, 10).padding(.vertical, 6)
                 .clickToType()
-                .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.surface))
-                .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: theme.isHighContrast ? 1.5 : 1))
+                .inputChrome(fill: theme.surface, border: theme.panelBorder)
                 .frame(width: 240)
 
                 ThemedSegmentedControl(selection: model.appSortMode, options: Self.sortOptions) {
@@ -776,9 +766,9 @@ struct AppVaultScreen: View {
                 }
             }
 
-            HStack(spacing: 16) {
+            HStack(spacing: theme.spaceLg) {
                 if model.isScanningApps && model.installedApps.isEmpty {
-                    SurfacePanel(padding: 24) {
+                    SurfacePanel(padding: theme.spaceXl) {
                         HStack(spacing: 10) {
                             ProgressView().controlSize(.small)
                             Text("Calculating real /Applications + Library footprint sizes in parallel…").font(theme.bodyFont(13)).foregroundStyle(theme.textSecondary)
@@ -786,7 +776,7 @@ struct AppVaultScreen: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if apps.isEmpty {
-                    SurfacePanel(padding: 24) {
+                    SurfacePanel(padding: theme.spaceXl) {
                         VStack(spacing: 10) {
                             Spacer()
                             Text(model.appSortMode == "unused90"
@@ -820,8 +810,8 @@ struct AppVaultScreen: View {
                                                 .lineLimit(1)
                                             GeometryReader { geo in
                                                 ZStack(alignment: .leading) {
-                                                    Capsule().fill(theme.meterTrack)
-                                                    Capsule()
+                                                    theme.meterShape.fill(theme.meterTrack)
+                                                    theme.meterShape
                                                         .fill(active ? theme.accent : theme.borderStrong)
                                                         .frame(width: max(10, geo.size.width * CGFloat(Double(app.totalBytes) / Double(maxBytes))))
                                                 }
@@ -843,7 +833,7 @@ struct AppVaultScreen: View {
                 SurfacePanel(elevated: true, padding: 18) {
                     VStack(alignment: .leading, spacing: 14) {
                         if let app = selectedApp {
-                            HStack(spacing: 12) {
+                            HStack(spacing: theme.spaceMd) {
                                 FileIcon(path: app.path, size: 48)
                                     .frame(width: 40, height: 40)
                                 VStack(alignment: .leading, spacing: 2) {
@@ -873,23 +863,23 @@ struct AppVaultScreen: View {
                                         .foregroundStyle(theme.textMuted)
 
                                     GeometryReader { geo in
-                                        let totalW = max(1, geo.size.width)
+                                        let totalW = max(1, geo.size.width - 2 * CGFloat(max(0, app.footprints.count - 1)))
                                         let totalB = Double(max(1, app.totalBytes))
                                         HStack(spacing: 2) {
                                             ForEach(Array(app.footprints.enumerated()), id: \.element.id) { idx, fp in
                                                 let segW = max(6, totalW * CGFloat(Double(fp.bytes) / totalB))
-                                                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                                    .fill(footprintSegmentColor(index: idx))
+                                                RoundedRectangle(cornerRadius: theme.radius(upTo: 3), style: .continuous)
+                                                    .fill(theme.chartSeries(idx))
                                                     .frame(width: segW)
                                             }
                                         }
                                         .frame(maxWidth: .infinity, alignment: .leading)
-                                        .clipShape(Capsule())
+                                        .clipShape(theme.meterShape)
                                     }
                                     .frame(height: 8)
 
                                     LazyVGrid(
-                                        columns: [GridItem(.adaptive(minimum: 84), spacing: 8)],
+                                        columns: [GridItem(.adaptive(minimum: 84), spacing: theme.spaceSm)],
                                         alignment: .leading,
                                         spacing: 5
                                     ) {
@@ -897,7 +887,7 @@ struct AppVaultScreen: View {
                                             let pct = Int((Double(fp.bytes) / Double(max(1, app.totalBytes)) * 100.0).rounded())
                                             HStack(spacing: 4) {
                                                 Circle()
-                                                    .fill(footprintSegmentColor(index: idx))
+                                                    .fill(theme.chartSeries(idx))
                                                     .frame(width: 6, height: 6)
                                                 Text("\(shortFootprintLabel(fp.label)) \(pct)%")
                                                     .font(theme.monoFont(10))
@@ -915,7 +905,7 @@ struct AppVaultScreen: View {
                                     ForEach(Array(app.footprints.enumerated()), id: \.element.id) { idx, fp in
                                         HStack(spacing: 10) {
                                             Circle()
-                                                .fill(footprintSegmentColor(index: idx))
+                                                .fill(theme.chartSeries(idx))
                                                 .frame(width: 8, height: 8)
                                             VStack(alignment: .leading, spacing: 2) {
                                                 Text(fp.label).font(theme.bodyFont(12.5, weight: .semibold)).foregroundStyle(theme.textPrimary)
@@ -1020,7 +1010,7 @@ struct BootTimelineScreen: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            SurfacePanel(padding: 16) {
+            SurfacePanel(padding: theme.spaceLg) {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Boot & Launch Sequence").font(theme.displayFont(16, weight: .bold)).foregroundStyle(theme.textPrimary)
@@ -1037,7 +1027,7 @@ struct BootTimelineScreen: View {
                 }
             }
 
-            HStack(alignment: .top, spacing: 12) {
+            HStack(alignment: .top, spacing: theme.spaceMd) {
                 swimlane(title: "User LaunchAgents", items: model.launchAgents.filter { $0.stage == "agent" })
                 swimlane(title: "Global LaunchAgents", items: model.launchAgents.filter { $0.stage == "login" })
                 swimlane(title: "Protected System Daemons", items: model.launchAgents.filter { $0.stage == "protected" })
@@ -1048,7 +1038,7 @@ struct BootTimelineScreen: View {
     }
 
     private func swimlane(title: String, items: [StartupAgentCard]) -> some View {
-        SurfacePanel(padding: 12) {
+        SurfacePanel(padding: theme.spaceMd) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text(title).font(theme.displayFont(13.5, weight: .bold)).foregroundStyle(theme.textPrimary)
@@ -1056,9 +1046,9 @@ struct BootTimelineScreen: View {
                     Text("\(items.count)").font(theme.monoFont(11)).foregroundStyle(theme.textMuted)
                 }
                 ScrollView {
-                    LazyVStack(spacing: 8) {
+                    LazyVStack(spacing: theme.spaceSm) {
                         ForEach(items) { item in
-                            HStack(spacing: 8) {
+                            HStack(spacing: theme.spaceSm) {
                                 Circle()
                                     .fill(item.isRunning ? theme.success : (item.enabled ? theme.borderStrong : theme.textMuted.opacity(0.45)))
                                     .frame(width: 6, height: 6)
@@ -1114,8 +1104,8 @@ struct HealthMatrixScreen: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            SurfacePanel(padding: 16) {
-                HStack(spacing: 16) {
+            SurfacePanel(padding: theme.spaceLg) {
+                HStack(spacing: theme.spaceLg) {
                     ZStack {
                         Circle().stroke(theme.meterTrack, lineWidth: theme.isHighContrast ? 6 : 5)
                         if !isHealthLoading {
@@ -1148,7 +1138,7 @@ struct HealthMatrixScreen: View {
             }
 
             if model.healthTiles.isEmpty {
-                SurfacePanel(padding: 24) {
+                SurfacePanel(padding: theme.spaceXl) {
                     HStack(spacing: 10) {
                         ProgressView().controlSize(.small)
                         Text("Running live macOS system health checks…").font(theme.bodyFont(13)).foregroundStyle(theme.textSecondary)
@@ -1157,7 +1147,7 @@ struct HealthMatrixScreen: View {
             } else {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), spacing: 12) {
                     ForEach(model.healthTiles) { t in
-                        SurfacePanel(padding: 16) {
+                        SurfacePanel(padding: theme.spaceLg) {
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack {
                                     Image(systemName: t.icon).foregroundStyle(theme.textSecondary)
@@ -1214,7 +1204,7 @@ struct AuditTimelineScreen: View {
         let activeDays = daily.filter { $0 > 0 }.count
 
         VStack(spacing: 14) {
-            SurfacePanel(padding: 16) {
+            SurfacePanel(padding: theme.spaceLg) {
                 HStack(spacing: 18) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(model.formatBytes(totalReclaimed))
@@ -1244,8 +1234,8 @@ struct AuditTimelineScreen: View {
                                 let barHeight: CGFloat = isActive
                                     ? max(6, CGFloat(Double(bytes) / Double(dailyPeak)) * 28.0)
                                     : 4.0
-                                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                                    .fill(isActive ? theme.accent : theme.borderStrong.opacity(theme.isHighContrast ? 0.8 : 0.45))
+                                RoundedRectangle(cornerRadius: theme.radius(upTo: 1.5), style: .continuous)
+                                    .fill(isActive ? theme.chartSeries(0) : theme.chartAxis.opacity(theme.isHighContrast ? 0.8 : 0.45))
                                     .frame(width: 5, height: barHeight)
                                     .help(isActive ? "Day \(idx + 1): \(model.formatBytes(bytes)) reclaimed" : "Day \(idx + 1): 0 B")
                             }
@@ -1295,7 +1285,7 @@ struct AuditTimelineScreen: View {
                             SecondaryActionButton(title: "Go to Deep Cleanup", icon: "sparkles") {
                                 model.navigate("storage_cleanup")
                             }
-                            .padding(.top, 4)
+                            .padding(.top, theme.spaceXs)
                             Spacer()
                         }
                         .frame(maxWidth: .infinity)
@@ -1307,7 +1297,7 @@ struct AuditTimelineScreen: View {
                                     let isFirst = idx == 0
                                     let isLast = idx == model.history.count - 1
 
-                                    HStack(spacing: 12) {
+                                    HStack(spacing: theme.spaceMd) {
                                         // Crisp vertical timeline rail connecting milestone dots
                                         VStack(spacing: 0) {
                                             Rectangle()
@@ -1340,7 +1330,7 @@ struct AuditTimelineScreen: View {
                                                     .font(theme.numericFont(15, weight: .bold))
                                                     .foregroundStyle(theme.textPrimary)
                                             }
-                                            .padding(12)
+                                            .padding(theme.spaceMd)
                                             .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(active ? theme.elevated : theme.canvas.opacity(0.6)))
                                             .overlay(
                                                 RoundedRectangle(cornerRadius: theme.radiusSm)
@@ -1371,21 +1361,21 @@ struct AuditTimelineScreen: View {
                                     .font(theme.monoFont(11))
                                     .foregroundStyle(cur.status == "Dry Run" ? theme.warning : theme.success)
                             }
-                            VStack(alignment: .leading, spacing: 4) {
+                            VStack(alignment: .leading, spacing: theme.spaceXs) {
                                 Text("FREE SPACE DELTA").font(theme.monoFont(10.5)).foregroundStyle(theme.textMuted)
                                 Text("\(model.formatBytes(cur.freeBeforeBytes)) → \(model.formatBytes(cur.freeAfterBytes))")
                                     .font(theme.numericFont(20, weight: .bold))
                                     .foregroundStyle(theme.accent)
                             }
-                            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(theme.spaceMd).frame(maxWidth: .infinity, alignment: .leading)
                             .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.canvas))
                             .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
 
-                            VStack(alignment: .leading, spacing: 4) {
+                            VStack(alignment: .leading, spacing: theme.spaceXs) {
                                 Text("Receipt: \(cur.id)").font(theme.monoFont(11.5)).foregroundStyle(theme.textPrimary)
                                 Text("Items: \(cur.itemCount) · Scope: \(cur.scope)").font(theme.monoFont(11)).foregroundStyle(theme.textMuted)
                             }
-                            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(theme.spaceMd).frame(maxWidth: .infinity, alignment: .leading)
                             .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.canvas))
                             .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
                             Spacer()
@@ -1535,15 +1525,15 @@ struct PreferencesUtilitySheet: View {
                     .keyboardShortcut(.cancelAction)
             }
             .padding(.horizontal, 20)
-            .padding(.top, 16)
-            .padding(.bottom, 12)
+            .padding(.top, theme.spaceLg)
+            .padding(.bottom, theme.spaceMd)
 
             // Native 5-Tab Strip
             HStack(spacing: 6) {
                 ForEach(PreferencesTab.allCases) { tab in
                     let active = activeTab == tab
                     Button { activeTab = tab } label: {
-                        VStack(spacing: 4) {
+                        VStack(spacing: theme.spaceXs) {
                             Image(systemName: tab.icon)
                                 .font(.system(size: 14, weight: active ? .semibold : .regular))
                                 .foregroundStyle(active ? theme.accent : theme.textSecondary)
@@ -1555,24 +1545,24 @@ struct PreferencesUtilitySheet: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
                         .background(
-                            RoundedRectangle(cornerRadius: theme.radiusSm + 2, style: .continuous)
+                            RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
                                 .fill(active ? theme.elevated : Color.clear)
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: theme.radiusSm + 2, style: .continuous)
+                            RoundedRectangle(cornerRadius: theme.buttonRadius, style: .continuous)
                                 .strokeBorder(active ? theme.accent.opacity(theme.isHighContrast ? 1.0 : 0.75) : Color.clear, lineWidth: theme.isHighContrast ? 1.5 : 1)
                         )
                     }
                     .buttonStyle(.wholeArea)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 12)
+            .padding(.horizontal, theme.spaceLg)
+            .padding(.bottom, theme.spaceMd)
 
             Divider().overlay(theme.panelBorder)
 
             // Active Tab Content (sized cleanly so all 6 tabs fit cleanly)
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: theme.spaceMd) {
                 switch activeTab {
                 case .general:
                     generalTab
@@ -1592,7 +1582,7 @@ struct PreferencesUtilitySheet: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 20)
-            .padding(.vertical, 16)
+            .padding(.vertical, theme.spaceLg)
         }
         .frame(width: 760, height: 676)
         .background(theme.canvas)
@@ -1601,9 +1591,9 @@ struct PreferencesUtilitySheet: View {
     // MARK: Tab 1 — General
 
     private var generalTab: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: theme.spaceMd) {
             SurfacePanel(padding: 14) {
-                HStack(spacing: 12) {
+                HStack(spacing: theme.spaceMd) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Telemetry Update Interval")
                             .font(theme.bodyFont(12.5, weight: .semibold))
@@ -1622,7 +1612,7 @@ struct PreferencesUtilitySheet: View {
             }
 
             SurfacePanel(padding: 14) {
-                HStack(spacing: 12) {
+                HStack(spacing: theme.spaceMd) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Storage Size Units")
                             .font(theme.bodyFont(12.5, weight: .semibold))
@@ -1641,7 +1631,7 @@ struct PreferencesUtilitySheet: View {
 
             SurfacePanel(padding: 14) {
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 12) {
+                    HStack(spacing: theme.spaceMd) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Default Scan Scope")
                                 .font(theme.bodyFont(12.5, weight: .semibold))
@@ -1681,9 +1671,9 @@ struct PreferencesUtilitySheet: View {
     private var scanningTab: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                SurfacePanel(padding: 12) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 12) {
+                SurfacePanel(padding: theme.spaceMd) {
+                    VStack(alignment: .leading, spacing: theme.spaceSm) {
+                        HStack(spacing: theme.spaceMd) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Real-Time Disk Index")
                                     .font(theme.bodyFont(12.5, weight: .semibold))
@@ -1702,7 +1692,7 @@ struct PreferencesUtilitySheet: View {
                             }
                         }
 
-                        Divider().overlay(theme.borderSubtle)
+                        Divider().overlay(theme.borderRow)
                         BackgroundIndexingRow(
                             registration: model.indexServiceRegistration,
                             state: model.indexServiceStatus?.state,
@@ -1720,7 +1710,7 @@ struct PreferencesUtilitySheet: View {
 
                         let externalVols = model.mountedVolumes.filter { $0.id != "/" && $0.id != NSHomeDirectory() && !$0.id.hasPrefix(NSHomeDirectory() + "/") }
                         if !externalVols.isEmpty {
-                            Divider().overlay(theme.borderSubtle)
+                            Divider().overlay(theme.borderRow)
                             ForEach(externalVols) { vol in
                                 let isEnabled = model.indexedExternalVolumes.contains(vol.id)
                                 HStack(spacing: 10) {
@@ -1745,9 +1735,9 @@ struct PreferencesUtilitySheet: View {
                     }
                 }
 
-                SurfacePanel(padding: 12) {
+                SurfacePanel(padding: theme.spaceMd) {
                 VStack(spacing: 10) {
-                    HStack(spacing: 12) {
+                    HStack(spacing: theme.spaceMd) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Include Hidden Files in Scans")
                                 .font(theme.bodyFont(12.5, weight: .semibold))
@@ -1763,9 +1753,9 @@ struct PreferencesUtilitySheet: View {
                         ) { model.setIncludeHidden(!model.includeHiddenInScans) }
                     }
 
-                    Divider().overlay(theme.borderSubtle)
+                    Divider().overlay(theme.borderRow)
 
-                    HStack(spacing: 12) {
+                    HStack(spacing: theme.spaceMd) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Scan priority")
                                 .font(theme.bodyFont(12.5, weight: .semibold))
@@ -1785,9 +1775,9 @@ struct PreferencesUtilitySheet: View {
                 }
             }
 
-            SurfacePanel(padding: 12) {
+            SurfacePanel(padding: theme.spaceMd) {
                 VStack(spacing: 10) {
-                    HStack(spacing: 12) {
+                    HStack(spacing: theme.spaceMd) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Duplicate Minimum File Size")
                                 .font(theme.bodyFont(12.5, weight: .semibold))
@@ -1805,9 +1795,9 @@ struct PreferencesUtilitySheet: View {
                         ) { model.setDuplicateMinKB($0) }
                     }
 
-                    Divider().overlay(theme.borderSubtle)
+                    Divider().overlay(theme.borderRow)
 
-                    HStack(spacing: 12) {
+                    HStack(spacing: theme.spaceMd) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Worker limit")
                                 .font(theme.bodyFont(12.5, weight: .semibold))
@@ -1828,8 +1818,8 @@ struct PreferencesUtilitySheet: View {
                 }
             }
 
-            SurfacePanel(padding: 12) {
-                VStack(alignment: .leading, spacing: 8) {
+            SurfacePanel(padding: theme.spaceMd) {
+                VStack(alignment: .leading, spacing: theme.spaceSm) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Excluded Paths")
                             .font(theme.bodyFont(12.5, weight: .semibold))
@@ -1840,7 +1830,7 @@ struct PreferencesUtilitySheet: View {
                     }
 
                     if !excludedPathTokens.isEmpty {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 8)], alignment: .leading, spacing: 6) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: theme.spaceSm)], alignment: .leading, spacing: 6) {
                             ForEach(excludedPathTokens, id: \.self) { token in
                                 HStack(spacing: 6) {
                                     Text(token)
@@ -1864,7 +1854,7 @@ struct PreferencesUtilitySheet: View {
                         }
                     }
 
-                    HStack(spacing: 8) {
+                    HStack(spacing: theme.spaceSm) {
                         TextField("Add path or folder (e.g. .git)", text: $newExclusionDraft)
                             .textFieldStyle(.plain)
                             .font(theme.monoFont(12))
@@ -1872,8 +1862,7 @@ struct PreferencesUtilitySheet: View {
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
                             .clickToType()
-                            .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.elevated.opacity(0.65)))
-                            .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
+                            .inputChrome(fill: theme.isDark ? theme.canvas : theme.elevated.opacity(0.65), border: theme.panelBorder)
                             .onSubmit { addExclusionToken() }
 
                         SecondaryActionButton(
@@ -1893,9 +1882,9 @@ struct PreferencesUtilitySheet: View {
     // MARK: Tab 3 — Safety
 
     private var safetyTab: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: theme.spaceMd) {
             SurfacePanel(padding: 14) {
-                HStack(spacing: 12) {
+                HStack(spacing: theme.spaceMd) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Deletion Mode")
                             .font(theme.bodyFont(12.5, weight: .semibold))
@@ -1913,7 +1902,7 @@ struct PreferencesUtilitySheet: View {
             }
 
             SurfacePanel(padding: 14) {
-                HStack(spacing: 12) {
+                HStack(spacing: theme.spaceMd) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Protected System Paths (SIP Guard)")
                             .font(theme.bodyFont(12.5, weight: .semibold))
@@ -1933,13 +1922,13 @@ struct PreferencesUtilitySheet: View {
                     }
                     .padding(.horizontal, 9)
                     .padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.elevated))
-                    .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
+                    .background(RoundedRectangle(cornerRadius: theme.badgeRadius).fill(theme.isDark ? theme.canvas : theme.elevated))
+                    .overlay(RoundedRectangle(cornerRadius: theme.badgeRadius).strokeBorder(theme.panelBorder, lineWidth: 1))
                 }
             }
 
             SurfacePanel(padding: 14) {
-                HStack(spacing: 12) {
+                HStack(spacing: theme.spaceMd) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("AI Core Action Mode")
                             .font(theme.bodyFont(12.5, weight: .semibold))
@@ -1964,9 +1953,9 @@ struct PreferencesUtilitySheet: View {
             }
 
             SurfacePanel(padding: 14) {
-                HStack(spacing: 12) {
+                HStack(spacing: theme.spaceMd) {
                     VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 8) {
+                        HStack(spacing: theme.spaceSm) {
                             Text("Full Disk Access")
                                 .font(theme.bodyFont(12.5, weight: .semibold))
                                 .foregroundStyle(theme.textPrimary)
@@ -2002,7 +1991,7 @@ struct PreferencesUtilitySheet: View {
                 Text("Theme for FerroDisk")
                     .font(theme.bodyFont(13, weight: .semibold))
                     .foregroundStyle(theme.textPrimary)
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 156), spacing: 12)], spacing: 12) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 156), spacing: theme.spaceMd)], spacing: 12) {
                     themeChoice(nil, selected: appearance.overrideID == nil)
                     ForEach(DiskAppearance.presets, id: \.id) { preset in
                         themeChoice(preset, selected: appearance.overrideID == preset.id)
@@ -2019,7 +2008,7 @@ struct PreferencesUtilitySheet: View {
                     .foregroundStyle(theme.textSecondary)
             }
             SurfacePanel(padding: 14) {
-                VStack(spacing: 8) {
+                VStack(spacing: theme.spaceSm) {
                     aboutRow("Active Theme", theme.name)
                     aboutRow("Color Appearance", theme.isDark ? "Dark" : "Light")
                     aboutRow("Contrast", theme.isHighContrast ? "High contrast" : "Standard")
@@ -2038,11 +2027,11 @@ struct PreferencesUtilitySheet: View {
                     .frame(height: 64)
                     .overlay {
                         if let preset {
-                            HStack(spacing: 8) {
+                            HStack(spacing: theme.spaceSm) {
                                 RoundedRectangle(cornerRadius: preset.buttonRadius)
                                     .fill(preset.accent)
                                     .frame(width: 32, height: 16)
-                                VStack(alignment: .leading, spacing: 4) {
+                                VStack(alignment: .leading, spacing: theme.spaceXs) {
                                     Rectangle().fill(preset.textPrimary).frame(width: 44, height: 5)
                                     Rectangle().fill(preset.textMuted).frame(width: 32, height: 4)
                                 }
@@ -2121,14 +2110,14 @@ struct PreferencesUtilitySheet: View {
         }()
 
         return ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: theme.spaceMd) {
                 SurfacePanel(padding: 14) {
-                    HStack(spacing: 12) {
+                    HStack(spacing: theme.spaceMd) {
                         Image(systemName: "waveform")
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(theme.accent)
                             .frame(width: 28, height: 28)
-                            .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.accent.opacity(theme.isHighContrast ? 0.22 : 0.12)))
+                            .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.soft(.accent)))
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Shared Voice Catalog")
                                 .font(theme.displayFont(13.5, weight: .bold))
@@ -2161,7 +2150,7 @@ struct PreferencesUtilitySheet: View {
 
                 SurfacePanel(padding: 14) {
                     VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 8) {
+                        HStack(spacing: theme.spaceSm) {
                             Text("AI Voice Surfaces")
                                 .font(theme.bodyFont(12.5, weight: .semibold))
                                 .foregroundStyle(theme.textPrimary)
@@ -2177,9 +2166,9 @@ struct PreferencesUtilitySheet: View {
                             let isSelected = selectedSurface == surface
                             let binding = model.voicePreferences.binding(for: surface)
                             if idx > 0 {
-                                Divider().overlay(theme.borderSubtle)
+                                Divider().overlay(theme.borderRow)
                             }
-                            HStack(spacing: 12) {
+                            HStack(spacing: theme.spaceMd) {
                                 Button {
                                     model.inspectedVoiceSurface = surface
                                     model.loadVoicePreview(for: surface)
@@ -2234,7 +2223,7 @@ struct PreferencesUtilitySheet: View {
                 // Live Directive & Transform Preview Inspector
                 SurfacePanel(padding: 14) {
                     VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 8) {
+                        HStack(spacing: theme.spaceSm) {
                             Image(systemName: selectedSurface.symbol)
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(theme.accent)
@@ -2265,7 +2254,7 @@ struct PreferencesUtilitySheet: View {
                             .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.elevated.opacity(0.65)))
                             .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
 
-                            VStack(alignment: .leading, spacing: 4) {
+                            VStack(alignment: .leading, spacing: theme.spaceXs) {
                                 Text("Injected System Directive")
                                     .font(theme.monoFont(10.5, weight: .medium))
                                     .foregroundStyle(theme.textSecondary)
@@ -2281,7 +2270,7 @@ struct PreferencesUtilitySheet: View {
                             }
 
                             if let sample = loaded.sample {
-                                VStack(alignment: .leading, spacing: 4) {
+                                VStack(alignment: .leading, spacing: theme.spaceXs) {
                                     HStack {
                                         Text("Live Output Example")
                                             .font(theme.monoFont(10.5, weight: .medium))
@@ -2304,7 +2293,7 @@ struct PreferencesUtilitySheet: View {
                             }
 
                             if !loaded.directives.doRules.isEmpty {
-                                VStack(alignment: .leading, spacing: 4) {
+                                VStack(alignment: .leading, spacing: theme.spaceXs) {
                                     Text("Active Guardrails")
                                         .font(theme.monoFont(10.5, weight: .medium))
                                         .foregroundStyle(theme.textSecondary)
@@ -2321,7 +2310,7 @@ struct PreferencesUtilitySheet: View {
                                 }
                             }
                         } else if model.isLoadingVoicePreview || model.isLoadingVoiceProfiles {
-                            HStack(spacing: 8) {
+                            HStack(spacing: theme.spaceSm) {
                                 ProgressView().controlSize(.small)
                                 Text("Loading live voice directive preview…")
                                     .font(theme.bodyFont(12))
@@ -2345,9 +2334,9 @@ struct PreferencesUtilitySheet: View {
     // MARK: Tab 6 — Memory (Self-Learning On-Device Profile)
 
     private var memoryTab: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: theme.spaceMd) {
             SurfacePanel(padding: 14) {
-                HStack(spacing: 12) {
+                HStack(spacing: theme.spaceMd) {
                     FerroBundledAssetIcon(
                         resourceName: "ferro-memory-256",
                         fallbackSymbol: "brain",
@@ -2383,7 +2372,7 @@ struct PreferencesUtilitySheet: View {
 
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 10) {
-                    SurfacePanel(padding: 12) {
+                    SurfacePanel(padding: theme.spaceMd) {
                         VStack(alignment: .leading, spacing: 7) {
                             Text("Growth Hotspots")
                                 .font(theme.bodyFont(12, weight: .semibold))
@@ -2394,7 +2383,7 @@ struct PreferencesUtilitySheet: View {
                                     .foregroundStyle(theme.textMuted)
                             } else {
                                 ForEach(model.growthHotspots.prefix(5)) { spot in
-                                    HStack(spacing: 8) {
+                                    HStack(spacing: theme.spaceSm) {
                                         Text(spot.label)
                                             .font(theme.bodyFont(12, weight: .medium))
                                             .foregroundStyle(theme.textPrimary)
@@ -2414,7 +2403,7 @@ struct PreferencesUtilitySheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
 
-                    SurfacePanel(padding: 12) {
+                    SurfacePanel(padding: theme.spaceMd) {
                         VStack(alignment: .leading, spacing: 7) {
                             Text("Learned Preferences")
                                 .font(theme.bodyFont(12, weight: .semibold))
@@ -2425,7 +2414,7 @@ struct PreferencesUtilitySheet: View {
                                     .foregroundStyle(theme.textMuted)
                             } else {
                                 ForEach(model.machineMemory.preferences.prefix(8)) { entry in
-                                    HStack(spacing: 8) {
+                                    HStack(spacing: theme.spaceSm) {
                                         Text(entry.sentiment.displayLabel)
                                             .font(theme.monoFont(10.5, weight: .medium))
                                             .foregroundStyle(entry.sentiment == .keep ? theme.success : theme.accent)
@@ -2455,13 +2444,13 @@ struct PreferencesUtilitySheet: View {
                     }
 
                     if !model.machineMemory.learnedRules.isEmpty {
-                        SurfacePanel(padding: 12) {
+                        SurfacePanel(padding: theme.spaceMd) {
                             VStack(alignment: .leading, spacing: 7) {
                                 Text("Graduated Cleanup Rules")
                                     .font(theme.bodyFont(12, weight: .semibold))
                                     .foregroundStyle(theme.textSecondary)
                                 ForEach(model.machineMemory.learnedRules.prefix(6)) { rule in
-                                    HStack(spacing: 8) {
+                                    HStack(spacing: theme.spaceSm) {
                                         Text(rule.label)
                                             .font(theme.bodyFont(12, weight: .medium))
                                             .foregroundStyle(theme.textPrimary)
@@ -2509,8 +2498,8 @@ struct PreferencesUtilitySheet: View {
     // MARK: Tab 6 — About
 
     private var aboutTab: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SurfacePanel(elevated: true, padding: 16) {
+        VStack(alignment: .leading, spacing: theme.spaceMd) {
+            SurfacePanel(elevated: true, padding: theme.spaceLg) {
                 HStack(spacing: 14) {
                     if let img = ferroIconImage() {
                         Image(nsImage: img)
@@ -2532,14 +2521,14 @@ struct PreferencesUtilitySheet: View {
                         .font(theme.monoFont(11, weight: .medium))
                         .foregroundStyle(model.auditPassed ? theme.success : theme.warning)
                         .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
+                        .padding(.vertical, theme.spaceXs)
                         .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.canvas))
                         .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
                 }
             }
 
             SurfacePanel(padding: 14) {
-                VStack(spacing: 8) {
+                VStack(spacing: theme.spaceSm) {
                     aboutRow("Ferro Core Engine", model.bridgeConnected ? "Connected" : "Standby")
                     aboutRow("Primary Volume", "\(model.volume.name) · \(model.formatBytes(model.volume.freeBytes)) free")
                     aboutRow("Mounted Volumes", "\(model.mountedVolumes.count) detected")

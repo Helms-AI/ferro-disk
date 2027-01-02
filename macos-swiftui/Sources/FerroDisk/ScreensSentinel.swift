@@ -90,12 +90,12 @@ struct SentinelPillarStageScreen: View {
 struct SentinelStatusTag: View {
     @Environment(\.uiTheme) private var theme
     let label: String
-    let tint: Color
+    let tone: StatusTone
 
     var body: some View {
         HStack(spacing: 5) {
             Circle()
-                .fill(tint)
+                .fill(theme.tint(tone))
                 .frame(width: 6, height: 6)
             Text(label)
                 .font(theme.bodyFont(11, weight: .semibold))
@@ -105,12 +105,12 @@ struct SentinelStatusTag: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
         .background(
-            RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
-                .fill(tint.opacity(theme.isHighContrast ? 0.24 : 0.14))
+            RoundedRectangle(cornerRadius: theme.badgeRadius, style: .continuous)
+                .fill(theme.soft(tone))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
-                .strokeBorder(tint.opacity(theme.isHighContrast ? 0.9 : 0.35), lineWidth: 1)
+            RoundedRectangle(cornerRadius: theme.badgeRadius, style: .continuous)
+                .strokeBorder(theme.tint(tone).opacity(theme.isHighContrast ? 0.9 : 0.35), lineWidth: 1)
         )
     }
 }
@@ -127,11 +127,11 @@ private struct SentinelCategoryTag: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
             .background(
-                RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
+                RoundedRectangle(cornerRadius: theme.badgeRadius, style: .continuous)
                     .fill(theme.isDark ? theme.canvas : theme.elevated)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
+                RoundedRectangle(cornerRadius: theme.badgeRadius, style: .continuous)
                     .strokeBorder(theme.panelBorder, lineWidth: 1)
             )
     }
@@ -176,11 +176,11 @@ struct SentinelNumericStepperControl: View {
             .allowsHitTesting(canIncrement)
         }
         .background(
-            RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
+            RoundedRectangle(cornerRadius: theme.inputRadius, style: .continuous)
                 .fill(theme.isDark ? theme.canvas : theme.surface)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
+            RoundedRectangle(cornerRadius: theme.inputRadius, style: .continuous)
                 .strokeBorder(theme.controlBorder, lineWidth: theme.isHighContrast ? 1.5 : 1)
         )
     }
@@ -195,11 +195,11 @@ struct SentinelChipListControl: View {
     @State private var draftInput: String = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: theme.spaceSm) {
             if !items.isEmpty {
                 VStack(alignment: .leading, spacing: 5) {
                     ForEach(Array(items.enumerated()), id: \.offset) { idx, chip in
-                        HStack(spacing: 8) {
+                        HStack(spacing: theme.spaceSm) {
                             Text(chip)
                                 .font(theme.monoFont(11.5))
                                 .foregroundStyle(theme.textPrimary)
@@ -232,7 +232,7 @@ struct SentinelChipListControl: View {
                 }
             }
 
-            HStack(spacing: 8) {
+            HStack(spacing: theme.spaceSm) {
                 TextField(placeholder, text: $draftInput)
                     .textFieldStyle(.plain)
                     .font(theme.monoFont(12))
@@ -241,14 +241,7 @@ struct SentinelChipListControl: View {
                     .padding(.horizontal, 9)
                     .padding(.vertical, 6)
                     .clickToType()
-                    .background(
-                        RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
-                            .fill(theme.isDark ? theme.canvas : theme.surface)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
-                            .strokeBorder(theme.controlBorder, lineWidth: 1)
-                    )
+                    .inputChrome()
 
                 SecondaryActionButton(
                     title: "Add",
@@ -283,11 +276,11 @@ private struct SentinelMasterProtectionStrip: View {
         ThemedMenuOption(value: .guardedReclaim, label: "Guarded Reclaim"),
     ]
 
-    private var statusTint: Color {
-        guard model.sentinelPage.ready(.service), model.sentinelConfig.isEnabled else { return theme.textMuted }
-        guard model.sentinelPage.ready(.daemon), let daemon = model.sentinelDaemonStatus else { return theme.warning }
+    private var statusTone: StatusTone {
+        guard model.sentinelPage.ready(.service), model.sentinelConfig.isEnabled else { return .neutral }
+        guard model.sentinelPage.ready(.daemon), let daemon = model.sentinelDaemonStatus else { return .warning }
         return daemon.isEnabled && daemon.pausedReason == nil && model.sentinelServiceStatus != .requiresApproval
-            ? theme.success : theme.warning
+            ? .success : .warning
     }
 
     var body: some View {
@@ -306,13 +299,13 @@ private struct SentinelMasterProtectionStrip: View {
                         }
 
                         VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 8) {
+                            HStack(spacing: theme.spaceSm) {
                                 Text("Sentinel Disk Protector")
                                     .font(theme.displayFont(15, weight: .bold))
                                     .foregroundStyle(theme.textPrimary)
                                 SentinelStatusTag(
                                     label: model.sentinelProtectionLabel,
-                                    tint: statusTint
+                                    tone: statusTone
                                 )
                             }
                             Text(model.sentinelDaemonStatusLine)
@@ -392,12 +385,12 @@ private struct SentinelOverviewTabView: View {
     let onOpenProposals: () -> Void
     let onOpenProfiles: () -> Void
 
-    private var headroomTierTint: Color {
-        guard let tier = model.sentinelHeadroom?.tier else { return theme.textMuted }
+    private var headroomTone: StatusTone {
+        guard let tier = model.sentinelHeadroom?.tier else { return .neutral }
         switch tier {
-        case .healthy: return theme.success
-        case .warning: return theme.warning
-        case .critical, .emergency: return theme.danger
+        case .healthy: return .success
+        case .warning: return .warning
+        case .critical, .emergency: return .danger
         }
     }
 
@@ -405,8 +398,8 @@ private struct SentinelOverviewTabView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 // Row 1: Headroom Bar + Quick Summary Metrics
-                HStack(alignment: .top, spacing: 12) {
-                    SurfacePanel(padding: 16) {
+                HStack(alignment: .top, spacing: theme.spaceMd) {
+                    SurfacePanel(padding: theme.spaceLg) {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
                                 Text("Disk Headroom")
@@ -414,7 +407,7 @@ private struct SentinelOverviewTabView: View {
                                     .foregroundStyle(theme.textPrimary)
                                 Spacer()
                                 if let headroom = model.sentinelHeadroom, model.sentinelPage.ready(.headroom) {
-                                    SentinelStatusTag(label: headroom.tier.displayLabel, tint: headroomTierTint)
+                                    SentinelStatusTag(label: headroom.tier.displayLabel, tone: headroomTone)
                                 }
                             }
                             if let note = model.sentinelPage.note(.headroom) {
@@ -426,10 +419,10 @@ private struct SentinelOverviewTabView: View {
                                     .font(theme.monoFont(11))
                                     .foregroundStyle(theme.textMuted)
                                 ZStack(alignment: .leading) {
-                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    RoundedRectangle(cornerRadius: theme.radius(upTo: 4), style: .continuous)
                                         .fill(theme.meterTrack)
-                                    ProportionalBarShape(fraction: 1 - headroom.freePercent / 100, minWidth: 6, cornerRadius: 4)
-                                        .fill(model.sentinelPage.ready(.headroom) ? headroomTierTint : theme.textMuted)
+                                    ProportionalBarShape(fraction: 1 - headroom.freePercent / 100, minWidth: 6, cornerRadius: theme.radius(upTo: 4))
+                                        .fill(model.sentinelPage.ready(.headroom) ? theme.tint(headroomTone) : theme.textMuted)
                                 }
                                 .frame(height: 10)
                                 HStack {
@@ -445,7 +438,7 @@ private struct SentinelOverviewTabView: View {
                         }
                     }
 
-                    SurfacePanel(padding: 16) {
+                    SurfacePanel(padding: theme.spaceLg) {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
                                 Text("Protection Coverage")
@@ -487,7 +480,7 @@ private struct SentinelOverviewTabView: View {
                 // Pending Proposals Callout (only when proposals await explicit user approval)
                 if model.sentinelPage.ready(.proposals) && model.sentinelPendingProposalCount > 0 {
                     SurfacePanel(elevated: true, highlighted: true, padding: 14) {
-                        HStack(spacing: 12) {
+                        HStack(spacing: theme.spaceMd) {
                             Image(systemName: "sparkles")
                                 .font(.system(size: 16, weight: .semibold))
                                 .foregroundStyle(theme.accent)
@@ -509,7 +502,7 @@ private struct SentinelOverviewTabView: View {
 
                 // Latest Dry-Run Simulation Summary (when present)
                 if let sim = model.sentinelLastSimulation {
-                    SurfacePanel(padding: 16) {
+                    SurfacePanel(padding: theme.spaceLg) {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
                                 Text("Latest Dry-Run Simulation")
@@ -553,7 +546,7 @@ private struct SentinelOverviewTabView: View {
                 }
 
                 // Active Growth & Inode Velocity Anomalies
-                SurfacePanel(padding: 16) {
+                SurfacePanel(padding: theme.spaceLg) {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             Text("Growth & Inode Velocity Anomalies")
@@ -578,17 +571,17 @@ private struct SentinelOverviewTabView: View {
                                 .foregroundStyle(theme.textSecondary)
                                 .padding(.vertical, 6)
                         } else {
-                            VStack(spacing: 8) {
+                            VStack(spacing: theme.spaceSm) {
                                 ForEach(model.sentinelAnomalies) { anomaly in
-                                    HStack(spacing: 12) {
+                                    HStack(spacing: theme.spaceMd) {
                                         VStack(alignment: .leading, spacing: 3) {
-                                            HStack(spacing: 8) {
+                                            HStack(spacing: theme.spaceSm) {
                                                 Text(anomaly.label)
                                                     .font(theme.bodyFont(13, weight: .semibold))
                                                     .foregroundStyle(theme.textPrimary)
                                                 SentinelStatusTag(
                                                     label: anomaly.severity == "critical" ? "Critical" : "Warning",
-                                                    tint: anomaly.severity == "critical" ? theme.danger : theme.warning
+                                                    tone: anomaly.severity == "critical" ? .danger : .warning
                                                 )
                                             }
                                             Text(anomaly.path)
@@ -652,7 +645,7 @@ private struct SentinelProfilesTabView: View {
     }
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: theme.spaceMd) {
             // Single compact action bar for Profiles
             HStack(spacing: 10) {
                 HStack(spacing: 6) {
@@ -678,8 +671,7 @@ private struct SentinelProfilesTabView: View {
                 .padding(.vertical, 6)
                 .frame(maxWidth: 260)
                 .clickToType()
-                .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.surface))
-                .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.controlBorder, lineWidth: 1))
+                .inputChrome(fill: theme.surface)
 
                 Spacer()
 
@@ -696,8 +688,8 @@ private struct SentinelProfilesTabView: View {
             .disabled(!model.sentinelCanEdit || !model.sentinelPage.ready(.profiles))
 
             if !model.sentinelRejectedFiles.isEmpty {
-                SurfacePanel(padding: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
+                SurfacePanel(padding: theme.spaceMd) {
+                    VStack(alignment: .leading, spacing: theme.spaceXs) {
                         Text("\(model.sentinelRejectedFiles.count) profile file\(model.sentinelRejectedFiles.count == 1 ? "" : "s") rejected (fail-closed validation)")
                             .font(theme.bodyFont(12.5, weight: .semibold))
                             .foregroundStyle(theme.danger)
@@ -720,8 +712,8 @@ private struct SentinelProfilesTabView: View {
             if !model.sentinelPage.hasValue(.profiles) {
                 Spacer(minLength: 0)
             } else if filteredProfiles.isEmpty {
-                SurfacePanel(padding: 24) {
-                    VStack(spacing: 8) {
+                SurfacePanel(padding: theme.spaceXl) {
+                    VStack(spacing: theme.spaceSm) {
                         Text(model.sentinelProfiles.isEmpty ? "No Sentinel job profiles loaded yet" : "No profiles match '\(searchQuery)'")
                             .font(theme.displayFont(14, weight: .bold))
                             .foregroundStyle(theme.textPrimary)
@@ -794,15 +786,15 @@ private struct SentinelProfileRowCard: View {
                     onToggle()
                 }
 
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: theme.spaceXs) {
                     // Strict badge budget: max 1 semantic status + 1 category/origin tag
-                    HStack(spacing: 8) {
+                    HStack(spacing: theme.spaceSm) {
                         Text(profile.name)
                             .font(theme.displayFont(14, weight: .bold))
                             .foregroundStyle(profile.enabled ? theme.textPrimary : theme.textSecondary)
                         SentinelStatusTag(
                             label: effectiveMode.displayLabel,
-                            tint: effectiveMode == .observeOnly ? theme.textSecondary : (effectiveMode == .autoTrash ? theme.warning : theme.accent)
+                            tone: effectiveMode == .observeOnly ? .neutral : (effectiveMode == .autoTrash ? .warning : .accent)
                         )
                         SentinelCategoryTag(label: profile.origin.displayLabel)
                     }
@@ -859,7 +851,7 @@ private struct SentinelProposalsTabView: View {
     }
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: theme.spaceMd) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Approval-Gated Self-Learning Proposals")
@@ -888,7 +880,7 @@ private struct SentinelProposalsTabView: View {
             if !model.sentinelPage.hasValue(.proposals) {
                 Spacer(minLength: 0)
             } else if pendingProposals.isEmpty && resolvedProposals.isEmpty {
-                SurfacePanel(padding: 24) {
+                SurfacePanel(padding: theme.spaceXl) {
                     VStack(spacing: 6) {
                         Text("No pending proposals")
                             .font(theme.displayFont(14, weight: .bold))
@@ -922,10 +914,10 @@ private struct SentinelProposalsTabView: View {
                                     .foregroundStyle(theme.textMuted)
                                 Spacer()
                             }
-                            .padding(.top, 8)
+                            .padding(.top, theme.spaceSm)
 
                             ForEach(resolvedProposals.prefix(15)) { proposal in
-                                SurfacePanel(padding: 12) {
+                                SurfacePanel(padding: theme.spaceMd) {
                                     HStack(spacing: 10) {
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(proposal.draftProfile.name)
@@ -939,7 +931,7 @@ private struct SentinelProposalsTabView: View {
                                         Spacer()
                                         SentinelStatusTag(
                                             label: proposal.state == .approved ? "Approved" : "Dismissed",
-                                            tint: proposal.state == .approved ? theme.success : theme.textMuted
+                                            tone: proposal.state == .approved ? .success : .neutral
                                         )
                                     }
                                 }
@@ -963,11 +955,11 @@ private struct SentinelProposalCard: View {
     var body: some View {
         SurfacePanel(elevated: true, highlighted: true, padding: 14) {
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
+                HStack(spacing: theme.spaceSm) {
                     Text(proposal.draftProfile.name)
                         .font(theme.displayFont(14.5, weight: .bold))
                         .foregroundStyle(theme.textPrimary)
-                    SentinelStatusTag(label: "Pending Approval", tint: theme.warning)
+                    SentinelStatusTag(label: "Pending Approval", tone: .warning)
                     SentinelCategoryTag(label: proposal.evidence.kind.displayLabel)
                     Spacer()
                     Text("Defaults to Observe & Alert")
@@ -990,7 +982,7 @@ private struct SentinelProposalCard: View {
                         .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.canvas))
                 }
 
-                HStack(spacing: 12) {
+                HStack(spacing: theme.spaceMd) {
                     Text("Dry-Run Preview: \(proposal.previewMatchCount) match\(proposal.previewMatchCount == 1 ? "" : "es") · \(model.formatBytes(proposal.previewBytes)) · \(proposal.previewBlockedCount) blocked")
                         .font(theme.monoFont(11))
                         .foregroundStyle(theme.textMuted)
@@ -1026,7 +1018,7 @@ private struct SentinelActivityTabView: View {
     }
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: theme.spaceMd) {
             HStack {
                 ThemedSegmentedControl(
                     selection: filterCategory,
@@ -1054,7 +1046,7 @@ private struct SentinelActivityTabView: View {
             if !model.sentinelPage.hasValue(.events) {
                 Spacer(minLength: 0)
             } else if visibleEvents.isEmpty {
-                SurfacePanel(padding: 24) {
+                SurfacePanel(padding: theme.spaceXl) {
                     Text("No Sentinel activity recorded yet. Run Simulate (Dry-Run) to test your profiles safely against all 9 guard stages.")
                         .font(theme.bodyFont(12.5))
                         .foregroundStyle(theme.textSecondary)
@@ -1063,7 +1055,7 @@ private struct SentinelActivityTabView: View {
                 Spacer(minLength: 0)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 8) {
+                    LazyVStack(spacing: theme.spaceSm) {
                         ForEach(visibleEvents) { event in
                             SentinelEventRowCard(event: event, model: model)
                         }
@@ -1079,12 +1071,12 @@ private struct SentinelEventRowCard: View {
     let event: SentinelEventRecord
     let model: FerroAppModel
 
-    private var kindTint: Color {
+    private var kindTone: StatusTone {
         switch event.kind {
-        case "dead_letter": return theme.warning
-        case "action": return theme.success
-        case "dry_run": return theme.accent
-        default: return theme.textSecondary
+        case "dead_letter": return .warning
+        case "action": return .success
+        case "dry_run": return .accent
+        default: return .neutral
         }
     }
 
@@ -1099,11 +1091,11 @@ private struct SentinelEventRowCard: View {
     }
 
     var body: some View {
-        SurfacePanel(padding: 12) {
-            HStack(spacing: 12) {
+        SurfacePanel(padding: theme.spaceMd) {
+            HStack(spacing: theme.spaceMd) {
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 8) {
-                        SentinelStatusTag(label: kindLabel, tint: kindTint)
+                    HStack(spacing: theme.spaceSm) {
+                        SentinelStatusTag(label: kindLabel, tone: kindTone)
                         if let stage = event.stage {
                             SentinelCategoryTag(label: "Stage \(stage.stageNumber) · \(stage.displayLabel)")
                         }
@@ -1186,7 +1178,7 @@ private struct SentinelProfileBuilderSheet: View {
                     onClose()
                 }
             }
-            .padding(16)
+            .padding(theme.spaceLg)
             .background(theme.surface)
             .overlay(alignment: .bottom) {
                 Rectangle().fill(theme.panelBorder).frame(height: 1)
@@ -1196,12 +1188,12 @@ private struct SentinelProfileBuilderSheet: View {
                 VStack(alignment: .leading, spacing: 14) {
                     // 1. Prompt / Iterative Refinement Card
                     SurfacePanel(padding: 14) {
-                        VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: theme.spaceSm) {
                             Text(session == nil ? "Describe Protection Goal" : "Refine Profile with AI")
                                 .font(theme.bodyFont(12.5, weight: .semibold))
                                 .foregroundStyle(theme.textPrimary)
 
-                            HStack(spacing: 8) {
+                            HStack(spacing: theme.spaceSm) {
                                 TextField(
                                     session == nil ? "Describe what Sentinel should watch…" : "Ask for a tweak (e.g. skip < 7 days)…",
                                     text: $promptText
@@ -1213,8 +1205,7 @@ private struct SentinelProfileBuilderSheet: View {
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 7)
                                 .clickToType()
-                                .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.surface))
-                                .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.controlBorder, lineWidth: 1))
+                                .inputChrome()
 
                                 SecondaryActionButton(
                                     title: isGenerating ? "Building…" : (session == nil ? "Generate Profile" : "Refine"),
@@ -1242,24 +1233,24 @@ private struct SentinelProfileBuilderSheet: View {
 
                     // Reserved inline validation slot
                     if let err = validationError {
-                        HStack(spacing: 8) {
+                        HStack(spacing: theme.spaceSm) {
                             Image(systemName: "exclamationmark.octagon.fill")
                                 .foregroundStyle(theme.danger)
                             Text(err)
                                 .font(theme.bodyFont(12))
-                                .foregroundStyle(theme.danger)
+                                .foregroundStyle(theme.textPrimary)
                         }
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.danger.opacity(0.12)))
+                        .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.soft(.danger)))
                         .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.danger.opacity(0.4), lineWidth: 1))
                     }
 
                     if let current = session {
                         // 2. Identity Fields (Persistent Labels)
                         SurfacePanel(padding: 14) {
-                            HStack(spacing: 12) {
-                                VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: theme.spaceMd) {
+                                VStack(alignment: .leading, spacing: theme.spaceXs) {
                                     Text("Profile Name")
                                         .font(theme.bodyFont(11.5, weight: .semibold))
                                         .foregroundStyle(theme.textSecondary)
@@ -1275,11 +1266,10 @@ private struct SentinelProfileBuilderSheet: View {
                                     .padding(.horizontal, 9)
                                     .padding(.vertical, 6)
                                     .clickToType()
-                                    .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.surface))
-                                    .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.controlBorder, lineWidth: 1))
+                                    .inputChrome()
                                 }
 
-                                VStack(alignment: .leading, spacing: 4) {
+                                VStack(alignment: .leading, spacing: theme.spaceXs) {
                                     Text("Profile ID (slug)")
                                         .font(theme.bodyFont(11.5, weight: .semibold))
                                         .foregroundStyle(theme.textSecondary)
@@ -1295,15 +1285,14 @@ private struct SentinelProfileBuilderSheet: View {
                                     .padding(.horizontal, 9)
                                     .padding(.vertical, 6)
                                     .clickToType()
-                                    .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.isDark ? theme.canvas : theme.surface))
-                                    .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.controlBorder, lineWidth: 1))
+                                    .inputChrome()
                                 }
                             }
                         }
 
                         // 3. Dynamically Rendered Typed config_ui Controls
                         SurfacePanel(padding: 14) {
-                            VStack(alignment: .leading, spacing: 12) {
+                            VStack(alignment: .leading, spacing: theme.spaceMd) {
                                 HStack {
                                     Text("Generated Configuration Controls")
                                         .font(theme.displayFont(14, weight: .bold))
@@ -1328,7 +1317,7 @@ private struct SentinelProfileBuilderSheet: View {
 
                         // 4. Live Inline Dry-Run Preview
                         SurfacePanel(elevated: true, padding: 14) {
-                            VStack(alignment: .leading, spacing: 8) {
+                            VStack(alignment: .leading, spacing: theme.spaceSm) {
                                 HStack {
                                     Text("Live Dry-Run Preview (Zero Disk Mutations)")
                                         .font(theme.displayFont(13.5, weight: .bold))
@@ -1348,7 +1337,7 @@ private struct SentinelProfileBuilderSheet: View {
                                         .foregroundStyle(theme.textPrimary)
 
                                     ForEach(preview.outcome.matched.prefix(8)) { match in
-                                        HStack(spacing: 8) {
+                                        HStack(spacing: theme.spaceSm) {
                                             Text(match.path)
                                                 .font(theme.monoFont(11))
                                                 .foregroundStyle(theme.textSecondary)
@@ -1383,7 +1372,7 @@ private struct SentinelProfileBuilderSheet: View {
 
                         // 5. Collapsible Raw TOML Two-Way Disclosure
                         SurfacePanel(padding: 14) {
-                            VStack(alignment: .leading, spacing: 8) {
+                            VStack(alignment: .leading, spacing: theme.spaceSm) {
                                 HStack {
                                     Button {
                                         showRawToml.toggle()
@@ -1410,17 +1399,16 @@ private struct SentinelProfileBuilderSheet: View {
                                     TextEditor(text: $editableToml)
                                         .font(theme.monoFont(11.5))
                                         .scrollContentBackground(.hidden)
-                                        .foregroundStyle(theme.textPrimary)
+                                        .foregroundStyle(theme.terminalFg)
                                         .frame(minHeight: 190)
-                                        .padding(8)
-                                        .background(RoundedRectangle(cornerRadius: theme.radiusSm).fill(theme.canvas))
-                                        .overlay(RoundedRectangle(cornerRadius: theme.radiusSm).strokeBorder(theme.panelBorder, lineWidth: 1))
+                                        .padding(theme.spaceSm)
+                                        .inputChrome(fill: theme.terminalBg, border: theme.panelBorder)
                                 }
                             }
                         }
                     }
                 }
-                .padding(16)
+                .padding(theme.spaceLg)
             }
 
             // Sheet Footer (Single Primary CTA)
@@ -1447,7 +1435,7 @@ private struct SentinelProfileBuilderSheet: View {
                     saveAndClose()
                 }
             }
-            .padding(16)
+            .padding(theme.spaceLg)
             .background(theme.surface)
             .overlay(alignment: .top) {
                 Rectangle().fill(theme.panelBorder).frame(height: 1)
@@ -1569,16 +1557,16 @@ private struct SentinelDynamicConfigFieldRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: theme.spaceSm) {
                 Text(field.label)
                     .font(theme.bodyFont(12.5, weight: .semibold))
                     .foregroundStyle(theme.textPrimary)
                 Text(field.keyPath)
                     .font(theme.monoFont(10.5))
-                    .foregroundStyle(theme.textMuted)
+                    .foregroundStyle(isHighlighted ? theme.textSecondary : theme.textMuted)
                 Spacer()
                 if isHighlighted {
-                    SentinelStatusTag(label: "Updated", tint: theme.accent)
+                    SentinelStatusTag(label: "Updated", tone: .accent)
                 }
             }
 
@@ -1587,13 +1575,13 @@ private struct SentinelDynamicConfigFieldRow: View {
             if let help = field.helpText, !help.isEmpty {
                 Text(help)
                     .font(theme.bodyFont(11.5))
-                    .foregroundStyle(theme.textMuted)
+                    .foregroundStyle(isHighlighted ? theme.textSecondary : theme.textMuted)
             }
         }
         .padding(10)
         .background(
             RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
-                .fill(isHighlighted ? theme.accent.opacity(theme.isDark ? 0.10 : 0.06) : (theme.isDark ? theme.canvas : theme.elevated.opacity(0.45)))
+                .fill(isHighlighted ? theme.soft(.accent) : (theme.isDark ? theme.canvas : theme.elevated.opacity(0.45)))
         )
         .overlay(
             RoundedRectangle(cornerRadius: theme.radiusSm, style: .continuous)
@@ -1807,14 +1795,14 @@ private struct SentinelStarterLibrarySheet: View {
                 Spacer()
                 SecondaryActionButton(title: "Close", icon: "xmark", action: onClose)
             }
-            .padding(16)
+            .padding(theme.spaceLg)
             .background(theme.surface)
             .overlay(alignment: .bottom) {
                 Rectangle().fill(theme.panelBorder).frame(height: 1)
             }
 
             if starterProfiles.isEmpty {
-                VStack(spacing: 8) {
+                VStack(spacing: theme.spaceSm) {
                     Text("No bundled starter templates found")
                         .font(theme.displayFont(14, weight: .bold))
                         .foregroundStyle(theme.textPrimary)
@@ -1828,9 +1816,9 @@ private struct SentinelStarterLibrarySheet: View {
                     LazyVStack(spacing: 10) {
                         ForEach(starterProfiles) { starter in
                             SurfacePanel(padding: 14) {
-                                HStack(spacing: 12) {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        HStack(spacing: 8) {
+                                HStack(spacing: theme.spaceMd) {
+                                    VStack(alignment: .leading, spacing: theme.spaceXs) {
+                                        HStack(spacing: theme.spaceSm) {
                                             Text(starter.name)
                                                 .font(theme.displayFont(14, weight: .bold))
                                                 .foregroundStyle(theme.textPrimary)
@@ -1858,7 +1846,7 @@ private struct SentinelStarterLibrarySheet: View {
                             }
                         }
                     }
-                    .padding(16)
+                    .padding(theme.spaceLg)
                 }
             }
         }
