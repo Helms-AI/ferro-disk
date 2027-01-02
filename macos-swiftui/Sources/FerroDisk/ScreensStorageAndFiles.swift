@@ -1281,6 +1281,18 @@ private struct ExpandableStrataCard: View {
 
 // MARK: - Screen 03: Files -> Large Files (Live Streaming File Radar)
 
+enum LargeFilesHeadline {
+    /// The longest list that a scan returns.
+    static let limit = 2_000
+
+    static func text(listed: Int, matching: Int, size: String, minimumMB: Int) -> String {
+        if matching > listed { return "The \(listed.formatted()) largest of \(matching.formatted()) files" }
+        if listed >= limit { return "The \(listed.formatted()) largest files. There can be more." }
+        let minimum = minimumMB >= 1024 ? "\(minimumMB / 1024) GB" : "\(minimumMB) MB"
+        return "\(listed.formatted()) file\(listed == 1 ? "" : "s") of \(minimum) or more" + (listed == 0 ? "" : ", \(size)")
+    }
+}
+
 struct FileRadarScreen: View {
     @Environment(\.uiTheme) private var theme
     let model: FerroAppModel
@@ -1293,10 +1305,10 @@ struct FileRadarScreen: View {
     @FocusState private var isSearchFocused: Bool
 
     private static let minSizeOptions: [ThemedMenuOption<Int>] = [
-        ThemedMenuOption(value: 50, label: "≥ 50 MB"),
-        ThemedMenuOption(value: 100, label: "≥ 100 MB"),
-        ThemedMenuOption(value: 500, label: "≥ 500 MB"),
-        ThemedMenuOption(value: 1024, label: "≥ 1 GB"),
+        ThemedMenuOption(value: 50, label: "50 MB or more"),
+        ThemedMenuOption(value: 100, label: "100 MB or more"),
+        ThemedMenuOption(value: 500, label: "500 MB or more"),
+        ThemedMenuOption(value: 1024, label: "1 GB or more"),
     ]
 
     private static let categoryOptions: [ThemedMenuOption<String>] = [
@@ -1312,6 +1324,18 @@ struct FileRadarScreen: View {
         model.largeFileCategory != "all" || !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private var scanState: String {
+        let progress = model.largeScanProgress
+        if progress.isRunning { return "Looking in \(compactDisplayPath(progress.currentPath))" }
+        if model.largeScanFailed { return "FerroDisk can’t open this folder." }
+        if model.largeScanWasStopped { return "You stopped the scan, so files can be missing." }
+        if model.largeFilesAreCurrent { return "\(progress.filesChecked.formatted()) files checked" }
+        if let saved = model.screenCachedAt["files_large"], !model.largeFiles.isEmpty {
+            return "From \(saved.formatted(date: .abbreviated, time: .shortened)). Scan again before you remove anything."
+        }
+        return "Scan to see what is there."
+    }
+
     private func stepFileSelection(delta: Int, in files: [LargeFileItem]) {
         guard !files.isEmpty else { return }
         let curIndex = selectedId.flatMap { id in files.firstIndex(where: { $0.id == id }) } ?? 0
@@ -1325,51 +1349,20 @@ struct FileRadarScreen: View {
         let request = model.largeFileRequest(for: selectedFile)
         let removal = request == checkedRequest ? verifiedRemoval : nil
         let peakBytes = max(Int64(1), files.first?.bytes ?? 1)
-        let elapsed = model.largeScanProgress.elapsedSeconds
-        let duration = elapsed < 0.1 ? "<0.1s" : String(format: "%.1fs", elapsed)
 
         VStack(spacing: 14) {
             SurfacePanel(padding: theme.spaceMd) {
                 VStack(spacing: theme.spaceSm) {
                     HStack(spacing: 10) {
-                        Circle()
-                            .fill(model.largeScanProgress.isRunning ? theme.accent : (model.largeFilesAreCurrent ? theme.success : theme.textMuted))
-                            .frame(width: 7, height: 7)
-                        Text("Found \(model.largeScanProgress.matchingCount.formatted()) files ≥ \(model.largeFileMinMB == 1024 ? "1 GB" : "\(model.largeFileMinMB) MB") · \(model.formatBytes(model.largeScanProgress.matchingBytes)) (\(model.largeScanProgress.filesChecked.formatted()) checked · \(duration))")
-                            .font(theme.monoFont(12, weight: .medium))
-                            .foregroundStyle(theme.textPrimary)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-
-                        if model.largeScanProgress.isRunning {
-                            Text(compactDisplayPath(model.largeScanProgress.currentPath))
-                                .font(theme.monoFont(11))
-                                .foregroundStyle(theme.textMuted)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .frame(minWidth: 48, maxWidth: .infinity, alignment: .leading)
-                                .layoutPriority(-1)
-                        } else {
-                            if model.largeScanFailed || model.largeScanWasStopped {
-                                Text(model.largeScanFailed ? "Folder unavailable" : "Stopped")
-                                    .font(theme.monoFont(11, weight: .medium))
-                                    .foregroundStyle(theme.textMuted)
-                                    .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
-                            } else if !model.largeFilesAreCurrent, let saved = model.screenCachedAt["files_large"] {
-                                Text("Saved \(saved.formatted(date: .abbreviated, time: .shortened))")
-                                    .font(theme.monoFont(11))
-                                    .foregroundStyle(theme.textMuted)
-                                    .lineLimit(1)
-                            } else if model.largeFilesAreCurrent {
-                                Text("Complete")
-                                    .font(theme.monoFont(11, weight: .medium))
-                                    .foregroundStyle(theme.success)
-                                    .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
-                            }
-                            Spacer(minLength: 6)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(model.largeFiles.isEmpty && !model.largeFilesAreCurrent ? "Large files" : LargeFilesHeadline.text(
+                                listed: model.largeFiles.count, matching: Int(model.largeScanProgress.matchingCount),
+                                size: model.formatBytes(model.largeScanProgress.matchingBytes), minimumMB: model.largeFileMinMB))
+                                .font(theme.displayFont(15, weight: .bold)).foregroundStyle(theme.textPrimary)
+                            Text(scanState).font(theme.bodyFont(12.5)).foregroundStyle(theme.textSecondary).truncationMode(.middle)
                         }
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
 
                         ThemedMenuPicker(
                             selection: model.largeScanRoot,
@@ -1390,8 +1383,8 @@ struct FileRadarScreen: View {
                         ThemedMenuPicker(
                             selection: model.largeFileMinMB,
                             options: Self.minSizeOptions,
-                            fallbackLabel: "≥ \(model.largeFileMinMB) MB",
-                            width: 116
+                            fallbackLabel: "\(model.largeFileMinMB) MB or more",
+                            width: 144
                         ) { minMB in
                             model.largeFileMinMB = minMB
                             model.startLargeFileScan()
@@ -1417,7 +1410,7 @@ struct FileRadarScreen: View {
                                 .font(.system(size: 11))
                                 .foregroundStyle(theme.textMuted)
                                 .allowsHitTesting(false)
-                            TextField("Filter large files…", text: $searchQuery)
+                            TextField("Search large files…", text: $searchQuery)
                                 .textFieldStyle(.plain)
                                 .font(theme.bodyFont(12.5))
                                 .foregroundStyle(theme.textPrimary)
@@ -1445,10 +1438,10 @@ struct FileRadarScreen: View {
 
                         Spacer(minLength: 6)
 
-                        if !model.largeFiles.isEmpty {
-                            Text(hasActiveFilter || files.count != model.largeFiles.count ? "\(files.count) of \(model.largeFiles.count)" : "\(files.count) files")
-                                .font(theme.monoFont(11))
-                                .foregroundStyle(theme.textMuted)
+                        if files.count != model.largeFiles.count {
+                            Text("\(files.count.formatted()) shown")
+                                .font(theme.bodyFont(12.5))
+                                .foregroundStyle(theme.textSecondary)
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
                         }
@@ -1463,26 +1456,25 @@ struct FileRadarScreen: View {
                             Spacer()
                             if model.largeScanProgress.isRunning && model.largeFiles.isEmpty {
                                 ProgressView()
-                                Text("Scanning \(compactDisplayPath(model.largeScanRoot)) for files ≥ \(model.largeFileMinMB) MB…")
+                                Text("Looking…")
                                     .font(theme.bodyFont(13))
                                     .foregroundStyle(theme.textSecondary)
                             } else if hasActiveFilter && !model.largeFiles.isEmpty {
-                                Text("No large files match the current filter.")
+                                Text("Nothing matches.")
                                     .font(theme.bodyFont(13))
                                     .foregroundStyle(theme.textSecondary)
-                                SecondaryActionButton(title: "Clear Filters", icon: "xmark") {
+                                SecondaryActionButton(title: "Show all", icon: "xmark") {
                                     searchQuery = ""
                                     model.setLargeFileCategory("all")
                                 }
                             } else if !model.largeFilesAreCurrent {
-                                Text(model.largeScanFailed ? "Check folder access and scan again." : "Scan to check this folder for large files.")
+                                Text(model.largeScanFailed ? "Check that FerroDisk may open the folder, then scan again." : "Nothing scanned yet.")
                                     .font(theme.bodyFont(13))
                                     .foregroundStyle(theme.textSecondary)
                             } else {
-                                Text("No files ≥ \(model.largeFileMinMB) MB found in \(compactDisplayPath(model.largeScanRoot)).")
+                                Text("No file this large in \(compactDisplayPath(model.largeScanRoot)).")
                                     .font(theme.bodyFont(13))
                                     .foregroundStyle(theme.textSecondary)
-                                PrimaryActionButton(title: "Start Large File Scan", icon: "magnifyingglass") { model.startLargeFileScan() }
                             }
                             Spacer()
                         }
@@ -1513,7 +1505,7 @@ struct FileRadarScreen: View {
                                                     .frame(maxWidth: .infinity, alignment: .leading)
                                                     Text(model.formatBytes(item.bytes))
                                                         .font(theme.monoFont(12.5, weight: .medium))
-                                                        .foregroundStyle(active ? theme.accent : theme.textPrimary)
+                                                        .foregroundStyle(theme.textPrimary)
                                                         .lineLimit(1)
                                                         .fixedSize(horizontal: true, vertical: false)
                                                 }
@@ -1578,7 +1570,7 @@ struct FileRadarScreen: View {
                             if request != nil && checkedRequest == request && removal == nil {
                                 HStack(spacing: 6) {
                                     Image(systemName: "lock.fill").font(.system(size: 11)).foregroundStyle(theme.warning)
-                                    Text("Protected, unavailable or changed. Scan again to verify.")
+                                    Text("This file is protected, or it changed since the scan. Scan again.")
                                         .font(theme.bodyFont(11.5))
                                         .foregroundStyle(theme.textMuted)
                                 }
@@ -1590,7 +1582,7 @@ struct FileRadarScreen: View {
                                 Image(systemName: "doc.text.magnifyingglass")
                                     .font(.system(size: 26))
                                     .foregroundStyle(theme.textMuted)
-                                Text("Select a file to inspect metadata.")
+                                Text("Select a file to see what it is.")
                                     .font(theme.bodyFont(13))
                                     .foregroundStyle(theme.textMuted)
                             }
@@ -1605,7 +1597,7 @@ struct FileRadarScreen: View {
                                         quickLookURL = URL(fileURLWithPath: cur.path)
                                     }
                                 }
-                                SecondaryActionButton(title: "Reveal in Finder", icon: "folder", disabled: selectedFile == nil) {
+                                SecondaryActionButton(title: "Show in Finder", icon: "folder", disabled: selectedFile == nil) {
                                     if let cur = selectedFile {
                                         NSWorkspace.shared.selectFile(cur.path, inFileViewerRootedAtPath: "")
                                     }
@@ -1613,7 +1605,7 @@ struct FileRadarScreen: View {
                                 Spacer(minLength: 0)
                             }
                             HStack {
-                                Text(!model.largeFilesAreCurrent ? "Scan to verify" : request != checkedRequest ? "Checking file…" : "Space to Quick Look")
+                                Text(!model.largeFilesAreCurrent ? "Scan again first" : request != checkedRequest ? "Checking…" : "Space bar shows it")
                                     .font(theme.monoFont(10.5))
                                     .foregroundStyle(theme.textMuted)
                                 Spacer()
@@ -1658,7 +1650,7 @@ struct FileRadarScreen: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: { plan in
-            Text("\(plan.request.item.path) · \(model.formatBytes(plan.request.item.bytes))")
+            Text("\(plan.request.item.path)\n\(model.formatBytes(plan.request.item.bytes)). You get the space when you empty the Trash.")
         }
         .quickLookPreview($quickLookURL)
         .focusable()
