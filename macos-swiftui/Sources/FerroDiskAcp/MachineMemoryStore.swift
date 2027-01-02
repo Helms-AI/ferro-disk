@@ -156,7 +156,6 @@ public actor MachineMemoryStore {
         persistenceURL: URL? = nil,
         learnedRulesTomlURL: URL? = nil
     ) {
-        let fm = FileManager.default
         if let persistenceURL {
             self.persistenceURL = persistenceURL
         } else {
